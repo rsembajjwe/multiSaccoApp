@@ -22,6 +22,7 @@ class ApiClient {
     _dio.options
       ..baseUrl = AppConfig.baseUrl
       ..connectTimeout = const Duration(seconds: 15)
+      ..sendTimeout = const Duration(seconds: 20)
       ..receiveTimeout = const Duration(seconds: 20)
       ..headers['Content-Type'] = 'application/json';
     _dio.interceptors.add(
@@ -72,6 +73,35 @@ class ApiClient {
       String path, Map<String, dynamic> body) async {
     final r = await _guard(() => _dio.post<dynamic>(path, data: body));
     return _envelope(r.data);
+  }
+
+  Future<Map<String, dynamic>> postFile(
+    String path, {
+    required Uint8List bytes,
+    required String filename,
+    required String contentType,
+    Map<String, dynamic>? fields,
+  }) async {
+    final parts = contentType.split('/');
+    final form = FormData.fromMap({
+      ...?fields,
+      'file': MultipartFile.fromBytes(
+        bytes,
+        filename: filename,
+        contentType: DioMediaType(
+          parts.first,
+          parts.length > 1 ? parts[1] : 'octet-stream',
+        ),
+      ),
+    });
+    final response = await _guard(
+      () => _dio.post<dynamic>(
+        path,
+        data: form,
+        options: Options(contentType: 'multipart/form-data'),
+      ),
+    );
+    return _envelope(response.data);
   }
 
   Future<Map<String, dynamic>> get(String path,
@@ -173,8 +203,10 @@ class ApiClient {
       if (err is Map && err['message'] is String) serverMsg = err['message'];
       serverMsg ??= data['message'] as String?;
     }
+    serverMsg = _safeServerMessage(serverMsg);
     if (e.type == DioExceptionType.connectionError ||
         e.type == DioExceptionType.connectionTimeout ||
+        e.type == DioExceptionType.sendTimeout ||
         e.type == DioExceptionType.receiveTimeout) {
       return ApiException(
           'Cannot reach the server at ${AppConfig.baseUrl}. Check that the backend is running and reachable.');
@@ -188,6 +220,16 @@ class ApiClient {
           serverMsg ?? 'You do not have permission to do that.');
     }
     return ApiException(serverMsg ?? 'Request failed (${code ?? 'network'}).');
+  }
+
+  String? _safeServerMessage(String? message) {
+    final value = message?.trim();
+    if (value == null || value.isEmpty || value.length > 300) return null;
+    final unsafe = RegExp(
+      r'(exception|stack trace|select\s|insert\s|update\s|delete\s|jdbc:|org\.spring|java\.|at\s+[a-z0-9_.$]+\()',
+      caseSensitive: false,
+    );
+    return unsafe.hasMatch(value) ? null : value;
   }
 
   Map<String, dynamic> _envelope(dynamic data) {

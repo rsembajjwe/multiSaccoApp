@@ -2,6 +2,7 @@ package com.methaltech.sacco.tenant;
 
 import com.methaltech.sacco.api.ApiResponse;
 import com.methaltech.sacco.branch.DefaultBranchProvisioningService;
+import com.methaltech.sacco.finance.FundTypeProvisioningService;
 import com.methaltech.sacco.identity.AuditService;
 import com.methaltech.sacco.identity.DefaultSaccoRoleProvisioningService;
 import com.methaltech.sacco.notification.NotificationService;
@@ -32,9 +33,10 @@ class PublicSaccoRegistrationController {
     private final SubscriptionService subscriptionService;
     private final AuditService auditService;
     private final NotificationService notificationService;
-        private final DefaultBranchProvisioningService defaultBranchProvisioningService;
-        private final DefaultSaccoRoleProvisioningService defaultSaccoRoleProvisioningService;
-        private final OrganizationCodeGenerator organizationCodeGenerator;
+    private final DefaultBranchProvisioningService defaultBranchProvisioningService;
+    private final DefaultSaccoRoleProvisioningService defaultSaccoRoleProvisioningService;
+    private final FundTypeProvisioningService fundTypeProvisioningService;
+    private final OrganizationCodeGenerator organizationCodeGenerator;
 
     PublicSaccoRegistrationController(
             TenantRepository tenantRepository,
@@ -45,6 +47,7 @@ class PublicSaccoRegistrationController {
             NotificationService notificationService,
             DefaultBranchProvisioningService defaultBranchProvisioningService,
             DefaultSaccoRoleProvisioningService defaultSaccoRoleProvisioningService,
+            FundTypeProvisioningService fundTypeProvisioningService,
             OrganizationCodeGenerator organizationCodeGenerator) {
         this.tenantRepository = tenantRepository;
         this.saccoProfileRepository = saccoProfileRepository;
@@ -54,6 +57,7 @@ class PublicSaccoRegistrationController {
         this.notificationService = notificationService;
         this.defaultBranchProvisioningService = defaultBranchProvisioningService;
         this.defaultSaccoRoleProvisioningService = defaultSaccoRoleProvisioningService;
+        this.fundTypeProvisioningService = fundTypeProvisioningService;
         this.organizationCodeGenerator = organizationCodeGenerator;
     }
 
@@ -76,6 +80,7 @@ class PublicSaccoRegistrationController {
                 "starter");
         tenant.updateStatus("pending_self_registration");
         tenant = tenantRepository.save(tenant);
+        fundTypeProvisioningService.seedDefaults(tenant.getId(), "user_platform_admin");
         defaultBranchProvisioningService.ensureMainBranch(
                 tenant.getId(),
                 tenant.getAbbreviation(),
@@ -84,6 +89,9 @@ class PublicSaccoRegistrationController {
         // The Chairperson is the SACCO administrator; provision the Chairperson role (full admin permissions)
         // rather than a separate "SACCO Administrator" role.
         defaultSaccoRoleProvisioningService.ensureOfficialRole(tenant.getId(), "chairperson", null);
+        defaultSaccoRoleProvisioningService.ensureOfficialRole(tenant.getId(), "vice-chairperson", null);
+        defaultSaccoRoleProvisioningService.ensureOfficialRole(tenant.getId(), "secretary", null);
+        defaultSaccoRoleProvisioningService.ensureOfficialRole(tenant.getId(), "treasurer", null);
         SaccoProfile profile = saccoProfileRepository.save(new SaccoProfile(
                 "profile_" + UUID.randomUUID(),
                 tenant.getId(),

@@ -41,8 +41,7 @@ class _ComplaintsScreenState extends ConsumerState<ComplaintsScreen> {
   Widget build(BuildContext context) {
     final names = ref.watch(memberNamesProvider).asData?.value ?? const {};
     return Scaffold(
-      appBar:
-          widget.embedded ? null : AppBar(title: const Text('Complaints')),
+      appBar: widget.embedded ? null : AppBar(title: const Text('Complaints')),
       body: Column(
         children: [
           SizedBox(
@@ -226,10 +225,10 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
     }
     setState(() => _busy = true);
     try {
-      await ref
-          .read(adminRepositoryProvider)
-          .complaintWorkflow(widget.complaint.id,
-              action: action, message: message.trim());
+      await ref.read(adminRepositoryProvider).complaintWorkflow(
+          widget.complaint.id,
+          action: action,
+          message: message.trim());
       ref.invalidate(complaintsProvider);
       ref.invalidate(saccoStatusProvider);
       if (mounted) {
@@ -250,12 +249,13 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final c = widget.complaint;
-    final staffNames = ref.watch(staffNamesProvider).asData?.value ??
-        const <String, String>{};
+    final staffNames =
+        ref.watch(staffNamesProvider).asData?.value ?? const <String, String>{};
     // Only the Secretary (complaints:route) may refer, escalate, resolve or close;
     // other staff with complaints:manage can reply and view the thread.
     final canRoute =
-        ref.watch(sessionProvider).asData?.value.can('complaints:route') ?? false;
+        ref.watch(sessionProvider).asData?.value.can('complaints:route') ??
+            false;
     final assignedTo = c.assignedUserId.isEmpty
         ? 'Unassigned'
         : staffNames[c.assignedUserId] ?? c.assignedUserId;
@@ -326,8 +326,8 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
                       FilledButton.icon(
                         onPressed: _busy
                             ? null
-                            : () => _runWorkflow(
-                                'reply_member', 'Reply to member'),
+                            : () =>
+                                _runWorkflow('reply_member', 'Reply to member'),
                         icon: const Icon(Icons.reply_outlined),
                         label: const Text('Reply'),
                       ),
@@ -343,8 +343,8 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
                         OutlinedButton.icon(
                           onPressed: _busy
                               ? null
-                              : () => _runWorkflow('refer_treasurer',
-                                  'Refer to treasurer'),
+                              : () => _runWorkflow(
+                                  'refer_treasurer', 'Refer to treasurer'),
                           icon:
                               const Icon(Icons.account_balance_wallet_outlined),
                           label: const Text('Refer treasurer'),
@@ -352,8 +352,8 @@ class _ComplaintDetailScreenState extends ConsumerState<ComplaintDetailScreen> {
                         OutlinedButton.icon(
                           onPressed: _busy
                               ? null
-                              : () => _runWorkflow('escalate_chairman',
-                                  'Escalate to chairman'),
+                              : () => _runWorkflow(
+                                  'escalate_chairman', 'Escalate to chairman'),
                           icon: const Icon(Icons.escalator_warning_outlined),
                           label: const Text('Escalate'),
                         ),
@@ -548,7 +548,8 @@ class _ChatBubble extends StatelessWidget {
       final nm = message.senderName.isNotEmpty
           ? message.senderName
           : (memberName ?? 'Member');
-      sender = message.senderCode.isNotEmpty ? '$nm · ${message.senderCode}' : nm;
+      sender =
+          message.senderCode.isNotEmpty ? '$nm · ${message.senderCode}' : nm;
     } else {
       sender = message.senderRole.isNotEmpty
           ? message.senderRole
@@ -687,7 +688,9 @@ class _InternalNote extends StatelessWidget {
                 const SizedBox(width: 5),
                 Text('Internal note · staff only',
                     style: TextStyle(
-                        fontSize: 11, fontWeight: FontWeight.w700, color: head)),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: head)),
                 const Spacer(),
                 Text(_msgTime(message.createdAt),
                     style: TextStyle(

@@ -53,8 +53,8 @@ class _LockScreenState extends ConsumerState<LockScreen> {
               ),
               child: Image.asset('assets/icon/splash_logo.png',
                   fit: BoxFit.contain,
-                  errorBuilder: (_, __, ___) =>
-                      Icon(Icons.lock_outline, size: 40, color: scheme.onPrimaryContainer)),
+                  errorBuilder: (_, __, ___) => Icon(Icons.lock_outline,
+                      size: 40, color: scheme.onPrimaryContainer)),
             ),
             const SizedBox(height: 20),
             Text('Administration locked',

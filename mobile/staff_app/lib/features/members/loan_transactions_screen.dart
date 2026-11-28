@@ -65,8 +65,11 @@ class LoanTransactionsScreen extends ConsumerWidget {
                         Row(
                           children: [
                             Expanded(
-                              child: _mini(context, 'Disbursed',
-                                  Fmt.money(disbursed), const Color(0xFFB45309)),
+                              child: _mini(
+                                  context,
+                                  'Disbursed',
+                                  Fmt.money(disbursed),
+                                  const Color(0xFFB45309)),
                             ),
                             Expanded(
                               child: _mini(context, 'Repaid', Fmt.money(repaid),

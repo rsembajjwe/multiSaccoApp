@@ -20,8 +20,7 @@ class ChatThreadsScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final async = ref.watch(chatThreadsProvider);
     return Scaffold(
-      appBar:
-          embedded ? null : AppBar(title: const Text('Support chat')),
+      appBar: embedded ? null : AppBar(title: const Text('Support chat')),
       body: async.when(
         loading: () => const ListSkeleton(),
         error: (e, _) => ErrorRetry(
@@ -41,7 +40,8 @@ class ChatThreadsScreen extends ConsumerWidget {
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
               itemCount: threads.length,
               separatorBuilder: (_, __) => const SizedBox(height: 8),
-              itemBuilder: (_, i) => _ThreadTile(thread: threads[i], canReply: canReply),
+              itemBuilder: (_, i) =>
+                  _ThreadTile(thread: threads[i], canReply: canReply),
             ),
           );
         },
@@ -63,7 +63,8 @@ class _ThreadTile extends StatelessWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
         onTap: () => Navigator.of(context).push(MaterialPageRoute(
-            builder: (_) => ChatThreadScreen(thread: thread, canReply: canReply))),
+            builder: (_) =>
+                ChatThreadScreen(thread: thread, canReply: canReply))),
         child: Padding(
           padding: const EdgeInsets.all(14),
           child: Row(

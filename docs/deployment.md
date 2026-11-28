@@ -19,6 +19,13 @@ Edit `.env` and set a strong `POSTGRES_PASSWORD`.
 
 Keep `SACCO_DEMO_LOGINS_ENABLED=false` outside development/demo verification. The production Spring profile defaults seeded staff/member demo logins to disabled unless this environment variable is explicitly enabled.
 
+Production startup must not alter live member, staff, membership, fund, transaction, or loan records.
+Demo-seed sanitization is therefore disabled by default and requires both
+`SACCO_DEMO_SEED_SANITIZER_ENABLED=true` and the exact confirmation
+`SACCO_DEMO_SEED_SANITIZER_CONFIRMATION=SUSPEND_AND_PURGE_DEMO_SEED_DATA`. Take and verify a database
+backup and obtain owner approval before setting either value. New Flyway migrations are build-checked and
+cannot contain DML against protected operational tables.
+
 Permanent tenant purge is a maintenance-only capability. It defaults to disabled, is always disabled by the production Spring profile, and must never be used for ordinary tenant offboarding. Use `inactive`, `suspended`, or `terminated` lifecycle status so financial and audit history remains available.
 
 For hosted staging preparation, use [Staging Environment and Secrets Guide](staging-environment.md) and start from `deploy\staging.env.example`. Real staging secrets must stay in the host secret store or an untracked `.env`.
@@ -190,3 +197,10 @@ To remove the local database volume:
 ```powershell
 docker compose down -v
 ```
+# Production hardening controls
+
+- The production compose stack pins ClamAV to `1.4.7`, persists signatures in `clamav_data`, and applies `no-new-privileges`.
+- Backend readiness is `DOWN` when required malware scanning is disabled, unreachable, or does not return an explicit ClamAV `PONG`.
+- `deploy/pre-live-audit.sh` verifies both malware-scan environment flags and the ClamAV container health before cutover.
+- APK publication verifies production signatures and compares each embedded `versionName`/`versionCode` with its source `pubspec.yaml`; stale APKs are rejected.
+- CI compiles every Android app and compiles the Staff iOS release without signing so native plugin and MethodChannel regressions block release.

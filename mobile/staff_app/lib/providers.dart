@@ -144,6 +144,11 @@ final loanRepaymentsProvider =
   (ref, loanId) => ref.watch(adminRepositoryProvider).repayments(loanId),
 );
 
+final loanAppraisalsProvider =
+    FutureProvider.autoDispose.family<List<LoanAppraisal>, String>(
+  (ref, loanId) => ref.watch(adminRepositoryProvider).loanAppraisals(loanId),
+);
+
 final loanRecoveriesProvider =
     FutureProvider.autoDispose.family<List<LoanRecoveryCase>, String>(
   (ref, loanId) => ref.watch(adminRepositoryProvider).loanRecoveries(loanId),
@@ -185,6 +190,12 @@ final interestByYearProvider = FutureProvider.autoDispose<List<InterestYear>>(
 
 final fundTypesProvider = FutureProvider.autoDispose<List<FundType>>(
   (ref) => ref.watch(adminRepositoryProvider).fundTypes(),
+);
+
+final saccoOfficialsProvider =
+    FutureProvider.autoDispose.family<List<SaccoOfficial>, String>(
+  (ref, tenantId) =>
+      ref.watch(adminRepositoryProvider).saccoOfficials(tenantId),
 );
 
 /// SACCO capital sources-of-funds register (finance-source:view).
@@ -378,6 +389,19 @@ final memberDocumentContentProvider =
       ref.watch(adminRepositoryProvider).memberDocumentContent(key.$1, key.$2),
 );
 
+final organizationKycDocumentContentProvider =
+    FutureProvider.autoDispose.family<DocumentBytes, String>(
+  (ref, documentId) => ref
+      .watch(adminRepositoryProvider)
+      .organizationKycDocumentContent(documentId),
+);
+
+final bankKycDocumentContentProvider =
+    FutureProvider.autoDispose.family<DocumentBytes, String>(
+  (ref, accountId) =>
+      ref.watch(adminRepositoryProvider).bankDocumentContent(accountId),
+);
+
 /// The SACCO's notification activity feed, optionally filtered by search.
 /// The current staff member's personal notification inbox.
 final myNotificationsProvider =
@@ -414,6 +438,11 @@ final reconciliationProvider = FutureProvider.autoDispose<ReconciliationReport>(
   (ref) => ref.watch(adminRepositoryProvider).reconciliation(),
 );
 
+final reconciliationBankAccountsProvider =
+    FutureProvider.autoDispose<List<BankAccountSubmission>>(
+  (ref) => ref.watch(adminRepositoryProvider).bankAccountSubmissions(),
+);
+
 final regulatoryReportProvider = FutureProvider.autoDispose<RegulatoryReport>(
   (ref) => ref.watch(adminRepositoryProvider).regulatoryReport(),
 );
@@ -438,4 +467,23 @@ final branchesProvider = FutureProvider.autoDispose<List<Branch>>(
 final financialProductsProvider =
     FutureProvider.autoDispose<List<FinancialProduct>>(
   (ref) => ref.watch(adminRepositoryProvider).financialProducts(),
+);
+
+final fundDepositReportProvider = FutureProvider.autoDispose<FundDepositReport>(
+  (ref) => ref.watch(adminRepositoryProvider).fundDepositReport(),
+);
+
+final accountingPeriodsProvider =
+    FutureProvider.autoDispose<List<AccountingPeriodRecord>>(
+  (ref) => ref.watch(adminRepositoryProvider).accountingPeriods(),
+);
+
+final fixedAssetsProvider = FutureProvider.autoDispose<List<FixedAssetRecord>>(
+  (ref) => ref.watch(adminRepositoryProvider).fixedAssets(),
+);
+
+final fixedAssetLifecycleProvider =
+    FutureProvider.autoDispose.family<List<FixedAssetLifecycleEvent>, String>(
+  (ref, assetId) =>
+      ref.watch(adminRepositoryProvider).fixedAssetLifecycle(assetId),
 );

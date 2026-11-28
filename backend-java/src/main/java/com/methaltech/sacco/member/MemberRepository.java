@@ -9,6 +9,51 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface MemberRepository extends JpaRepository<Member, String> {
+    interface MemberKycCountView {
+        String getTenantId();
+        long getTotalMembers();
+        long getVerifiedMembers();
+        long getPendingMembers();
+        long getRejectedMembers();
+        long getExpiredMembers();
+        long getEvidenceCompleteMembers();
+    }
+
+    @Query("""
+            SELECT m.tenantId AS tenantId,
+                   COUNT(m) AS totalMembers,
+                   SUM(CASE WHEN m.kycStatus = 'verified'
+                                   AND m.kycEvidenceBacked = true
+                                   AND m.kycIndependentReviewConfirmed = true
+                                   AND m.kycVerificationMethod = 'manual'
+                                   AND m.kycPresenceMethod IN ('in_person', 'video')
+                                   AND m.kycConsentConfirmed = true
+                                   AND m.kycOriginalDocumentSeen = true
+                                   AND m.kycIdentityDetailsMatch = true
+                                   AND m.kycPhotoMatch = true
+                              THEN 1 ELSE 0 END) AS verifiedMembers,
+                   SUM(CASE WHEN m.kycStatus = 'pending_verification'
+                                   OR (m.kycStatus = 'verified' AND (
+                                       m.kycEvidenceBacked = false
+                                       OR m.kycIndependentReviewConfirmed = false
+                                       OR COALESCE(m.kycVerificationMethod, '') <> 'manual'
+                                       OR COALESCE(m.kycPresenceMethod, '') NOT IN ('in_person', 'video')
+                                       OR m.kycConsentConfirmed = false
+                                       OR m.kycOriginalDocumentSeen = false
+                                       OR m.kycIdentityDetailsMatch = false
+                                       OR m.kycPhotoMatch = false))
+                              THEN 1 ELSE 0 END) AS pendingMembers,
+                   SUM(CASE WHEN m.kycStatus = 'rejected' THEN 1 ELSE 0 END) AS rejectedMembers,
+                   SUM(CASE WHEN m.kycStatus = 'expired' THEN 1 ELSE 0 END) AS expiredMembers
+                   , SUM(CASE WHEN TRIM(COALESCE(m.fullName, '')) <> ''
+                                   AND (TRIM(COALESCE(m.phone, '')) <> '' OR TRIM(COALESCE(m.email, '')) <> '')
+                                   AND (TRIM(COALESCE(m.nationalId, '')) <> '' OR m.kycEvidenceBacked = true)
+                              THEN 1 ELSE 0 END) AS evidenceCompleteMembers
+            FROM Member m
+            GROUP BY m.tenantId
+            """)
+    List<MemberKycCountView> summarizeKycByTenant();
+
     List<Member> findAllByOrderByTenantIdAscMembershipNoAsc();
     List<Member> findByTenantIdOrderByMembershipNoAsc(String tenantId);
     // One sample member for import templates (avoids loading the whole tenant).
@@ -16,6 +61,8 @@ public interface MemberRepository extends JpaRepository<Member, String> {
     // Lightweight id+name projection for member-name lookups (no PII/balances).
     @Query("SELECT m.id AS id, m.fullName AS fullName FROM Member m WHERE m.tenantId = :tenantId")
     List<MemberNameView> findNamesByTenantId(@Param("tenantId") String tenantId);
+    @Query("SELECT m.id AS id, m.fullName AS fullName FROM Member m WHERE m.tenantId = :tenantId AND LOWER(m.status) = 'active'")
+    List<MemberNameView> findActiveNamesByTenantId(@Param("tenantId") String tenantId);
     List<Member> findByTenantIdAndBranchIdInOrderByMembershipNoAsc(String tenantId, List<String> branchIds);
     Page<Member> findByTenantId(String tenantId, Pageable pageable);
     Page<Member> findByTenantIdAndBranchIdIn(String tenantId, List<String> branchIds, Pageable pageable);
@@ -80,6 +127,7 @@ public interface MemberRepository extends JpaRepository<Member, String> {
     @Query("SELECT COUNT(m) FROM Member m WHERE m.tenantId = :tenantId AND m.phone IS NOT NULL AND TRIM(m.phone) <> ''")
     long countSmsRecipientsByTenantId(@Param("tenantId") String tenantId);
     Optional<Member> findFirstByLinkedUserId(String linkedUserId);
+    Optional<Member> findFirstByTenantIdAndLinkedUserId(String tenantId, String linkedUserId);
     boolean existsByTenantIdAndMembershipNoIgnoreCase(String tenantId, String membershipNo);
     // Targeted duplicate checks for member updates (avoid scanning all members).
     boolean existsByTenantIdAndIdNotAndPhoneIgnoreCase(String tenantId, String id, String phone);

@@ -24,10 +24,12 @@ class SaccoSmsSchedule {
     @Column(name = "message_mode") private String messageMode;
     @Column(name = "member_ids") private String memberIds;
     @Column(name = "scheduled_at") private Instant scheduledAt;
+    @Column(name = "email_enabled") private boolean emailEnabled;
     private String status;
     @Column(name = "estimated_credits") private int estimatedCredits;
     private int recipients;
     @Column(name = "credits_used") private int creditsUsed;
+    @Column(name = "email_recipients") private int emailRecipients;
     @Column(name = "failure_reason") private String failureReason;
     @Column(name = "created_by") private String createdBy;
     @Column(name = "created_at") private Instant createdAt;
@@ -35,7 +37,7 @@ class SaccoSmsSchedule {
     @Column(name = "updated_at") private Instant updatedAt;
 
     SaccoSmsSchedule(String id, String tenantId, String title, String body, String messageMode,
-            List<String> memberIds, Instant scheduledAt, int estimatedCredits, String createdBy) {
+            List<String> memberIds, Instant scheduledAt, int estimatedCredits, boolean emailEnabled, String createdBy) {
         this.id = id;
         this.tenantId = tenantId;
         this.title = title;
@@ -43,11 +45,17 @@ class SaccoSmsSchedule {
         this.messageMode = messageMode;
         this.memberIds = String.join(",", memberIds);
         this.scheduledAt = scheduledAt;
+        this.emailEnabled = emailEnabled;
         this.status = "scheduled";
         this.estimatedCredits = estimatedCredits;
         this.createdBy = createdBy;
         this.createdAt = Instant.now();
         this.updatedAt = this.createdAt;
+    }
+
+    SaccoSmsSchedule(String id, String tenantId, String title, String body, String messageMode,
+            List<String> memberIds, Instant scheduledAt, int estimatedCredits, String createdBy) {
+        this(id, tenantId, title, body, messageMode, memberIds, scheduledAt, estimatedCredits, false, createdBy);
     }
 
     List<String> selectedMemberIds() {
@@ -59,6 +67,7 @@ class SaccoSmsSchedule {
         status = "sent";
         recipients = result.recipients();
         creditsUsed = result.creditsUsed();
+        emailRecipients = result.emailRecipients();
         sentAt = Instant.now();
         updatedAt = sentAt;
         failureReason = null;

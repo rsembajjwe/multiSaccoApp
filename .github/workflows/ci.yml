@@ -71,13 +71,21 @@ jobs:
           java-version: 17
           cache: maven
 
-      # Mirrors the known-green local command (jacoco coverage gate skipped). Drop -Djacoco.skip=true
-      # if/when you want the coverage threshold enforced in CI.
-      - name: Run backend test suite
+      - name: Run backend test suite and coverage gate
         working-directory: backend-java
         run: |
           chmod +x mvnw
-          ./mvnw -B -ntp test -Djacoco.skip=true
+          ./mvnw -B -ntp test
+
+      - name: Require PostgreSQL integration tests to execute
+        shell: bash
+        run: |
+          report="backend-java/target/surefire-reports/TEST-com.methaltech.sacco.SaccoBackendApplicationTests.xml"
+          test -s "$report"
+          if grep -Eq 'skipped="[1-9][0-9]*"' "$report"; then
+            echo "PostgreSQL integration tests were skipped; release coverage is not valid." >&2
+            exit 1
+          fi
 
       - name: Upload Surefire reports on failure
         if: failure()
@@ -161,10 +169,37 @@ jobs:
         working-directory: mobile/${{ matrix.app }}
         run: flutter test
 
+      - name: Build Android APK
+        working-directory: mobile/${{ matrix.app }}
+        run: flutter build apk --debug
+
+  staff-ios-build:
+    name: Staff iOS compile
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.4'
+          channel: stable
+          cache: true
+
+      - name: Resolve dependencies
+        working-directory: mobile/staff_app
+        run: flutter pub get
+
+      - name: Compile iOS without signing
+        working-directory: mobile/staff_app
+        run: flutter build ios --release --no-codesign
+
   release-gate:
     name: PostgreSQL and browser readiness
     runs-on: ubuntu-latest
-    needs: [verify, backend-tests, node-api-tests, monitoring-tests, mobile-tests]
+    needs: [verify, backend-tests, node-api-tests, monitoring-tests, mobile-tests, staff-ios-build]
 
     steps:
       - name: Checkout
@@ -180,6 +215,9 @@ jobs:
 
       - name: Install browser dependencies
         run: npx playwright install --with-deps chromium
+
+      - name: Test production backup fail-closed behavior
+        run: sh scripts/test-production-backup.sh
 
       - name: Run backup restore rehearsal
         shell: pwsh

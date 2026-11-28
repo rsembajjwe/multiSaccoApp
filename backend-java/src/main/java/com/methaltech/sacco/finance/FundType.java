@@ -11,10 +11,8 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 /**
- * A configurable SACCO fund source (a member-contribution fund). Savings, Shares and Welfare are seeded
- * as {@code isSystem} defaults; the SACCO Administrator adds custom funds (Burial, Education, ...). The
- * {@code basis} decides which built-in mechanics the fund follows. Allowed {@code basis} values are
- * enforced here (not via DB CHECK constraints) for H2/PostgreSQL parity.
+ * One of the three fixed SACCO fund sources: Savings, Shares or Welfare. SACCO-specific offerings are
+ * financial products beneath these sources rather than additional source records.
  */
 @Entity
 @Table(name = "sacco_fund_types")
@@ -81,10 +79,12 @@ class FundType {
     }
 
     /**
-     * Apply an edit. System funds keep their {@code code} and {@code basis} (only display attributes and
-     * activation change); custom funds may change {@code basis} too.
+     * Apply display edits while keeping fixed source codes and accounting bases unchanged.
      */
-    void update(String name, String basis, String description, boolean active, int displayOrder) {
+    void update(String code, String name, String basis, String description, boolean active, int displayOrder) {
+        if (!this.system) {
+            this.code = code;
+        }
         this.name = name;
         if (!this.system) {
             this.basis = basis;

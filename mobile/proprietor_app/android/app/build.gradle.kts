@@ -19,6 +19,12 @@ android {
         releaseKeyAlias,
         releaseKeyPassword,
     ).all { !it.isNullOrBlank() }
+    val releaseRequested = gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }
+    if (releaseRequested && !hasReleaseSigning) {
+        throw org.gradle.api.GradleException(
+            "Proprietor release signing is required. Configure all TEREKA_PROPRIETOR_UPLOAD_* variables; debug signing is forbidden for release builds."
+        )
+    }
 
     namespace = "com.methaltech.tereka_proprietor_app"
     compileSdk = flutter.compileSdkVersion
@@ -53,11 +59,7 @@ android {
 
     buildTypes {
         release {
-            signingConfig = if (hasReleaseSigning) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 }

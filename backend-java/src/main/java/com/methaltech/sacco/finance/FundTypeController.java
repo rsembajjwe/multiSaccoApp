@@ -9,10 +9,10 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import java.util.List;
 import java.util.Locale;
-import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -24,9 +24,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * SACCO-configurable fund sources. The SACCO Administrator adds/edits contribution funds
- * ({@code fund-types:manage}); finance/governance roles review them ({@code fund-types:view}). Savings,
- * Shares and Welfare are system funds and cannot be deleted or have their code/basis changed.
+ * Fixed Savings, Shares and Welfare fund sources. SACCO-specific offerings are managed through the
+ * financial-product API beneath one of these sources.
  */
 @RestController
 @RequestMapping("/api/v1/fund-types")
@@ -37,14 +36,17 @@ class FundTypeController {
     private final FundTypeRepository fundTypeRepository;
     private final AuthService authService;
     private final AuditService auditService;
+    private final FundTypeCodeRenameService codeRenameService;
 
     FundTypeController(
             FundTypeRepository fundTypeRepository,
             AuthService authService,
-            AuditService auditService) {
+            AuditService auditService,
+            FundTypeCodeRenameService codeRenameService) {
         this.fundTypeRepository = fundTypeRepository;
         this.authService = authService;
         this.auditService = auditService;
+        this.codeRenameService = codeRenameService;
     }
 
     @GetMapping
@@ -77,42 +79,15 @@ class FundTypeController {
         if (!authService.hasPermission(currentSession.user(), "fund-types:manage")) {
             return authService.permissionRequired("fund-types:manage");
         }
-        String tenantId = tenantScope(currentSession, body.tenantId());
-        if (tenantId == null) return tenantAccessDenied();
-
-        String code = normalizeCode(body.code(), body.name());
-        if (code == null) {
-            return ResponseEntity.badRequest()
-                    .body(ApiErrorResponse.of(400, "INVALID_FUND_CODE", "Fund name or code must contain at least one letter or number."));
-        }
-        String basis = body.basis() == null ? "" : body.basis().trim().toLowerCase();
-        if (!FundType.BASES.contains(basis)) {
-            return ResponseEntity.badRequest()
-                    .body(ApiErrorResponse.of(400, "INVALID_FUND_BASIS", "Fund basis must be savings, shares or welfare."));
-        }
-        if (fundTypeRepository.existsByTenantIdAndCodeIgnoreCase(tenantId, code)) {
-            return ResponseEntity.status(HttpStatus.CONFLICT)
-                    .body(ApiErrorResponse.of(409, "FUND_TYPE_EXISTS", "A fund with that code already exists for this SACCO."));
-        }
-
-        FundType fundType = fundTypeRepository.save(new FundType(
-                "fundtype_" + UUID.randomUUID(),
-                tenantId,
-                code,
-                body.name().trim(),
-                basis,
-                trimOrNull(body.description()),
-                false,
-                body.active() == null || body.active(),
-                body.displayOrder() == null ? 100 : body.displayOrder(),
-                currentSession.user().getId()));
-        auditService.record(tenantId, currentSession.user(),
-                "Added fund type " + fundType.getName() + " (" + fundType.getCode() + ")",
-                "fund_type", fundType.getId(), request.getRemoteAddr());
-        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(FundTypeResponse.from(fundType)));
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(ApiErrorResponse.of(
+                        409,
+                        "FUND_SOURCES_FIXED",
+                        "Savings, Shares and Welfare are fixed fund sources. Add a financial product under one of those sources instead."));
     }
 
     @PatchMapping("/{fundTypeId}")
+    @Transactional
     ResponseEntity<?> updateFundType(
             @RequestHeader(name = "Authorization", required = false) String authorization,
             @PathVariable String fundTypeId,
@@ -137,6 +112,19 @@ class FundTypeController {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiErrorResponse.of(409, "SYSTEM_FUND_TYPE_LOCKED", "Built-in Savings, Shares and Welfare funds cannot be deactivated."));
         }
+        String code = normalizeCode(body.code(), fundType.getCode());
+        if (code == null) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "INVALID_FUND_CODE", "Fund code must contain at least one letter or number."));
+        }
+        if (fundType.isSystem() && !fundType.getCode().equalsIgnoreCase(code)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiErrorResponse.of(409, "SYSTEM_FUND_CODE_LOCKED", "Built-in Savings, Shares and Welfare fund codes cannot be changed."));
+        }
+        if (fundTypeRepository.existsByTenantIdAndCodeIgnoreCaseAndIdNot(tenantId, code, fundType.getId())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiErrorResponse.of(409, "FUND_TYPE_EXISTS", "Another fund with that code already exists for this SACCO."));
+        }
         String basis = fundType.isSystem()
                 ? fundType.getBasis()
                 : (body.basis() == null ? fundType.getBasis() : body.basis().trim().toLowerCase());
@@ -145,7 +133,10 @@ class FundTypeController {
                     .body(ApiErrorResponse.of(400, "INVALID_FUND_BASIS", "Fund basis must be savings, shares or welfare."));
         }
 
+        String previousCode = fundType.getCode();
+        codeRenameService.renameReferences(tenantId, previousCode, code);
         fundType.update(
+                code,
                 body.name().trim(),
                 basis,
                 trimOrNull(body.description()),
@@ -153,7 +144,7 @@ class FundTypeController {
                 body.displayOrder() == null ? fundType.getDisplayOrder() : body.displayOrder());
         FundType saved = fundTypeRepository.save(fundType);
         auditService.record(tenantId, currentSession.user(),
-                "Updated fund type " + saved.getName() + " (" + saved.getCode() + ")",
+                "Updated fund type " + saved.getName() + " (" + previousCode + " -> " + saved.getCode() + ")",
                 "fund_type", saved.getId(), request.getRemoteAddr());
         return ResponseEntity.ok(ApiResponse.of(FundTypeResponse.from(saved)));
     }

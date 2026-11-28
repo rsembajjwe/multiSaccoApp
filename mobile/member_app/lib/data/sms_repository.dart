@@ -20,11 +20,4 @@ class SmsRepository {
   Future<Map<String, dynamic>> send({required List<String> recipients, required String message}) =>
       _api.post('/member-auth/sms/broadcast', {'recipients': recipients, 'message': message.trim()});
 
-  Future<void> buy({required int credits, required String payerPhone, required String provider}) async {
-    await _api.post('/integrations/mobile-money/sms-payment-requests/member', {
-      'smsCount': credits,
-      'payerPhone': payerPhone.trim(),
-      'provider': provider,
-    });
-  }
 }

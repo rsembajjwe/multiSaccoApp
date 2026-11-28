@@ -29,6 +29,8 @@ await check("prod profile disables demo logins by default", () => {
   assert(bootstrapper.includes("role_platform_super_admin"), "bootstrap admin role assignment is missing");
   const demoSanitizer = readFileSync("backend-java/src/main/java/com/methaltech/sacco/identity/DemoSeedDataSanitizer.java", "utf8");
   assert(demoSanitizer.includes("sacco.demo-logins.enabled:true"), "demo seed sanitizer is not tied to the demo-login flag");
+  assert(demoSanitizer.includes("sacco.demo-seed-sanitizer.enabled"), "demo seed sanitizer is not explicitly opt-in");
+  assert(demoSanitizer.includes("SUSPEND_AND_PURGE_DEMO_SEED_DATA"), "demo seed sanitizer lacks an operator confirmation phrase");
   assert(demoSanitizer.includes("UPDATE users"), "demo seed sanitizer does not suspend seeded staff users");
   assert(demoSanitizer.includes("UPDATE members"), "demo seed sanitizer does not suspend seeded member accounts");
 });

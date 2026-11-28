@@ -56,7 +56,11 @@ createServer(async (request, response) => {
       return;
     }
 
-    const requestedPath = url.pathname === "/" ? "/index.html" : decodeURIComponent(url.pathname);
+    const requestedPath = url.pathname === "/"
+      ? "/index.html"
+      : ["/portal", "/portal/"].includes(url.pathname)
+        ? "/portal/index.html"
+        : decodeURIComponent(url.pathname);
     const filePath = normalize(join(webRoot, requestedPath));
 
     if (!filePath.startsWith(webRoot)) {

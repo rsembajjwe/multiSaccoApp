@@ -3,13 +3,19 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:file_selector/file_selector.dart';
+
+import '../../core/format.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../core/widgets/confirm_action.dart';
+import '../../core/widgets/ui.dart';
+import '../../data/admin_repository.dart';
 import '../../domain/models.dart';
 import '../../providers.dart';
-import '../funds/fund_sources_screen.dart';
+import '../funds/funds_hub_screen.dart';
+import '../members/document_viewer_screen.dart';
 import '../subscription/subscriptions_hub_screen.dart';
 
 class SettingsScreen extends ConsumerWidget {
@@ -58,7 +64,7 @@ class _SettingsBody extends ConsumerWidget {
       'member-subscription:view',
       'member-subscription:manage',
       'member-subscription:prompt',
-      'notifications:manage',
+      'notifications:sms-manage',
     ]);
 
     return ListView(
@@ -72,7 +78,7 @@ class _SettingsBody extends ConsumerWidget {
           _SettingsTile(
             icon: Icons.account_balance_outlined,
             title: 'SACCO setup',
-            subtitle: 'Loan terms, fund types, logo and subscriptions',
+            subtitle: 'Funds, products, loan terms, logo and subscriptions',
             enabled: true,
             onTap: () => Navigator.of(context).push(MaterialPageRoute(
               builder: (_) => _SaccoControlsScreen(session: session),
@@ -118,11 +124,254 @@ class _SettingsBody extends ConsumerWidget {
         ),
         const SizedBox(height: 16),
         Center(
-          child: Text('SACCO Administrator - v0.1.0',
+          child: Text('SACCO Administrator',
               style: Theme.of(context).textTheme.bodySmall),
         ),
         const SizedBox(height: 24),
       ],
+    );
+  }
+}
+
+class _OrganizationKycScreen extends ConsumerStatefulWidget {
+  const _OrganizationKycScreen();
+
+  @override
+  ConsumerState<_OrganizationKycScreen> createState() =>
+      _OrganizationKycScreenState();
+}
+
+class _OrganizationKycScreenState
+    extends ConsumerState<_OrganizationKycScreen> {
+  List<OrganizationKycDocument> _documents = const [];
+  OrganizationKycReadiness? _readiness;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final repository = ref.read(adminRepositoryProvider);
+      final documents = await repository.organizationKycDocuments();
+      final readiness = await repository.organizationKycReadiness();
+      if (mounted) {
+        setState(() {
+          _documents = documents;
+          _readiness = readiness;
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$error')));
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('Organization KYC')),
+        floatingActionButton: FloatingActionButton.extended(
+          onPressed: _upload,
+          icon: const Icon(Icons.upload_file_outlined),
+          label: const Text('Upload evidence'),
+        ),
+        body: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : ListView(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
+                children: [
+                  const Card(
+                    child: ListTile(
+                      leading: Icon(Icons.info_outline),
+                      title: Text('Mandatory organization evidence'),
+                      subtitle: Text(
+                        'Upload both the registration certificate and SACCO bylaws. Each must be independently verified. A local-authority letter is optional supporting evidence and cannot replace either document. Upload bank-issued confirmation under Bank account verification.',
+                      ),
+                    ),
+                  ),
+                  Card(
+                    color: _readiness?.ready == true
+                        ? const Color(0xFFE6FCF5)
+                        : null,
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _readiness?.ready == true
+                                ? 'SACCO KYC is ready'
+                                : 'SACCO KYC requirements remaining',
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                          const SizedBox(height: 8),
+                          if (_readiness?.ready == true)
+                            const Text(
+                                'All activation evidence is current and verified.')
+                          else
+                            ...?_readiness?.missingRequirements.map(
+                              (item) => Padding(
+                                padding: const EdgeInsets.only(bottom: 4),
+                                child: Text('• ${Fmt.label(item)}'),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  _KycRequirementCard(
+                    label: 'Registration certificate',
+                    status: _requirementStatus('registration_certificate'),
+                  ),
+                  _KycRequirementCard(
+                    label: 'SACCO bylaws',
+                    status: _requirementStatus('bylaws'),
+                  ),
+                  if (_documents.isEmpty)
+                    const Card(
+                      child: ListTile(title: Text('No evidence submitted.')),
+                    )
+                  else
+                    ..._documents.map(
+                      (document) => Card(
+                        child: ListTile(
+                          leading: const Icon(Icons.description_outlined),
+                          title: Text(document.originalName),
+                          subtitle: Text(
+                            '${document.documentType.replaceAll('_', ' ')} • ${document.verificationStatus.replaceAll('_', ' ')}'
+                            '${document.certificateNumber.isEmpty ? '' : '\nCertificate: ${document.certificateNumber}'}'
+                            '${document.issuingAuthority.isEmpty ? '' : ' • ${document.issuingAuthority}'}'
+                            '${document.expiryDate.isEmpty ? '' : '\nExpires: ${document.expiryDate}'}'
+                            '${document.reviewReason.isEmpty ? '' : '\n${document.reviewReason}'}',
+                          ),
+                          trailing: const Icon(Icons.visibility_outlined),
+                          onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) =>
+                                  OrganizationKycDocumentViewerScreen(
+                                documentId: document.id,
+                                title: document.originalName,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+      );
+
+  Future<void> _upload() async {
+    String documentType = 'registration_certificate';
+    final selectedType = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Evidence type'),
+        content: StatefulBuilder(
+          builder: (context, setDialogState) => DropdownButtonFormField<String>(
+            initialValue: documentType,
+            items: const [
+              DropdownMenuItem(
+                  value: 'registration_certificate',
+                  child: Text('Registration certificate')),
+              DropdownMenuItem(value: 'bylaws', child: Text('SACCO bylaws')),
+              DropdownMenuItem(
+                  value: 'local_authority_letter',
+                  child: Text('Local-authority letter (optional)')),
+            ],
+            onChanged: (value) => setDialogState(() => documentType = value!),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, documentType),
+              child: const Text('Continue')),
+        ],
+      ),
+    );
+    if (selectedType == null || !mounted) return;
+    final metadata = await showDialog<_OrganizationDocumentMetadata>(
+      context: context,
+      builder: (_) => _OrganizationDocumentMetadataDialog(
+        registrationCertificate: selectedType == 'registration_certificate',
+      ),
+    );
+    if (metadata == null || !mounted) return;
+    final file = await openFile(acceptedTypeGroups: const [_kycFileTypes]);
+    if (file == null) return;
+    final bytes = await file.readAsBytes();
+    try {
+      await ref.read(adminRepositoryProvider).submitOrganizationKycDocument(
+            documentType: selectedType,
+            bytes: bytes,
+            filename: file.name,
+            contentType: _kycContentType(file.name),
+            certificateNumber: metadata.certificateNumber,
+            issuingAuthority: metadata.issuingAuthority,
+            issueDate: metadata.issueDate,
+            expiryDate: metadata.expiryDate,
+          );
+      await _load();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$error')));
+      }
+    }
+  }
+
+  String _requirementStatus(String documentType) {
+    final matching = _documents.where(
+      (document) => document.documentType == documentType,
+    );
+    if (matching.any((document) =>
+        document.verificationStatus == 'verified' && !document.expired)) {
+      return 'verified';
+    }
+    if (matching.any((document) => document.expired)) return 'expired';
+    if (matching.any(
+      (document) => document.verificationStatus == 'pending_review',
+    )) {
+      return 'pending_review';
+    }
+    if (matching.any((document) => document.verificationStatus == 'rejected')) {
+      return 'rejected';
+    }
+    return 'missing';
+  }
+}
+
+class _KycRequirementCard extends StatelessWidget {
+  const _KycRequirementCard({required this.label, required this.status});
+
+  final String label;
+  final String status;
+
+  @override
+  Widget build(BuildContext context) {
+    final verified = status == 'verified';
+    final color = verified
+        ? const Color(0xFF087F5B)
+        : Theme.of(context).colorScheme.error;
+    return Card(
+      child: ListTile(
+        leading: Icon(
+          verified ? Icons.check_circle : Icons.error_outline,
+          color: color,
+        ),
+        title: Text(label),
+        subtitle: Text(status.replaceAll('_', ' ')),
+      ),
     );
   }
 }
@@ -158,6 +407,26 @@ class _SaccoControlsScreen extends ConsumerWidget {
           ),
           const SizedBox(height: 12),
           _SettingsTile(
+            icon: Icons.verified_user_outlined,
+            title: 'Organization KYC',
+            subtitle:
+                'Upload the mandatory registration certificate and SACCO bylaws for Proprietor review',
+            enabled: canManageProfile && session.tenantId.isNotEmpty,
+            onTap: () => Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => const _OrganizationKycScreen(),
+            )),
+          ),
+          _SettingsTile(
+            icon: Icons.account_balance_outlined,
+            title: 'Bank account verification',
+            subtitle:
+                'Post the SACCO bank account and upload a bank confirmation letter or statement for Proprietor confirmation',
+            enabled: canManageProfile && session.tenantId.isNotEmpty,
+            onTap: () => Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => const _BankAccountVerificationScreen(),
+            )),
+          ),
+          _SettingsTile(
             icon: Icons.percent,
             title: 'Loan interest rate',
             subtitle: profileAsync?.maybeWhen(
@@ -169,6 +438,24 @@ class _SaccoControlsScreen extends ConsumerWidget {
             enabled: canManageTerms && session.tenantId.isNotEmpty,
             onTap: () =>
                 _showInterestDialog(context, ref, session, profileAsync),
+          ),
+          _SettingsTile(
+            icon: Icons.policy_outlined,
+            title: 'Loan credit policy',
+            subtitle: profileAsync?.maybeWhen(
+                  data: (profile) =>
+                      'DSR ${profile.loanMaxDsrPercent}% · single ${Fmt.money(profile.loanApprovalSingleMax)} · dual ${Fmt.money(profile.loanApprovalDualMax)}',
+                  orElse: () =>
+                      'Configure DSR, approval thresholds, interest method and penalties',
+                ) ??
+                'Configure DSR, approval thresholds, interest method and penalties',
+            enabled: canManageTerms && session.tenantId.isNotEmpty,
+            onTap: () => _showLoanCreditPolicyDialog(
+              context,
+              ref,
+              session,
+              profileAsync?.asData?.value,
+            ),
           ),
           _SettingsTile(
             icon: Icons.event_repeat_outlined,
@@ -186,11 +473,16 @@ class _SaccoControlsScreen extends ConsumerWidget {
           ),
           _SettingsTile(
             icon: Icons.account_balance_wallet_outlined,
-            title: 'Fund types',
-            subtitle: 'Savings, shares, welfare and custom funds',
+            title: 'Funds & products',
+            subtitle: 'Savings, Shares, Welfare and loan product setup',
             enabled: canManageFunds,
             onTap: () => Navigator.of(context).push(MaterialPageRoute(
-              builder: (_) => FundSourcesScreen(canManage: canManageFunds),
+              builder: (_) => FundsHubScreen(
+                canViewFundTypes: true,
+                canManageFundTypes: canManageFunds,
+                canViewProducts: true,
+                canManageProducts: canManageFunds,
+              ),
             )),
           ),
           _SettingsTile(
@@ -199,7 +491,7 @@ class _SaccoControlsScreen extends ConsumerWidget {
             subtitle: 'Platform subscription, member dues and SMS credits',
             enabled: session.can('subscriptions:view') ||
                 session.can('member-subscription:view') ||
-                session.can('notifications:manage'),
+                session.can('notifications:sms-manage'),
             onTap: () => Navigator.of(context).push(MaterialPageRoute(
               builder: (_) => SubscriptionsHubScreen(
                 canViewSubscription: session.can('subscriptions:view'),
@@ -208,7 +500,7 @@ class _SaccoControlsScreen extends ConsumerWidget {
                     session.can('member-subscription:view'),
                 canManageMemberSubscriptions: canManageMemberSubscriptions,
                 canPromptMemberSubscriptions: canPromptMemberSubscriptions,
-                canManageNotifications: session.can('notifications:manage'),
+                canManageNotifications: session.can('notifications:sms-manage'),
               ),
             )),
           ),
@@ -258,6 +550,128 @@ class _SaccoControlsScreen extends ConsumerWidget {
             .showSnackBar(SnackBar(content: Text('$e')));
       }
     }
+  }
+
+  Future<void> _showLoanCreditPolicyDialog(
+    BuildContext context,
+    WidgetRef ref,
+    StaffSession session,
+    SaccoProfile? profile,
+  ) async {
+    if (profile == null) return;
+    final dsr = TextEditingController(text: '${profile.loanMaxDsrPercent}');
+    final single =
+        TextEditingController(text: '${profile.loanApprovalSingleMax}');
+    final dual = TextEditingController(text: '${profile.loanApprovalDualMax}');
+    final penalty = TextEditingController(text: '${profile.loanPenaltyRate}');
+    var method = profile.loanInterestMethod;
+    String? error;
+    final save = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Loan credit policy'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                    controller: dsr,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                        labelText: 'Maximum DSR percent')),
+                TextField(
+                    controller: single,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                        labelText: 'Single approval maximum')),
+                TextField(
+                    controller: dual,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                        labelText: 'Dual approval maximum')),
+                DropdownButtonFormField<String>(
+                  initialValue: method,
+                  decoration:
+                      const InputDecoration(labelText: 'Interest method'),
+                  items: const [
+                    DropdownMenuItem(value: 'flat', child: Text('Flat rate')),
+                    DropdownMenuItem(
+                        value: 'reducing_balance',
+                        child: Text('Reducing balance')),
+                  ],
+                  onChanged: (value) => setDialogState(() => method = value!),
+                ),
+                TextField(
+                    controller: penalty,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                        labelText: 'Arrears penalty rate percent')),
+                if (error != null)
+                  Text(error!,
+                      style: TextStyle(
+                          color: Theme.of(context).colorScheme.error)),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () {
+                final maxDsr = int.tryParse(dsr.text.trim());
+                final singleMax = num.tryParse(single.text.trim());
+                final dualMax = num.tryParse(dual.text.trim());
+                final penaltyRate = num.tryParse(penalty.text.trim());
+                if (maxDsr == null ||
+                    maxDsr < 1 ||
+                    singleMax == null ||
+                    singleMax <= 0 ||
+                    dualMax == null ||
+                    dualMax < singleMax ||
+                    penaltyRate == null ||
+                    penaltyRate < 0 ||
+                    penaltyRate > 100) {
+                  setDialogState(() =>
+                      error = 'Enter valid DSR, thresholds and penalty rate.');
+                  return;
+                }
+                Navigator.pop(context, true);
+              },
+              child: const Text('Save policy'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (save == true) {
+      try {
+        await ref.read(adminRepositoryProvider).updateSaccoProfile(
+              session.tenantId,
+              loanMaxDsrPercent: int.parse(dsr.text.trim()),
+              loanApprovalSingleMax: num.parse(single.text.trim()),
+              loanApprovalDualMax: num.parse(dual.text.trim()),
+              loanInterestMethod: method,
+              loanPenaltyRate: num.parse(penalty.text.trim()),
+            );
+        ref.invalidate(saccoProfileProvider(session.tenantId));
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Loan credit policy updated.')),
+          );
+        }
+      } catch (exception) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text('$exception')));
+        }
+      }
+    }
+    dsr.dispose();
+    single.dispose();
+    dual.dispose();
+    penalty.dispose();
   }
 
   Future<void> _pickLogo(
@@ -345,6 +759,372 @@ class _SaccoControlsScreen extends ConsumerWidget {
     if (lower.endsWith('.webp')) return 'image/webp';
     return 'image/png';
   }
+}
+
+class _BankAccountVerificationScreen extends ConsumerStatefulWidget {
+  const _BankAccountVerificationScreen();
+
+  @override
+  ConsumerState<_BankAccountVerificationScreen> createState() =>
+      _BankAccountVerificationScreenState();
+}
+
+class _BankAccountVerificationScreenState
+    extends ConsumerState<_BankAccountVerificationScreen> {
+  bool _loading = true;
+  String? _error;
+  List<BankAccountSubmission> _accounts = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final rows =
+          await ref.read(adminRepositoryProvider).bankAccountSubmissions();
+      if (mounted) setState(() => _accounts = rows);
+    } catch (error) {
+      if (mounted) setState(() => _error = '$error');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('Bank account verification')),
+        floatingActionButton: FloatingActionButton.extended(
+          onPressed: _createAccount,
+          icon: const Icon(Icons.add),
+          label: const Text('Post account'),
+        ),
+        body: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : RefreshIndicator(
+                onRefresh: _load,
+                child: ListView(
+                  padding: const EdgeInsets.all(16),
+                  children: [
+                    const Card(
+                      child: Padding(
+                        padding: EdgeInsets.all(16),
+                        child: Text(
+                          'Post an account held in the SACCO name, then upload a bank letter, statement, or account-confirmation image. The account remains unconfirmed until the Proprietor reviews it.',
+                        ),
+                      ),
+                    ),
+                    if (_error != null)
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Text(_error!),
+                        ),
+                      ),
+                    if (_accounts.isEmpty)
+                      const Card(
+                        child: ListTile(title: Text('No bank account posted.')),
+                      ),
+                    ..._accounts.map(
+                      (account) => Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                account.accountName,
+                                style: const TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                '${account.bankName} • ${account.accountNumber}'
+                                '${account.branch.isEmpty ? '' : ' • ${account.branch}'}',
+                              ),
+                              const SizedBox(height: 8),
+                              StatusChip(account.verificationStatus),
+                              const SizedBox(height: 8),
+                              Text(
+                                account.bankDocumentPresent
+                                    ? 'Document: ${account.bankDocumentOriginalName}'
+                                    : 'Bank document not uploaded',
+                              ),
+                              if (account.bankDocumentPresent)
+                                TextButton.icon(
+                                  onPressed: () => Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) =>
+                                          BankKycDocumentViewerScreen(
+                                        accountId: account.id,
+                                        title: account.bankDocumentOriginalName,
+                                      ),
+                                    ),
+                                  ),
+                                  icon: const Icon(Icons.visibility_outlined),
+                                  label: const Text('Preview bank document'),
+                                ),
+                              if (account.reviewReason.isNotEmpty)
+                                Text('Review note: ${account.reviewReason}'),
+                              if (account.verificationStatus !=
+                                  'confirmed') ...[
+                                const SizedBox(height: 10),
+                                FilledButton.icon(
+                                  onPressed: () => _uploadDocument(account),
+                                  icon: const Icon(Icons.upload_file_outlined),
+                                  label: Text(
+                                    account.bankDocumentPresent
+                                        ? 'Replace bank document'
+                                        : 'Upload bank document',
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 80),
+                  ],
+                ),
+              ),
+      );
+
+  Future<void> _createAccount() async {
+    final accountName = TextEditingController();
+    final accountNumber = TextEditingController();
+    final bankName = TextEditingController();
+    final branch = TextEditingController();
+    final submit = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Post SACCO bank account'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: accountName,
+                decoration: const InputDecoration(
+                  labelText: 'Account name (must be SACCO name)',
+                ),
+              ),
+              TextField(
+                controller: accountNumber,
+                decoration: const InputDecoration(labelText: 'Account number'),
+              ),
+              TextField(
+                controller: bankName,
+                decoration: const InputDecoration(labelText: 'Bank name'),
+              ),
+              TextField(
+                controller: branch,
+                decoration: const InputDecoration(labelText: 'Bank branch'),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Post'),
+          ),
+        ],
+      ),
+    );
+    if (submit == true &&
+        accountName.text.trim().isNotEmpty &&
+        accountNumber.text.trim().isNotEmpty &&
+        bankName.text.trim().isNotEmpty) {
+      try {
+        await ref.read(adminRepositoryProvider).createBankAccountSubmission(
+              accountName: accountName.text,
+              accountNumber: accountNumber.text,
+              bankName: bankName.text,
+              branch: branch.text,
+            );
+        await _load();
+      } catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('$error')),
+          );
+        }
+      }
+    }
+    accountName.dispose();
+    accountNumber.dispose();
+    bankName.dispose();
+    branch.dispose();
+  }
+
+  Future<void> _uploadDocument(BankAccountSubmission account) async {
+    final file = await openFile(acceptedTypeGroups: const [_kycFileTypes]);
+    if (file == null) return;
+    final bytes = await file.readAsBytes();
+    try {
+      await ref.read(adminRepositoryProvider).submitBankDocument(
+            accountId: account.id,
+            bytes: bytes,
+            filename: file.name,
+            contentType: _kycContentType(file.name),
+          );
+      await _load();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$error')),
+        );
+      }
+    }
+  }
+}
+
+String _kycContentType(String name) {
+  final lower = name.toLowerCase();
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  return 'image/jpeg';
+}
+
+const _kycFileTypes = XTypeGroup(
+  label: 'KYC evidence',
+  extensions: ['pdf', 'jpg', 'jpeg', 'png', 'webp'],
+  mimeTypes: ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'],
+  uniformTypeIdentifiers: [
+    'com.adobe.pdf',
+    'public.jpeg',
+    'public.png',
+    'org.webmproject.webp',
+  ],
+);
+
+class _OrganizationDocumentMetadata {
+  const _OrganizationDocumentMetadata({
+    required this.certificateNumber,
+    required this.issuingAuthority,
+    required this.issueDate,
+    required this.expiryDate,
+  });
+
+  final String certificateNumber;
+  final String issuingAuthority;
+  final String issueDate;
+  final String expiryDate;
+}
+
+class _OrganizationDocumentMetadataDialog extends StatefulWidget {
+  const _OrganizationDocumentMetadataDialog({
+    required this.registrationCertificate,
+  });
+
+  final bool registrationCertificate;
+
+  @override
+  State<_OrganizationDocumentMetadataDialog> createState() =>
+      _OrganizationDocumentMetadataDialogState();
+}
+
+class _OrganizationDocumentMetadataDialogState
+    extends State<_OrganizationDocumentMetadataDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _number = TextEditingController();
+  final _authority = TextEditingController();
+  final _issued = TextEditingController();
+  final _expires = TextEditingController();
+
+  @override
+  void dispose() {
+    _number.dispose();
+    _authority.dispose();
+    _issued.dispose();
+    _expires.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('Document details'),
+        content: Form(
+          key: _formKey,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextFormField(
+                  controller: _number,
+                  decoration: const InputDecoration(
+                    labelText: 'Certificate/reference number',
+                  ),
+                  validator: (value) => widget.registrationCertificate &&
+                          (value == null || value.trim().isEmpty)
+                      ? 'Certificate number is required.'
+                      : null,
+                ),
+                TextFormField(
+                  controller: _authority,
+                  decoration:
+                      const InputDecoration(labelText: 'Issuing authority'),
+                  validator: (value) => widget.registrationCertificate &&
+                          (value == null || value.trim().isEmpty)
+                      ? 'Issuing authority is required.'
+                      : null,
+                ),
+                TextFormField(
+                  controller: _issued,
+                  decoration: const InputDecoration(
+                    labelText: 'Issue date (YYYY-MM-DD)',
+                  ),
+                  validator: (value) => widget.registrationCertificate &&
+                          (value == null || value.trim().isEmpty)
+                      ? 'Issue date is required.'
+                      : null,
+                ),
+                TextFormField(
+                  controller: _expires,
+                  decoration: const InputDecoration(
+                    labelText: 'Expiry date (optional, YYYY-MM-DD)',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (!_formKey.currentState!.validate()) return;
+              Navigator.pop(
+                context,
+                _OrganizationDocumentMetadata(
+                  certificateNumber: _number.text.trim(),
+                  issuingAuthority: _authority.text.trim(),
+                  issueDate: _issued.text.trim(),
+                  expiryDate: _expires.text.trim(),
+                ),
+              );
+            },
+            child: const Text('Select file'),
+          ),
+        ],
+      );
 }
 
 class _AppPreferencesScreen extends StatelessWidget {
@@ -466,7 +1246,8 @@ class _SavingsCycleDialogState extends State<_SavingsCycleDialog> {
                 Expanded(
                   child: DropdownButtonFormField<int>(
                     initialValue: _month,
-                    decoration: const InputDecoration(labelText: 'Opening month'),
+                    decoration:
+                        const InputDecoration(labelText: 'Opening month'),
                     items: [
                       for (var month = 1; month <= 12; month++)
                         DropdownMenuItem(value: month, child: Text('$month')),
@@ -493,7 +1274,8 @@ class _SavingsCycleDialogState extends State<_SavingsCycleDialog> {
                 keyboardType: TextInputType.number,
                 decoration: const InputDecoration(
                     labelText: 'Withdrawal window (days)',
-                    helperText: 'Members may withdraw only during this period.'),
+                    helperText:
+                        'Members may withdraw only during this period.'),
               ),
             ],
           ],
@@ -659,8 +1441,8 @@ class _AccessSummaryCard extends StatelessWidget {
       'subscriptions:manage',
       'member-subscription:view',
     ]);
-    add('SMS', ['notifications:manage']);
-    add('Fund types', ['fund-types:view', 'fund-types:manage']);
+    add('SMS', ['notifications:sms-manage']);
+    add('Funds & products', ['fund-types:view', 'fund-types:manage']);
     add('Reports', ['reports:view']);
     add('Audit', ['audit:view']);
     add('Users & roles', ['users:view', 'roles:view']);
@@ -748,8 +1530,7 @@ class _ProfileCard extends ConsumerWidget {
                   ref.invalidate(sessionProvider);
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                          content: Text('Contact details updated.')),
+                      const SnackBar(content: Text('Contact details updated.')),
                     );
                   }
                 }
@@ -778,8 +1559,7 @@ class _StaffContactSheet extends ConsumerStatefulWidget {
   final StaffSession session;
 
   @override
-  ConsumerState<_StaffContactSheet> createState() =>
-      _StaffContactSheetState();
+  ConsumerState<_StaffContactSheet> createState() => _StaffContactSheetState();
 }
 
 class _StaffContactSheetState extends ConsumerState<_StaffContactSheet> {
@@ -845,14 +1625,12 @@ class _StaffContactSheetState extends ConsumerState<_StaffContactSheet> {
             TextField(
               controller: _phone,
               keyboardType: TextInputType.phone,
-              decoration:
-                  const InputDecoration(labelText: 'Telephone number'),
+              decoration: const InputDecoration(labelText: 'Telephone number'),
             ),
             if (_error != null) ...[
               const SizedBox(height: 10),
               Text(_error!,
-                  style: TextStyle(
-                      color: Theme.of(context).colorScheme.error)),
+                  style: TextStyle(color: Theme.of(context).colorScheme.error)),
             ],
             const SizedBox(height: 16),
             FilledButton(

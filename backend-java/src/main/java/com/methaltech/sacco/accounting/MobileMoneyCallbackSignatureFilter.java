@@ -26,8 +26,7 @@ import tools.jackson.databind.ObjectMapper;
 class MobileMoneyCallbackSignatureFilter extends OncePerRequestFilter {
 
     private static final Set<String> CALLBACK_PATHS = Set.of(
-            "/api/v1/integrations/mobile-money/callback",
-            "/api/v1/integrations/mobile-money/subscription-callback");
+            "/api/v1/integrations/mobile-money/callback");
 
     private final MobileMoneyCallbackVerifier verifier;
     private final ObjectMapper objectMapper;

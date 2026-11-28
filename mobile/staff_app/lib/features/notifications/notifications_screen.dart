@@ -154,7 +154,8 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
               error: (e, _) => ErrorRetry(
                 message: 'Could not load notifications.',
                 detail: '$e',
-                onRetry: () => ref.invalidate(notificationsFeedProvider(_query)),
+                onRetry: () =>
+                    ref.invalidate(notificationsFeedProvider(_query)),
               ),
               data: (all) {
                 final match = _filters[_filter].match;
@@ -196,9 +197,10 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Text(n.title.isEmpty
-                                        ? Fmt.label(n.eventType)
-                                        : n.title,
+                                    Text(
+                                        n.title.isEmpty
+                                            ? Fmt.label(n.eventType)
+                                            : n.title,
                                         style: const TextStyle(
                                             fontWeight: FontWeight.w700)),
                                     if (n.body.isNotEmpty) ...[
@@ -238,7 +240,10 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
       context: context,
       builder: (_) => const _SmsComposeDialog(),
     );
-    if (draft == null || draft.message.trim().isEmpty) return;
+    if (draft == null ||
+        (draft.mode != 'account_status' && draft.message.trim().isEmpty)) {
+      return;
+    }
     final recipientCount = draft.recipientCount;
     if (recipientCount <= 0) {
       if (mounted) {
@@ -249,9 +254,12 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
       return;
     }
     final segments = _smsSegments(draft.message);
-    final requiredCredits = draft.mode == 'account_status'
-        ? 0
-        : recipientCount * segments;
+    final requiredCredits =
+        draft.mode == 'account_status' ? 0 : recipientCount * segments;
+    final scheduled = draft.scheduledTimes.isNotEmpty;
+    final estimatedScheduledCredits = scheduled
+        ? requiredCredits * draft.scheduledTimes.length
+        : requiredCredits;
     final status = ref.read(saccoStatusProvider).asData?.value;
     if (requiredCredits > 0 &&
         status != null &&
@@ -267,14 +275,19 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
       return;
     }
     if (!mounted) return;
+    final channelText = draft.sendEmail
+        ? 'SMS and email to members with active email addresses'
+        : 'SMS';
     final confirmed = await confirmAction(
       context,
-      title: 'Send SMS broadcast?',
-      message:
-          'Send this SMS to $recipientCount member(s). '
-          '${draft.mode == 'account_status' ? 'The server will calculate credits for each personalized account message.' : 'Estimated cost is $requiredCredits SMS credit(s)${status == null ? '.' : ', leaving ${status.smsBalance - requiredCredits}.'}'}',
-      confirmLabel: 'Send SMS',
-      icon: Icons.sms_outlined,
+      title: scheduled ? 'Schedule SMS broadcast?' : 'Send SMS broadcast?',
+      message: scheduled
+          ? 'Save this message for ${draft.scheduledTimes.length} scheduled delivery time(s), using $channelText for $recipientCount selected SMS recipient(s). '
+              '${draft.mode == 'account_status' ? 'The server will calculate credits for each personalized account message at each sending time.' : 'Estimated total cost is $estimatedScheduledCredits SMS credit(s). Credits are rechecked for every scheduled delivery.'}'
+          : 'Send $channelText now to $recipientCount selected SMS recipient(s). '
+              '${draft.mode == 'account_status' ? 'The server will calculate credits for each personalized account message.' : 'Estimated cost is $requiredCredits SMS credit(s)${status == null ? '.' : ', leaving ${status.smsBalance - requiredCredits}.'}'}',
+      confirmLabel: scheduled ? 'Schedule SMS' : 'Send SMS',
+      icon: scheduled ? Icons.schedule_send_outlined : Icons.sms_outlined,
     );
     if (!confirmed || !mounted) return;
     setState(() => _busy = true);
@@ -284,19 +297,21 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
             message: draft.message,
             memberIds: draft.allMembers ? const [] : draft.memberIds,
             mode: draft.mode,
-            scheduledAt: draft.scheduledAt,
+            scheduledTimes: draft.scheduledTimes,
+            sendEmail: draft.sendEmail,
           );
       ref.invalidate(notificationsFeedProvider(_query));
       ref.invalidate(saccoStatusProvider);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: Text(result.scheduled
-                ? 'SMS scheduled successfully.'
-                : 'SMS sent. Balance: ${result.smsBalance} SMS.')));
+                ? '${result.scheduleCount} scheduled delivery time(s) saved.'
+                : 'SMS sent${draft.sendEmail ? ' with ${result.emailRecipients} email delivery attempt(s)' : ''}. Balance: ${result.smsBalance} SMS.')));
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$e')));
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -332,7 +347,8 @@ class _SmsDraft {
     required this.memberIds,
     required this.recipientCount,
     required this.mode,
-    required this.scheduledAt,
+    required this.scheduledTimes,
+    required this.sendEmail,
   });
 
   final String title;
@@ -341,7 +357,8 @@ class _SmsDraft {
   final List<String> memberIds;
   final int recipientCount;
   final String mode;
-  final DateTime? scheduledAt;
+  final List<DateTime> scheduledTimes;
+  final bool sendEmail;
 }
 
 class _SmsComposeDialog extends ConsumerStatefulWidget {
@@ -360,7 +377,8 @@ class _SmsComposeDialogState extends ConsumerState<_SmsComposeDialog> {
   bool _loadingCount = true;
   String? _countError;
   bool _accountStatus = false;
-  DateTime? _scheduledAt;
+  bool _sendEmail = false;
+  final List<DateTime> _scheduledTimes = [];
 
   @override
   void initState() {
@@ -420,17 +438,40 @@ class _SmsComposeDialogState extends ConsumerState<_SmsComposeDialog> {
       context: context,
       firstDate: now,
       lastDate: now.add(const Duration(days: 365)),
-      initialDate: _scheduledAt ?? now,
+      initialDate: _scheduledTimes.isEmpty ? now : _scheduledTimes.last,
     );
     if (date == null || !mounted) return;
     final time = await showTimePicker(
       context: context,
       initialTime: TimeOfDay.fromDateTime(
-          _scheduledAt ?? now.add(const Duration(minutes: 5))),
+          _scheduledTimes.isEmpty
+              ? now.add(const Duration(minutes: 5))
+              : _scheduledTimes.last),
     );
     if (time == null) return;
-    setState(() => _scheduledAt =
-        DateTime(date.year, date.month, date.day, time.hour, time.minute));
+    final selected =
+        DateTime(date.year, date.month, date.day, time.hour, time.minute);
+    if (selected.isBefore(DateTime.now().add(const Duration(minutes: 1)))) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('Choose a time at least one minute from now.')),
+        );
+      }
+      return;
+    }
+    if (_scheduledTimes.any((value) => value.isAtSameMomentAs(selected))) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('That delivery time is already listed.')),
+        );
+      }
+      return;
+    }
+    setState(() {
+      _scheduledTimes.add(selected);
+      _scheduledTimes.sort();
+    });
   }
 
   @override
@@ -438,8 +479,8 @@ class _SmsComposeDialogState extends ConsumerState<_SmsComposeDialog> {
     final count = _allMembers ? (_allCount ?? 0) : _recipients.length;
     final segments = _smsSegments(_message.text);
     final estimatedCredits = count * segments;
-    final canSend = count > 0 &&
-        (_accountStatus || _message.text.trim().isNotEmpty);
+    final canSend =
+        count > 0 && (_accountStatus || _message.text.trim().isNotEmpty);
     return AlertDialog(
       title: const Text('Send SMS'),
       content: SizedBox(
@@ -529,26 +570,45 @@ class _SmsComposeDialogState extends ConsumerState<_SmsComposeDialog> {
                 ),
               ],
               const SizedBox(height: 8),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Also send by email'),
+                subtitle: const Text(
+                    'Sends the same message to selected active members who have usable email addresses.'),
+                value: _sendEmail,
+                onChanged: (value) => setState(() => _sendEmail = value),
+              ),
+              const SizedBox(height: 8),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.schedule_send_outlined),
-                title: Text(_scheduledAt == null
+                title: Text(_scheduledTimes.isEmpty
                     ? 'Send now'
-                    : 'Scheduled: ${Fmt.dateTime(_scheduledAt!)}'),
-                trailing: Wrap(spacing: 4, children: [
-                  if (_scheduledAt != null)
-                    IconButton(
-                      tooltip: 'Clear schedule',
-                      icon: const Icon(Icons.close),
-                      onPressed: () => setState(() => _scheduledAt = null),
-                    ),
-                  IconButton(
-                    tooltip: 'Choose date and time',
-                    icon: const Icon(Icons.edit_calendar_outlined),
-                    onPressed: _pickSchedule,
-                  ),
-                ]),
+                    : '${_scheduledTimes.length} scheduled delivery time(s)'),
+                subtitle: const Text(
+                    'Leave the list empty to send now, or add one or more dates and times.'),
               ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.add_alarm_outlined),
+                  label: const Text('Add date and time'),
+                  onPressed: _scheduledTimes.length >= 50 ? null : _pickSchedule,
+                ),
+              ),
+              for (final scheduledAt in _scheduledTimes)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.event_available_outlined),
+                  title: Text(Fmt.dateTime(scheduledAt)),
+                  trailing: IconButton(
+                    tooltip: 'Remove scheduled time',
+                    icon: const Icon(Icons.close),
+                    onPressed: () => setState(
+                        () => _scheduledTimes.remove(scheduledAt)),
+                  ),
+                ),
             ],
           ),
         ),
@@ -567,10 +627,13 @@ class _SmsComposeDialogState extends ConsumerState<_SmsComposeDialog> {
                     memberIds: _recipients.map((m) => m.id).toList(),
                     recipientCount: count,
                     mode: _accountStatus ? 'account_status' : 'custom',
-                    scheduledAt: _scheduledAt,
+                    scheduledTimes: List.unmodifiable(_scheduledTimes),
+                    sendEmail: _sendEmail,
                   )),
           icon: const Icon(Icons.send_outlined),
-          label: Text('Send $count'),
+          label: Text(_scheduledTimes.isEmpty
+              ? 'Send $count now'
+              : 'Save ${_scheduledTimes.length} schedule(s)'),
         ),
       ],
     );

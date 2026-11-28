@@ -80,6 +80,55 @@ class MemberSubscriptionServiceTest {
         assertEquals(saccoCycleEnd, access.expiry());
     }
 
+    @Test
+    void complimentaryMemberAccessDoesNotCreatePaymentAndIsCappedBySaccoCycle() {
+        LocalDate saccoCycleEnd = LocalDate.now().plusDays(60);
+        Subscription saccoSubscription = activeSaccoSubscription(saccoCycleEnd);
+        Member member = mock(Member.class);
+        when(member.getId()).thenReturn("member_one");
+        when(member.getTenantId()).thenReturn("tenant_one");
+        MemberSubscription memberSubscription = new MemberSubscription(
+                "membersub_one",
+                "tenant_one",
+                "member_one",
+                "Member app annual access",
+                BigDecimal.valueOf(5000),
+                "annual",
+                LocalDate.now(),
+                saccoCycleEnd);
+        memberSubscription.grantComplimentaryAccess(90, "Service recovery", "platform_user");
+        when(subscriptionRepository.findFirstByTenantIdOrderByCreatedAtDesc("tenant_one"))
+                .thenReturn(Optional.of(saccoSubscription));
+        when(repository.findFirstByMemberIdOrderByCreatedAtDesc("member_one"))
+                .thenReturn(Optional.of(memberSubscription));
+
+        MemberSubscriptionService.MemberAppAccess access = service.accessFor(member);
+
+        assertTrue(access.allowed());
+        assertEquals(saccoCycleEnd, access.expiry());
+        assertEquals("pending_payment", memberSubscription.getStatus());
+        assertEquals(BigDecimal.ZERO, memberSubscription.getPaid());
+    }
+
+    @Test
+    void complimentaryMemberExtensionsAccumulateFromExistingGrantExpiry() {
+        MemberSubscription memberSubscription = new MemberSubscription(
+                "membersub_one",
+                "tenant_one",
+                "member_one",
+                "Member app annual access",
+                BigDecimal.valueOf(5000),
+                "annual",
+                LocalDate.now(),
+                LocalDate.now().plusYears(1));
+
+        memberSubscription.grantComplimentaryAccess(30, "Free month", "platform_user");
+        memberSubscription.grantComplimentaryAccess(15, "Support extension", "platform_user");
+
+        assertEquals(LocalDate.now().plusDays(45), memberSubscription.getComplimentaryAccessUntil());
+        assertEquals("Support extension", memberSubscription.getComplimentaryReason());
+    }
+
     private Subscription activeSaccoSubscription(LocalDate expiry) {
         Subscription subscription = mock(Subscription.class);
         when(subscription.getStatus()).thenReturn("active");

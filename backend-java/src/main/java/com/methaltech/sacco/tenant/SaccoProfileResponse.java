@@ -23,6 +23,11 @@ record SaccoProfileResponse(
         Integer savingsCycleStartDay,
         Integer savingsWithdrawalWindowDays,
         BigDecimal loanInterestRate,
+        Integer loanMaxDsrPercent,
+        BigDecimal loanApprovalSingleMax,
+        BigDecimal loanApprovalDualMax,
+        String loanInterestMethod,
+        BigDecimal loanPenaltyRate,
         String logoDataUrl,
         Instant createdAt,
         Instant updatedAt) {
@@ -48,6 +53,11 @@ record SaccoProfileResponse(
                 profile.getSavingsCycleStartDay(),
                 profile.getSavingsWithdrawalWindowDays(),
                 profile.getLoanInterestRate(),
+                profile.getLoanMaxDsrPercent(),
+                profile.getLoanApprovalSingleMax(),
+                profile.getLoanApprovalDualMax(),
+                profile.getLoanInterestMethod(),
+                profile.getLoanPenaltyRate(),
                 profile.getLogoDataUrl(),
                 profile.getCreatedAt(),
                 profile.getUpdatedAt());

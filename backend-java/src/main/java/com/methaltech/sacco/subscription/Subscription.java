@@ -151,6 +151,19 @@ public class Subscription {
         this.updatedAt = Instant.now();
     }
 
+    public void grantComplimentaryAccess(int days) {
+        if (days < 1 || days > 365) {
+            throw new IllegalArgumentException("Complimentary access must be between 1 and 365 days.");
+        }
+        LocalDate base = expiry == null || expiry.isBefore(LocalDate.now()) ? LocalDate.now() : expiry;
+        if (!"active".equals(this.status)) {
+            this.status = "trial";
+        }
+        this.expiry = base.plusDays(days);
+        this.lastReminderOn = null;
+        this.updatedAt = Instant.now();
+    }
+
     /** Marks the subscription expired once it has lapsed past its grace window. */
     void markExpired() {
         this.status = "expired";

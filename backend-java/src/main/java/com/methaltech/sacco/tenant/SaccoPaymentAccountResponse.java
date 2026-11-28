@@ -18,6 +18,12 @@ public record SaccoPaymentAccountResponse(
         String swiftCode,
         String instructions,
         boolean active,
+        String verificationStatus,
+        boolean bankDocumentPresent,
+        String bankDocumentOriginalName,
+        Instant submittedAt,
+        Instant reviewedAt,
+        String reviewReason,
         Instant createdAt,
         Instant updatedAt) {
 
@@ -34,6 +40,12 @@ public record SaccoPaymentAccountResponse(
                 account.getSwiftCode(),
                 account.getInstructions(),
                 account.isActive(),
+                account.getVerificationStatus(),
+                account.getBankDocumentStorageKey() != null && !account.getBankDocumentStorageKey().isBlank(),
+                account.getBankDocumentOriginalName(),
+                account.getSubmittedAt(),
+                account.getReviewedAt(),
+                account.getReviewReason(),
                 account.getCreatedAt(),
                 account.getUpdatedAt());
     }

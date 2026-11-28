@@ -69,6 +69,11 @@ class SaccoProfile {
     required this.phone,
     required this.website,
     required this.loanInterestRate,
+    required this.loanMaxDsrPercent,
+    required this.loanApprovalSingleMax,
+    required this.loanApprovalDualMax,
+    required this.loanInterestMethod,
+    required this.loanPenaltyRate,
     required this.logoDataUrl,
     required this.membershipSubscriptionAmount,
     required this.savingsCyclePeriod,
@@ -84,6 +89,11 @@ class SaccoProfile {
   final String phone;
   final String website;
   final num loanInterestRate;
+  final int loanMaxDsrPercent;
+  final num loanApprovalSingleMax;
+  final num loanApprovalDualMax;
+  final String loanInterestMethod;
+  final num loanPenaltyRate;
   final String logoDataUrl;
   final num membershipSubscriptionAmount;
   final String savingsCyclePeriod;
@@ -99,6 +109,13 @@ class SaccoProfile {
         phone: _str(j['phone']),
         website: _str(j['website']),
         loanInterestRate: _num(j['loanInterestRate']),
+        loanMaxDsrPercent: _int(j['loanMaxDsrPercent'] ?? 100),
+        loanApprovalSingleMax: _num(j['loanApprovalSingleMax'] ?? 500000),
+        loanApprovalDualMax: _num(j['loanApprovalDualMax'] ?? 5000000),
+        loanInterestMethod: _str(j['loanInterestMethod']).isEmpty
+            ? 'flat'
+            : _str(j['loanInterestMethod']),
+        loanPenaltyRate: _num(j['loanPenaltyRate']),
         logoDataUrl: _str(j['logoDataUrl']),
         membershipSubscriptionAmount: _num(j['membershipSubscriptionAmount']),
         savingsCyclePeriod: _str(j['savingsCyclePeriod']).isEmpty
@@ -121,6 +138,8 @@ class SmsSchedule {
     required this.estimatedCredits,
     required this.recipients,
     required this.creditsUsed,
+    required this.emailEnabled,
+    required this.emailRecipients,
     required this.failureReason,
   });
 
@@ -132,6 +151,8 @@ class SmsSchedule {
   final int estimatedCredits;
   final int recipients;
   final int creditsUsed;
+  final bool emailEnabled;
+  final int emailRecipients;
   final String failureReason;
 
   factory SmsSchedule.fromJson(Map<String, dynamic> j) => SmsSchedule(
@@ -143,6 +164,8 @@ class SmsSchedule {
         estimatedCredits: _int(j['estimatedCredits']),
         recipients: _int(j['recipients']),
         creditsUsed: _int(j['creditsUsed']),
+        emailEnabled: j['emailEnabled'] == true,
+        emailRecipients: _int(j['emailRecipients']),
         failureReason: _str(j['failureReason']),
       );
 }
@@ -198,7 +221,9 @@ class SaccoStatus {
     required this.totalSavings,
     required this.totalShares,
     required this.totalWelfare,
+    required this.cashOnHand,
     required this.loanPortfolio,
+    this.loanTaken = 0,
     required this.memberFunds,
     required this.smsBalance,
     required this.smsRate,
@@ -212,6 +237,8 @@ class SaccoStatus {
   final num totalSavings;
   final num totalShares;
   final num totalWelfare;
+  final num cashOnHand;
+  final num loanTaken;
   final num loanPortfolio;
   final List<FundBalanceSummary> memberFunds;
   final int smsBalance;
@@ -229,6 +256,8 @@ class SaccoStatus {
       totalSavings: _num(f['totalSavings']),
       totalShares: _num(f['totalShares']),
       totalWelfare: _num(f['totalWelfare']),
+      cashOnHand: _num(f['cashOnHand']),
+      loanTaken: _num(f['loanTaken']),
       loanPortfolio: _num(f['loanPortfolio']),
       memberFunds: (f['memberFunds'] as List? ?? const [])
           .whereType<Map<String, dynamic>>()
@@ -291,6 +320,10 @@ class Member {
     required this.address,
     required this.status,
     required this.kycStatus,
+    this.kycReviewedByUserId = '',
+    this.kycReviewedAt = '',
+    this.kycReviewDueAt = '',
+    this.kycDecisionReason = '',
     required this.joiningDate,
     required this.savings,
     required this.shares,
@@ -313,6 +346,10 @@ class Member {
   final String address;
   final String status;
   final String kycStatus;
+  final String kycReviewedByUserId;
+  final String kycReviewedAt;
+  final String kycReviewDueAt;
+  final String kycDecisionReason;
   final String joiningDate;
   final num savings;
   final num shares;
@@ -337,6 +374,10 @@ class Member {
         address: _str(j['address']),
         status: _str(j['status']),
         kycStatus: _str(j['kycStatus']),
+        kycReviewedByUserId: _str(j['kycReviewedByUserId']),
+        kycReviewedAt: _str(j['kycReviewedAt']),
+        kycReviewDueAt: _str(j['kycReviewDueAt']),
+        kycDecisionReason: _str(j['kycDecisionReason']),
         joiningDate: _str(j['joiningDate']),
         savings: _num(j['savingsBalance']),
         shares: _num(j['sharesBalance']),
@@ -493,6 +534,24 @@ class FundType {
         system: j['system'] == true,
         active: j['active'] != false,
         displayOrder: _int(j['displayOrder']),
+      );
+}
+
+class SaccoOfficial {
+  const SaccoOfficial({
+    required this.office,
+    required this.memberId,
+    required this.fullName,
+  });
+
+  final String office;
+  final String memberId;
+  final String fullName;
+
+  factory SaccoOfficial.fromJson(Map<String, dynamic> json) => SaccoOfficial(
+        office: _str(json['office']),
+        memberId: _str(json['memberId']),
+        fullName: _str(json['fullName']),
       );
 }
 
@@ -753,6 +812,36 @@ class LoanRecoveryAllocation {
         status: _str(j['status']),
         financialTransactionId: _str(j['financialTransactionId']),
         loanRepaymentId: _str(j['loanRepaymentId']),
+      );
+}
+
+class LoanAppraisal {
+  const LoanAppraisal({
+    required this.id,
+    required this.appraisedByUserId,
+    required this.recommendation,
+    required this.recommendedAmount,
+    required this.recommendedTermMonths,
+    required this.notes,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String appraisedByUserId;
+  final String recommendation;
+  final num recommendedAmount;
+  final int recommendedTermMonths;
+  final String notes;
+  final String createdAt;
+
+  factory LoanAppraisal.fromJson(Map<String, dynamic> json) => LoanAppraisal(
+        id: _str(json['id']),
+        appraisedByUserId: _str(json['appraisedByUserId']),
+        recommendation: _str(json['recommendation']),
+        recommendedAmount: _num(json['recommendedAmount']),
+        recommendedTermMonths: _int(json['recommendedTermMonths']),
+        notes: _str(json['notes']),
+        createdAt: _str(json['createdAt']),
       );
 }
 
@@ -1482,12 +1571,30 @@ class MemberDocument {
     required this.id,
     required this.documentType,
     required this.verificationStatus,
+    required this.verificationReason,
+    required this.verifiedByUserId,
+    required this.verifiedAt,
+    required this.verificationMethod,
+    required this.presenceMethod,
+    required this.consentConfirmed,
+    required this.originalDocumentSeen,
+    required this.identityDetailsMatch,
+    required this.photoMatch,
     required this.retentionStatus,
     required this.createdAt,
   });
   final String id;
   final String documentType;
   final String verificationStatus;
+  final String verificationReason;
+  final String verifiedByUserId;
+  final String verifiedAt;
+  final String verificationMethod;
+  final String presenceMethod;
+  final bool consentConfirmed;
+  final bool originalDocumentSeen;
+  final bool identityDetailsMatch;
+  final bool photoMatch;
   final String retentionStatus;
   final String createdAt;
 
@@ -1497,6 +1604,15 @@ class MemberDocument {
         id: _str(j['id']),
         documentType: _str(j['documentType']),
         verificationStatus: _str(j['verificationStatus']),
+        verificationReason: _str(j['verificationReason']),
+        verifiedByUserId: _str(j['verifiedByUserId']),
+        verifiedAt: _str(j['verifiedAt']),
+        verificationMethod: _str(j['verificationMethod']),
+        presenceMethod: _str(j['presenceMethod']),
+        consentConfirmed: j['consentConfirmed'] == true,
+        originalDocumentSeen: j['originalDocumentSeen'] == true,
+        identityDetailsMatch: j['identityDetailsMatch'] == true,
+        photoMatch: j['photoMatch'] == true,
         retentionStatus: _str(j['retentionStatus']),
         createdAt: _str(j['createdAt']),
       );
@@ -1926,7 +2042,9 @@ class ReconciliationStatementLine {
     required this.externalReference,
     required this.description,
     required this.statementDate,
+    required this.suggestedCollectionAccountId,
     required this.suggestedCollectionAccount,
+    required this.collectionAccountId,
     required this.collectionAccount,
   });
 
@@ -1938,7 +2056,9 @@ class ReconciliationStatementLine {
   final String externalReference;
   final String description;
   final String statementDate;
+  final String suggestedCollectionAccountId;
   final String suggestedCollectionAccount;
+  final String collectionAccountId;
   final String collectionAccount;
 
   String get accountLabel => collectionAccount.isNotEmpty
@@ -1955,7 +2075,9 @@ class ReconciliationStatementLine {
         externalReference: _str(j['externalReference']),
         description: _str(j['description']),
         statementDate: _str(j['statementDate']),
+        suggestedCollectionAccountId: _str(j['suggestedCollectionAccountId']),
         suggestedCollectionAccount: _str(j['suggestedCollectionAccount']),
+        collectionAccountId: _str(j['collectionAccountId']),
         collectionAccount: _str(j['collectionAccount']),
       );
 }
@@ -2118,20 +2240,24 @@ class FinancialProduct {
     required this.id,
     required this.productType,
     required this.code,
+    required this.ledgerCode,
     required this.name,
     required this.contributionAmount,
     required this.minimumBalance,
     required this.interestRate,
+    this.totalBalance = 0,
     required this.status,
   });
 
   final String id;
   final String productType;
   final String code;
+  final String ledgerCode;
   final String name;
   final num contributionAmount;
   final num minimumBalance;
   final num interestRate;
+  final num totalBalance;
   final String status;
 
   String get interestLabel {
@@ -2144,11 +2270,72 @@ class FinancialProduct {
         id: _str(j['id']),
         productType: _str(j['productType']),
         code: _str(j['code']),
+        ledgerCode: _str(j['ledgerCode']),
         name: _str(j['name']),
         contributionAmount: _num(j['contributionAmount']),
         minimumBalance: _num(j['minimumBalance']),
         interestRate: _num(j['interestRate']),
+        totalBalance: _num(j['totalBalance']),
         status: _str(j['status']),
+      );
+}
+
+class FundDepositReport {
+  const FundDepositReport({
+    required this.total,
+    required this.lines,
+    required this.from,
+    required this.to,
+  });
+
+  final num total;
+  final List<FundDepositReportLine> lines;
+  final String from;
+  final String to;
+
+  factory FundDepositReport.fromJson(Map<String, dynamic> json) =>
+      FundDepositReport(
+        total: _num(json['total']),
+        lines: (json['lines'] as List? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(FundDepositReportLine.fromJson)
+            .toList(),
+        from: _str(json['from']),
+        to: _str(json['to']),
+      );
+}
+
+class FundDepositReportLine {
+  const FundDepositReportLine({
+    required this.fundCode,
+    required this.fundName,
+    required this.productCode,
+    required this.productName,
+    required this.paymentMode,
+    required this.paymentLine,
+    required this.depositCount,
+    required this.amount,
+  });
+
+  final String fundCode;
+  final String fundName;
+  final String productCode;
+  final String productName;
+  final String paymentMode;
+  final String paymentLine;
+  final int depositCount;
+  final num amount;
+
+  factory FundDepositReportLine.fromJson(Map<String, dynamic> json) =>
+      FundDepositReportLine(
+        fundCode: _str(json['fundCode']),
+        fundName: _str(json['fundName']),
+        productCode: _str(json['productCode']),
+        productName: _str(json['productName']),
+        paymentMode: _str(json['paymentMode']),
+        paymentLine: _str(json['paymentLine']),
+        depositCount: _num(json['depositCount']).toInt(),
+        amount: _num(json['amount']),
       );
 }
 
@@ -2156,6 +2343,7 @@ class SavingsTransfer {
   const SavingsTransfer({
     required this.id,
     required this.sourceMemberId,
+    required this.sourceFundCode,
     required this.amount,
     required this.destinationType,
     this.destinationFundCode,
@@ -2176,6 +2364,7 @@ class SavingsTransfer {
 
   final String id;
   final String sourceMemberId;
+  final String sourceFundCode;
   final num amount;
   final String destinationType;
   final String? destinationFundCode;
@@ -2199,7 +2388,7 @@ class SavingsTransfer {
   String get destinationLabel {
     switch (destinationType) {
       case 'own_fund':
-        return 'To ${destinationFundCode ?? 'fund'}';
+        return '$sourceFundCode to ${destinationFundCode ?? 'fund'}';
       case 'loan_repayment':
         return 'Loan repayment';
       case 'sacco_income':
@@ -2214,6 +2403,9 @@ class SavingsTransfer {
   factory SavingsTransfer.fromJson(Map<String, dynamic> j) => SavingsTransfer(
         id: _str(j['id']),
         sourceMemberId: _str(j['sourceMemberId']),
+        sourceFundCode: _str(j['sourceFundCode']).isEmpty
+            ? 'savings'
+            : _str(j['sourceFundCode']),
         amount: _num(j['amount']),
         destinationType: _str(j['destinationType']),
         destinationFundCode: _strn(j['destinationFundCode']),
@@ -2272,6 +2464,7 @@ class GovernanceMeeting {
     this.scheduledAt,
     required this.status,
     this.minutes,
+    this.chairMemberId,
     this.openResolutions = 0,
     this.resolutions = const [],
   });
@@ -2282,6 +2475,7 @@ class GovernanceMeeting {
   final DateTime? scheduledAt;
   final String status;
   final String? minutes;
+  final String? chairMemberId;
   final int openResolutions;
   final List<GovernanceResolution> resolutions;
 
@@ -2295,6 +2489,7 @@ class GovernanceMeeting {
         scheduledAt: DateTime.tryParse(_str(j['scheduledAt'])),
         status: _str(j['status']),
         minutes: _strn(j['minutes']),
+        chairMemberId: _strn(j['chairMemberId']),
         openResolutions: _int(j['openResolutions']),
         resolutions: (j['resolutions'] as List?)
                 ?.whereType<Map<String, dynamic>>()
@@ -2487,13 +2682,11 @@ class RegulatoryReport {
     required this.generatedAt,
     required this.period,
     required this.report,
-    required this.csv,
   });
 
   final String generatedAt;
   final String period;
   final RegulatoryTenantReport report;
-  final String csv;
 
   factory RegulatoryReport.fromJson(Map<String, dynamic> json) =>
       RegulatoryReport(
@@ -2502,7 +2695,6 @@ class RegulatoryReport {
         report: RegulatoryTenantReport.fromJson(
           (json['consolidated'] as Map?)?.cast<String, dynamic>() ?? const {},
         ),
-        csv: _str(json['csv']),
       );
 }
 
@@ -2610,5 +2802,202 @@ class RegulatoryDataProtection {
         kycDocumentsDisposed: _int(json['kycDocumentsDisposed']),
         kycStorageActions: _int(json['kycStorageActions']),
         evidenceStatus: _str(json['evidenceStatus']),
+      );
+}
+
+class AccountingPeriodRecord {
+  const AccountingPeriodRecord({
+    required this.id,
+    required this.period,
+    required this.status,
+    required this.closedByUserId,
+    required this.closedAt,
+  });
+
+  final String id;
+  final String period;
+  final String status;
+  final String closedByUserId;
+  final String closedAt;
+
+  factory AccountingPeriodRecord.fromJson(Map<String, dynamic> json) =>
+      AccountingPeriodRecord(
+        id: _str(json['id']),
+        period: _str(json['period']),
+        status: _str(json['status']),
+        closedByUserId: _str(json['closedByUserId']),
+        closedAt: _str(json['closedAt']),
+      );
+}
+
+class FixedAssetRecord {
+  const FixedAssetRecord({
+    required this.id,
+    required this.name,
+    required this.category,
+    required this.cost,
+    required this.salvageValue,
+    required this.accumulatedDepreciation,
+    required this.netBookValue,
+    required this.usefulLifeMonths,
+    required this.purchaseDate,
+    required this.reference,
+    required this.location,
+    required this.status,
+    required this.lastMaintenanceAt,
+    required this.maintenanceNotes,
+    required this.disposedAt,
+    required this.disposalProceeds,
+  });
+
+  final String id;
+  final String name;
+  final String category;
+  final num cost;
+  final num salvageValue;
+  final num accumulatedDepreciation;
+  final num netBookValue;
+  final int usefulLifeMonths;
+  final String purchaseDate;
+  final String reference;
+  final String location;
+  final String status;
+  final String lastMaintenanceAt;
+  final String maintenanceNotes;
+  final String disposedAt;
+  final num disposalProceeds;
+
+  factory FixedAssetRecord.fromJson(Map<String, dynamic> json) =>
+      FixedAssetRecord(
+        id: _str(json['id']),
+        name: _str(json['name']),
+        category: _str(json['category']),
+        cost: _num(json['cost']),
+        salvageValue: _num(json['salvageValue']),
+        accumulatedDepreciation: _num(json['accumulatedDepreciation']),
+        netBookValue: _num(json['netBookValue']),
+        usefulLifeMonths: _int(json['usefulLifeMonths']),
+        purchaseDate: _str(json['purchaseDate']),
+        reference: _str(json['reference']),
+        location: _str(json['location']),
+        status: _str(json['status']),
+        lastMaintenanceAt: _str(json['lastMaintenanceAt']),
+        maintenanceNotes: _str(json['maintenanceNotes']),
+        disposedAt: _str(json['disposedAt']),
+        disposalProceeds: _num(json['disposalProceeds']),
+      );
+}
+
+class FixedAssetLifecycleEvent {
+  const FixedAssetLifecycleEvent({
+    required this.id,
+    required this.action,
+    required this.previousValue,
+    required this.newValue,
+    required this.amount,
+    required this.previousLocation,
+    required this.newLocation,
+    required this.notes,
+    required this.effectiveDate,
+    required this.recordedByUserId,
+  });
+
+  final String id;
+  final String action;
+  final num previousValue;
+  final num newValue;
+  final num amount;
+  final String previousLocation;
+  final String newLocation;
+  final String notes;
+  final String effectiveDate;
+  final String recordedByUserId;
+
+  factory FixedAssetLifecycleEvent.fromJson(Map<String, dynamic> json) =>
+      FixedAssetLifecycleEvent(
+        id: _str(json['id']),
+        action: _str(json['action']),
+        previousValue: _num(json['previousValue']),
+        newValue: _num(json['newValue']),
+        amount: _num(json['amount']),
+        previousLocation: _str(json['previousLocation']),
+        newLocation: _str(json['newLocation']),
+        notes: _str(json['notes']),
+        effectiveDate: _str(json['effectiveDate']),
+        recordedByUserId: _str(json['recordedByUserId']),
+      );
+}
+
+class MigrationTemplate {
+  const MigrationTemplate({
+    required this.filename,
+    required this.headers,
+    required this.csv,
+  });
+
+  final String filename;
+  final List<String> headers;
+  final String csv;
+
+  factory MigrationTemplate.fromJson(Map<String, dynamic> json) =>
+      MigrationTemplate(
+        filename: _str(json['filename']),
+        headers: (json['headers'] as List<dynamic>? ?? const [])
+            .map((item) => '$item')
+            .toList(),
+        csv: _str(json['csv']),
+      );
+}
+
+class MigrationImportResult {
+  const MigrationImportResult({
+    required this.dryRun,
+    required this.valid,
+    required this.totalRows,
+    required this.createdCount,
+    required this.skippedCount,
+    required this.errors,
+  });
+
+  final bool dryRun;
+  final bool valid;
+  final int totalRows;
+  final int createdCount;
+  final int skippedCount;
+  final List<MigrationImportError> errors;
+
+  factory MigrationImportResult.fromJson(Map<String, dynamic> json) =>
+      MigrationImportResult(
+        dryRun: json['dryRun'] == true,
+        valid: json['valid'] == true,
+        totalRows: _int(json['totalRows']),
+        createdCount: _int(json['createdCount']),
+        skippedCount: _int(json['skippedCount']),
+        errors: (json['errors'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(MigrationImportError.fromJson)
+            .toList(),
+      );
+}
+
+class MigrationImportError {
+  const MigrationImportError({
+    required this.row,
+    required this.field,
+    required this.code,
+    required this.message,
+  });
+
+  final int row;
+  final String field;
+  final String code;
+  final String message;
+
+  factory MigrationImportError.fromJson(Map<String, dynamic> json) =>
+      MigrationImportError(
+        row: _int(json['row'] ?? json['rowNumber']),
+        field: _str(json['field']),
+        code: _str(json['code']),
+        message: _str(json['message']),
       );
 }

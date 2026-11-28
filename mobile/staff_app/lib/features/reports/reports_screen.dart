@@ -5,8 +5,12 @@ import '../../core/format.dart';
 import '../../core/widgets/error_retry.dart';
 import '../../core/widgets/skeleton.dart';
 import '../../core/widgets/ui.dart';
+import '../../domain/models.dart';
 import '../../providers.dart';
 import '../interest/interest_screen.dart';
+import '../accounting/accounting_operations_screen.dart';
+import 'regulatory_report_screen.dart';
+import 'staff_report_export.dart';
 
 /// A reporting overview of the SACCO: membership, member funds, the loan
 /// portfolio (with arrears), income from interest, and operations.
@@ -20,6 +24,28 @@ class ReportsScreen extends ConsumerWidget {
     final statusAsync = ref.watch(saccoStatusProvider);
     final summaryAsync = ref.watch(loanPortfolioSummaryProvider);
     final interestAsync = ref.watch(interestByYearProvider);
+    final productsAsync = ref.watch(financialProductsProvider);
+    final depositReportAsync = ref.watch(fundDepositReportProvider);
+    final subscriptions = ref.watch(subscriptionsProvider).asData?.value;
+    final subscriptionExpired = subscriptions != null &&
+        subscriptions.isNotEmpty &&
+        (subscriptions.first.status == 'expired' ||
+            subscriptions.first.lifecycleState == 'expired');
+    if (subscriptionExpired) {
+      return Scaffold(
+        appBar: embedded ? null : AppBar(title: const Text('Reports')),
+        body: const Center(
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: EmptyState(
+              icon: Icons.lock_clock_outlined,
+              message:
+                  'Reports are locked because the SACCO subscription has expired. Renew the subscription to continue.',
+            ),
+          ),
+        ),
+      );
+    }
     return Scaffold(
       appBar: embedded ? null : AppBar(title: const Text('Reports')),
       body: statusAsync.when(
@@ -52,12 +78,25 @@ class ReportsScreen extends ConsumerWidget {
           final memberFunds =
               fundSegments.fold<num>(0, (s, fund) => s + fund.value);
           final inactive = (st.members - st.activeMembers).clamp(0, st.members);
+          final session = ref.watch(sessionProvider).asData?.value;
+          final products =
+              productsAsync.asData?.value ?? const <FinancialProduct>[];
+          final contributionProducts = products
+              .where((product) =>
+                  product.status == 'active' && product.productType != 'loan')
+              .toList();
+          final loanProducts = products
+              .where((product) =>
+                  product.status == 'active' && product.productType == 'loan')
+              .toList();
 
           return RefreshIndicator(
             onRefresh: () async {
               ref.invalidate(saccoStatusProvider);
               ref.invalidate(loanPortfolioSummaryProvider);
               ref.invalidate(interestByYearProvider);
+              ref.invalidate(financialProductsProvider);
+              ref.invalidate(fundDepositReportProvider);
             },
             child: ListView(
               padding: const EdgeInsets.all(16),
@@ -83,6 +122,68 @@ class ReportsScreen extends ConsumerWidget {
                   ],
                 ),
                 const SizedBox(height: 16),
+                if (canExportStaffReports(session)) ...[
+                  SectionCard(
+                    title: 'Report exports',
+                    child: Column(
+                      children: [
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            onPressed: () => _exportReport(
+                              context,
+                              st,
+                              summary,
+                              interestTotal,
+                              memberFunds,
+                              products,
+                              depositReportAsync.asData?.value,
+                              session!,
+                              pdf: true,
+                            ),
+                            icon: const Icon(Icons.picture_as_pdf_outlined),
+                            label: const Text('Export A4 PDF'),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            onPressed: () => _exportReport(
+                              context,
+                              st,
+                              summary,
+                              interestTotal,
+                              memberFunds,
+                              products,
+                              depositReportAsync.asData?.value,
+                              session!,
+                              pdf: false,
+                            ),
+                            icon: const Icon(Icons.table_view_outlined),
+                            label: const Text('Export Excel (.xlsx)'),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        TextButton.icon(
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const RegulatoryReportScreen(),
+                            ),
+                          ),
+                          icon: const Icon(Icons.assessment_outlined),
+                          label: const Text('Open regulatory report'),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Files are generated on this device and opened in the Android share/save sheet.',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
                 SectionCard(
                   title: 'Membership',
                   child: Column(
@@ -113,15 +214,45 @@ class ReportsScreen extends ConsumerWidget {
                 ),
                 const SizedBox(height: 16),
                 SectionCard(
+                  title: 'Fund products',
+                  child: contributionProducts.isEmpty
+                      ? const Text(
+                          'No active contribution products configured.')
+                      : Column(
+                          children: [
+                            for (final product in contributionProducts)
+                              KeyValueRow(
+                                '${Fmt.label(product.productType)} / ${product.name}',
+                                Fmt.money(product.totalBalance),
+                              ),
+                          ],
+                        ),
+                ),
+                const SizedBox(height: 16),
+                _FundDepositModes(report: depositReportAsync),
+                if (loanProducts.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  SectionCard(
+                    title: 'Loan products',
+                    child: Column(
+                      children: [
+                        for (final product in loanProducts)
+                          KeyValueRow(product.name, product.interestLabel),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 16),
+                SectionCard(
                   title: 'Loan portfolio',
                   child: Column(
                     children: [
-                      KeyValueRow('Outstanding balance',
-                          Fmt.money(st.loanPortfolio),
+                      KeyValueRow(
+                          'Outstanding balance', Fmt.money(st.loanPortfolio),
                           emphasize: true),
                       KeyValueRow('Open loans', Fmt.number(openCount)),
-                      KeyValueRow('Principal disbursed (open)',
-                          Fmt.money(disbursed)),
+                      KeyValueRow(
+                          'Principal disbursed (open)', Fmt.money(disbursed)),
                       KeyValueRow('Loans in arrears',
                           '$arrearsCount · ${Fmt.money(arrearsAmount)}'),
                       if (summaryAsync.isLoading)
@@ -165,10 +296,10 @@ class ReportsScreen extends ConsumerWidget {
                                         ?.copyWith(
                                             fontWeight: FontWeight.w700)),
                                 const SizedBox(height: 2),
-                                Text('${Fmt.money(interestTotal)} booked · by year',
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .bodySmall),
+                                Text(
+                                    '${Fmt.money(interestTotal)} booked · by year',
+                                    style:
+                                        Theme.of(context).textTheme.bodySmall),
                               ],
                             ),
                           ),
@@ -181,16 +312,31 @@ class ReportsScreen extends ConsumerWidget {
                     ),
                   ),
                 ),
+                if (session?.can('accounting:view') == true) ...[
+                  const SizedBox(height: 16),
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.account_balance_outlined),
+                      title: const Text('Accounting operations'),
+                      subtitle: const Text(
+                          'Periods, fixed assets and controlled bulk imports'),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                        builder: (_) => const AccountingOperationsScreen(),
+                      )),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 16),
                 SectionCard(
                   title: 'Operations',
                   child: Column(
                     children: [
-                      KeyValueRow('Pending postings',
-                          Fmt.number(st.pendingPostings)),
+                      KeyValueRow(
+                          'Pending postings', Fmt.number(st.pendingPostings)),
                       KeyValueRow('Open loans', Fmt.number(st.openLoans)),
-                      KeyValueRow('Open complaints',
-                          Fmt.number(st.openComplaints)),
+                      KeyValueRow(
+                          'Open complaints', Fmt.number(st.openComplaints)),
                     ],
                   ),
                 ),
@@ -202,7 +348,108 @@ class ReportsScreen extends ConsumerWidget {
       ),
     );
   }
+
+  Future<void> _exportReport(
+    BuildContext context,
+    SaccoStatus status,
+    LoanPortfolioSummary? loans,
+    num interest,
+    num memberFunds,
+    List<FinancialProduct> products,
+    FundDepositReport? depositReport,
+    StaffSession session, {
+    required bool pdf,
+  }) async {
+    final exporter = StaffReportExporter();
+    final report = StaffSummaryReport.fromModels(
+      session: session,
+      status: status,
+      loans: loans,
+      interestIncome: interest,
+      memberFunds: memberFunds,
+      products: products,
+      depositReport: depositReport,
+    );
+    try {
+      final bytes =
+          pdf ? await exporter.buildA4Pdf(report) : exporter.buildExcel(report);
+      final path = await exporter.saveAndShare(
+        report: report,
+        bytes: bytes,
+        extension: pdf ? 'pdf' : 'xlsx',
+        mimeType: pdf
+            ? 'application/pdf'
+            : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Report created: ${path.split('/').last}')),
+      );
+    } catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not export report: $error')),
+      );
+    }
+  }
 }
+
+class _FundDepositModes extends StatelessWidget {
+  const _FundDepositModes({required this.report});
+
+  final AsyncValue<FundDepositReport> report;
+
+  @override
+  Widget build(BuildContext context) => SectionCard(
+        title: 'Fund deposits by payment mode',
+        child: report.when(
+          loading: () => const Padding(
+            padding: EdgeInsets.symmetric(vertical: 20),
+            child: Center(child: CircularProgressIndicator()),
+          ),
+          error: (error, _) =>
+              Text('Could not load fund deposit modes: $error'),
+          data: (value) {
+            if (value.lines.isEmpty) {
+              return const Text('No posted deposits in this reporting period.');
+            }
+            final grouped = <String, List<FundDepositReportLine>>{};
+            for (final line in value.lines) {
+              grouped
+                  .putIfAbsent(
+                      '${line.fundName} / ${line.productName}', () => [])
+                  .add(line);
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${value.from} to ${value.to}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 10),
+                for (final entry in grouped.entries) ...[
+                  Text(entry.key,
+                      style: const TextStyle(fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 4),
+                  for (final line in entry.value)
+                    KeyValueRow(
+                      '${Fmt.label(line.paymentMode)}${line.paymentLine == line.paymentMode ? '' : ' / ${Fmt.label(line.paymentLine)}'} (${line.depositCount})',
+                      Fmt.money(line.amount),
+                    ),
+                  const Divider(height: 20),
+                ],
+                KeyValueRow('Total deposits', Fmt.money(value.total),
+                    emphasize: true),
+              ],
+            );
+          },
+        ),
+      );
+}
+
+bool canExportStaffReports(StaffSession? session) =>
+    session?.can('reports:view') == true;
 
 Color _fundReportColor(int index, String code) {
   switch (code) {
@@ -252,7 +499,9 @@ class _CompositionBar extends StatelessWidget {
                     children: segments
                         .where((s) => s.value > 0)
                         .map((s) => Expanded(
-                              flex: (s.value / total * 1000).round().clamp(1, 1000),
+                              flex: (s.value / total * 1000)
+                                  .round()
+                                  .clamp(1, 1000),
                               child: Container(color: s.color),
                             ))
                         .toList(),

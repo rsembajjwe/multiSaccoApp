@@ -60,6 +60,9 @@ class MobileMoneyController {
 
     private static final String SYSTEM_USER_ID = "user_platform_admin";
 
+    @org.springframework.beans.factory.annotation.Value("${sacco.integrations.mobile-money.payments-enabled:false}")
+    private boolean mobileMoneyPaymentsEnabled;
+
     private final MobileMoneyCallbackRepository callbackRepository;
     private final MemberRepository memberRepository;
     private final FinancialTransactionRepository transactionRepository;
@@ -93,6 +96,7 @@ class MobileMoneyController {
             @Valid @RequestBody MemberPaymentRequest body) {
         MemberAuthService.CurrentMemberSession currentSession = memberAuthService.currentSession(authorization);
         if (currentSession == null) return memberAuthService.authRequired();
+        if (!mobileMoneyPaymentsEnabled) return mobileMoneyPaymentsDisabled();
 
         ResponseEntity<?> providerValidation = validatePaymentProvider(body.provider());
         if (providerValidation != null) return providerValidation;
@@ -193,6 +197,7 @@ class MobileMoneyController {
             jakarta.servlet.http.HttpServletRequest servletRequest) {
         AuthService.CurrentSession currentSession = authService.currentSession(authorization);
         if (currentSession == null) return authService.authRequired();
+        if (!mobileMoneyPaymentsEnabled) return mobileMoneyPaymentsDisabled();
         String purpose = body.purpose().trim();
         if (!"membership_dues".equals(purpose) && !"savings_deposit".equals(purpose)) {
             return ResponseEntity.badRequest()
@@ -317,7 +322,6 @@ class MobileMoneyController {
         return null;
     }
 
-    @PostMapping("/subscription-payment-requests/staff")
     ResponseEntity<?> requestSaccoSubscriptionPayment(
             @RequestHeader(name = "Authorization", required = false) String authorization,
             @Valid @RequestBody StaffSaccoSubscriptionPaymentRequest body,
@@ -605,6 +609,14 @@ class MobileMoneyController {
         if (access.allowed()) return null;
         return ResponseEntity.status(HttpStatus.FORBIDDEN)
                 .body(ApiErrorResponse.of(403, access.code(), access.message()));
+    }
+
+    private ResponseEntity<ApiErrorResponse> mobileMoneyPaymentsDisabled() {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(ApiErrorResponse.of(
+                        503,
+                        "MOBILE_MONEY_PAYMENTS_DISABLED",
+                        "Mobile-money payments to SACCOs are temporarily unavailable while configuration is completed."));
     }
 
     /**

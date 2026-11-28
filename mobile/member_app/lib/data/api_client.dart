@@ -27,6 +27,12 @@ class ApiClient {
             options.headers['Authorization'] = 'Bearer $token';
             options.extra[_requestTokenKey] = token;
           }
+          if (const {'POST', 'PUT', 'PATCH', 'DELETE'}
+                  .contains(options.method.toUpperCase()) &&
+              !options.headers.containsKey('Idempotency-Key')) {
+            options.headers['Idempotency-Key'] =
+                'member-${DateTime.now().microsecondsSinceEpoch}';
+          }
           handler.next(options);
         },
         onError: (e, handler) async {
@@ -38,6 +44,10 @@ class ApiClient {
               await _session.clear();
               sessionExpiredNotifier.value = true;
             }
+          }
+          if (e.response?.statusCode == 402 &&
+              !_isSubscriptionRequest(e.requestOptions.path)) {
+            subscriptionPaymentRequiredNotifier.value = true;
           }
           handler.next(e);
         },
@@ -139,6 +149,9 @@ class ApiClient {
   }
 
   bool _isLoginRequest(String path) => path.endsWith(ApiPaths.login);
+
+  bool _isSubscriptionRequest(String path) =>
+      path.contains('/membership') || path.contains('/pesapal/checkout');
 
   Map<String, dynamic> _envelope(dynamic data) {
     if (data is Map<String, dynamic>) {

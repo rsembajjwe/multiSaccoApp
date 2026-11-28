@@ -31,8 +31,7 @@ class TransactionDetailScreen extends ConsumerWidget {
             txn.status == 'pending_approval';
     final out = txn.isOutflow;
     final color = out ? const Color(0xFFB91C1C) : const Color(0xFF15803D);
-    String? nameFor(String id) =>
-        id.isEmpty ? null : (staff[id] ?? id);
+    String? nameFor(String id) => id.isEmpty ? null : (staff[id] ?? id);
     return Scaffold(
       appBar: AppBar(title: const Text('Transaction')),
       body: ListView(
@@ -76,7 +75,8 @@ class TransactionDetailScreen extends ConsumerWidget {
             child: Column(
               children: [
                 KeyValueRow('Type', Fmt.label(txn.type)),
-                KeyValueRow('Member', memberName ?? (txn.memberId.isEmpty ? '—' : txn.memberId)),
+                KeyValueRow('Member',
+                    memberName ?? (txn.memberId.isEmpty ? '—' : txn.memberId)),
                 KeyValueRow('Channel', Fmt.label(txn.channel)),
                 if (txn.reference.isNotEmpty)
                   KeyValueRow('Reference', txn.reference),
@@ -211,8 +211,8 @@ class _ReverseButtonState extends ConsumerState<_ReverseButton> {
     return SizedBox(
       width: double.infinity,
       child: OutlinedButton.icon(
-        style: OutlinedButton.styleFrom(
-            foregroundColor: const Color(0xFFB91C1C)),
+        style:
+            OutlinedButton.styleFrom(foregroundColor: const Color(0xFFB91C1C)),
         onPressed: _busy ? null : _reverse,
         icon: _busy
             ? const SizedBox(
@@ -265,11 +265,10 @@ class _DecideButtonsState extends ConsumerState<_DecideButtons> {
         ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel')),
+              onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
           FilledButton(
-            style:
-                FilledButton.styleFrom(backgroundColor: const Color(0xFFB91C1C)),
+            style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFFB91C1C)),
             onPressed: () {
               if (formKey.currentState!.validate()) {
                 Navigator.pop(ctx, controller.text.trim());
@@ -340,8 +339,8 @@ class _DecideButtonsState extends ConsumerState<_DecideButtons> {
         const SizedBox(width: 12),
         Expanded(
           child: FilledButton.icon(
-            style:
-                FilledButton.styleFrom(backgroundColor: const Color(0xFF15803D)),
+            style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF15803D)),
             onPressed: _busy ? null : () => _decide('posted'),
             icon: _busy
                 ? const SizedBox(

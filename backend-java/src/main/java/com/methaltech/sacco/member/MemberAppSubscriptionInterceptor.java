@@ -57,6 +57,7 @@ class MemberAppSubscriptionInterceptor implements HandlerInterceptor {
         return path.endsWith("/login")
                 || path.endsWith("/logout")
                 || path.endsWith("/membership")
+                || path.endsWith("/member-auth/pesapal-checkouts")
                 || path.contains("/password-reset/")
                 || path.contains("/activation-")
                 || path.endsWith("/me")

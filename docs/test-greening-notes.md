@@ -97,8 +97,8 @@ traps for future test authors:
 - **Trial subscriptions block deposits:** import/helper tenants created without a payment status are
   `pending_review` with a `trial` subscription; member deposits (and savings import) are blocked until
   the subscription is active and paid — activate/fund it in the test if you need deposits.
-- **Officials gate:** activating a tenant requires three assigned officials (chairperson/secretary/
-  treasurer) via `PATCH /tenants/{id}/officials/{office}`.
+- **Officials gate:** activating a tenant requires four assigned officials (chairperson/vice-chairperson/
+  secretary/treasurer) via `PATCH /tenants/{id}/officials/{office}`.
 
 ## Optional future hardening — real test isolation
 

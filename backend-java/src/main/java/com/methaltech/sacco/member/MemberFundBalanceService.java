@@ -9,8 +9,8 @@ import org.springframework.stereotype.Service;
 
 /**
  * Keeps the per-member, per-fund balance ledger ({@link MemberFundBalance}) in step with posted
- * transactions. Base fund types mirror the columns on {@link Member}; custom contributions
- * ({@code <fundCode>_contribution} / {@code <fundCode>_deposit}) move the ledger only. Public so the
+ * transactions. Base fund sources mirror the columns on {@link Member}; product contributions
+ * ({@code <productLedgerCode>_contribution} / {@code <productLedgerCode>_deposit}) move the allocation ledger only. Public so the
  * finance posting flow (a different package) can drive it while the entity/repository stay internal.
  */
 @Service
@@ -45,6 +45,13 @@ public class MemberFundBalanceService {
 
     public List<MemberFundBalance> balancesFor(String memberId) {
         return repository.findByMemberIdOrderByFundCodeAsc(memberId);
+    }
+
+    public boolean hasBalance(String memberId, String fundCode, BigDecimal amount) {
+        if (fundCode == null || amount == null || amount.signum() <= 0) return false;
+        return repository.findByMemberIdAndFundCode(memberId, fundCode)
+                .map(balance -> balance.getBalance().compareTo(amount) >= 0)
+                .orElse(false);
     }
 
     public void applyPosted(String tenantId, String memberId, String type, BigDecimal amount) {

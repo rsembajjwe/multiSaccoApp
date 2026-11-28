@@ -5,7 +5,7 @@ This is the end-to-end flow for onboarding a SACCO on Tereka Online and getting 
 ## Actors
 
 - **Platform Super Admin** — Tereka staff. Registers/approves SACCOs, manages subscriptions and platform settings.
-- **SACCO Administrator / Chairperson** — the SACCO's own top staff. Sets up officials, members, products.
+- **Chairperson** — the SACCO's tenant administrator. Sets up officials, members, products, staff, and roles.
 - **Treasurer** — records and approves money in/out (the "checker" on deposits).
 - **Secretary** — member records, governance, welfare.
 - **Member** — the saver/borrower. Can self-serve via the member portal.
@@ -25,10 +25,10 @@ On creation the system automatically provisions, in one transaction:
 
 - the **tenant** with a generated 4-letter SACCO code (e.g. `GREE`) and status `pending_review`;
 - a **Main Branch** (`ensureMainBranch`);
-- the **SACCO Administrator role** (`ensureAdministratorRole`);
+- the protected **Chairperson role** with SACCO tenant-administrator permissions (`ensureAdministratorRole`);
 - the **SACCO profile** (legal name, registration no., contacts);
 - an **initial subscription** (billing package);
-- the **built-in fund types** — savings, shares, welfare;
+- the fixed **fund sources** — Savings, Shares, Welfare — and default products beneath them;
 - *(demo/testing only)* **three starter members**, so officials can be assigned immediately.
 
 ## Stage 2 — Subscription & Payment
@@ -55,7 +55,9 @@ Before the SACCO can be activated, its governance must be in place. The SACCO Ad
 The Chairperson/SACCO Admin registers members (`POST /api/v1/members`):
 
 - each gets a unique **membership number** (`<CODE>-0001`, `-0002`, …);
-- members are **trusted on entry** (entered by SACCO staff), so KYC is recorded as verified — there is no separate approval step;
+- members enter `pending_verification`; the registering user cannot make the final KYC decision;
+- KYC evidence is uploaded as pending, verified by a different user with `members:approve`, and only then can member KYC be approved;
+- membership activation is blocked until evidence-backed KYC is verified with a current review date; rejecting or expiring KYC suspends an active membership;
 - each member is attached to a **branch** and given a **mandatory membership subscription** (dues);
 - credentials for the member portal can be sent by **SMS or email**.
 
@@ -117,9 +119,24 @@ Posted: immutable BigDecimal transaction → savings/shares/welfare balance
 
 ## Key guarantees along the way
 
+SACCO activation now requires four assigned officials with current evidence-backed KYC, a verified registration
+certificate, verified SACCO bylaws, and a confirmed bank account in the SACCO name backed by an uploaded bank
+confirmation letter or statement. A local-authority letter is optional supporting evidence and cannot replace either
+mandatory organization document. Paying a subscription grants billing coverage but does not bypass organization KYC.
+
 - **Tenant isolation** — SACCOs never share members, funds, or transactions.
-- **Governance before money** — activation is blocked until the three officials are assigned.
+- **Governance before money** — activation is blocked until the chairperson, vice chairperson, secretary, and treasurer are assigned.
 - **Maker ≠ checker** — deposits are recorded by one person and approved by another.
 - **Immutable money** — posted transactions are never deleted; only reversed.
 - **No stored PINs** — mobile money never collects or stores customer PINs.
 - **Auditability** — every registration, approval, deposit, and reversal is recorded in the audit log.
+
+## Current enforced onboarding and subscription flow
+
+1. Create the SACCO and capture its organization details.
+2. Capture the Chairperson, Vice Chairperson, Treasurer and Secretary. The system creates linked staff accounts and sends each official a one-time six-digit password by the selected email or SMS route.
+3. The Chairperson configures contribution products under Savings, Shares or Welfare, configures loan products, then confirms the catalog in **Settings > SACCO setup > Funds & products**. New SACCOs cannot post financial activity until this confirmation is recorded.
+4. The SACCO uses its free trial or the Chairperson pays immediately for member capacity. The Secretary may then add members, and the subscription summary shows subscribed and awaiting-payment totals.
+5. The Chairperson can buy coverage for members that were added without paid capacity.
+6. After trial or subscription expiry, staff can still sign in and renew, but cannot post transactions or access protected reports. An unsubscribed member is routed to the member subscription payment screen.
+7. Organization KYC remains the gate for enabling mobile-money collection; it does not prevent ordinary SACCO activation while mobile money is disabled.

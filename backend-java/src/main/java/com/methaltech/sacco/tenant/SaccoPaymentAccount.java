@@ -45,6 +45,30 @@ public class SaccoPaymentAccount {
 
     private boolean active;
 
+    @Column(name = "verification_status")
+    private String verificationStatus = "not_submitted";
+
+    @Column(name = "bank_document_storage_key")
+    private String bankDocumentStorageKey;
+
+    @Column(name = "bank_document_original_name")
+    private String bankDocumentOriginalName;
+
+    @Column(name = "submitted_by_user_id")
+    private String submittedByUserId;
+
+    @Column(name = "submitted_at")
+    private Instant submittedAt;
+
+    @Column(name = "reviewed_by_user_id")
+    private String reviewedByUserId;
+
+    @Column(name = "reviewed_at")
+    private Instant reviewedAt;
+
+    @Column(name = "review_reason")
+    private String reviewReason;
+
     @Column(name = "created_at")
     private Instant createdAt;
 
@@ -76,6 +100,7 @@ public class SaccoPaymentAccount {
         this.swiftCode = swiftCode;
         this.instructions = instructions;
         this.active = true;
+        this.verificationStatus = CHANNEL_BANK.equals(channel) ? "not_submitted" : "confirmed";
         this.createdAt = Instant.now();
         this.updatedAt = this.createdAt;
     }
@@ -89,6 +114,10 @@ public class SaccoPaymentAccount {
             String swiftCode,
             String instructions,
             boolean active) {
+        boolean bankIdentityChanged = isBank()
+                && (!java.util.Objects.equals(this.accountName, accountName)
+                        || !java.util.Objects.equals(this.accountNumber, accountNumber)
+                        || !java.util.Objects.equals(this.bankName, bankName));
         this.network = network;
         this.accountName = accountName;
         this.accountNumber = accountNumber;
@@ -97,7 +126,37 @@ public class SaccoPaymentAccount {
         this.swiftCode = swiftCode;
         this.instructions = instructions;
         this.active = active;
+        if (bankIdentityChanged) {
+            this.verificationStatus = bankDocumentStorageKey == null ? "not_submitted" : "pending_review";
+            this.reviewedByUserId = null;
+            this.reviewedAt = null;
+            this.reviewReason = "Bank account details changed after review.";
+        }
         this.updatedAt = Instant.now();
+    }
+
+    public void submitBankDocument(String storageKey, String originalName, String submittedByUserId) {
+        this.bankDocumentStorageKey = storageKey;
+        this.bankDocumentOriginalName = originalName;
+        this.submittedByUserId = submittedByUserId;
+        this.submittedAt = Instant.now();
+        this.verificationStatus = "pending_review";
+        this.reviewedByUserId = null;
+        this.reviewedAt = null;
+        this.reviewReason = null;
+        this.updatedAt = this.submittedAt;
+    }
+
+    public void reviewBankDocument(String status, String reason, String reviewedByUserId) {
+        this.verificationStatus = status;
+        this.reviewReason = reason == null ? "" : reason.trim();
+        this.reviewedByUserId = reviewedByUserId;
+        this.reviewedAt = Instant.now();
+        this.updatedAt = this.reviewedAt;
+    }
+
+    public boolean wasSubmittedBy(String userId) {
+        return userId != null && userId.equals(submittedByUserId);
     }
 
     public boolean isMobileMoney() {
@@ -151,6 +210,15 @@ public class SaccoPaymentAccount {
     public boolean isActive() {
         return active;
     }
+
+    public String getVerificationStatus() { return verificationStatus; }
+    public String getBankDocumentStorageKey() { return bankDocumentStorageKey; }
+    public String getBankDocumentOriginalName() { return bankDocumentOriginalName; }
+    public String getSubmittedByUserId() { return submittedByUserId; }
+    public Instant getSubmittedAt() { return submittedAt; }
+    public String getReviewedByUserId() { return reviewedByUserId; }
+    public Instant getReviewedAt() { return reviewedAt; }
+    public String getReviewReason() { return reviewReason; }
 
     public Instant getCreatedAt() {
         return createdAt;

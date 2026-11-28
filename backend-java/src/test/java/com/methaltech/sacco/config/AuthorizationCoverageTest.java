@@ -42,7 +42,8 @@ class AuthorizationCoverageTest {
             "POST /api/v1/member-auth/password-reset/request",
             "POST /api/v1/member-auth/password-reset/confirm",
             "POST /api/v1/integrations/mobile-money/callback",
-            "POST /api/v1/integrations/mobile-money/subscription-callback",
+            "GET /api/v1/integrations/pesapal/ipn",
+            "POST /api/v1/integrations/pesapal/ipn",
             "POST /api/v1/public/sacco-registrations",
             "POST /api/v1/public/group-registrations");
 

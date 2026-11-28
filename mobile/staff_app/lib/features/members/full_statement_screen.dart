@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/format.dart';
@@ -9,7 +8,7 @@ import '../../domain/models.dart';
 import '../../providers.dart';
 
 /// A member's full statement: every transaction across all funds with running
-/// balances over a selectable date range, plus a copy-as-CSV action.
+/// balances over a selectable date range.
 class FullStatementScreen extends ConsumerStatefulWidget {
   const FullStatementScreen({
     super.key,
@@ -29,8 +28,7 @@ class _FullStatementScreenState extends ConsumerState<FullStatementScreen> {
   DateTime? _from;
   DateTime? _to;
 
-  StatementRange get _key =>
-      (memberId: widget.memberId, from: _from, to: _to);
+  StatementRange get _key => (memberId: widget.memberId, from: _from, to: _to);
 
   // The effective window shown to the user; mirrors the backend default of
   // start-of-year through today when no custom range is chosen.
@@ -43,12 +41,12 @@ class _FullStatementScreenState extends ConsumerState<FullStatementScreen> {
       context: context,
       firstDate: DateTime(now.year - 5),
       lastDate: now,
-      initialDateRange:
-          DateTimeRange(start: _effectiveFrom, end: _effectiveTo),
+      initialDateRange: DateTimeRange(start: _effectiveFrom, end: _effectiveTo),
     );
     if (picked != null) {
       setState(() {
-        _from = DateTime(picked.start.year, picked.start.month, picked.start.day);
+        _from =
+            DateTime(picked.start.year, picked.start.month, picked.start.day);
         _to = DateTime(picked.end.year, picked.end.month, picked.end.day);
       });
     }
@@ -65,24 +63,6 @@ class _FullStatementScreenState extends ConsumerState<FullStatementScreen> {
             tooltip: 'Choose date range',
             icon: const Icon(Icons.date_range_outlined),
             onPressed: _pickRange,
-          ),
-          async.maybeWhen(
-            data: (st) => IconButton(
-              tooltip: 'Copy as CSV',
-              icon: const Icon(Icons.copy_all_outlined),
-              onPressed: st.csv.isEmpty
-                  ? null
-                  : () async {
-                      await Clipboard.setData(ClipboardData(text: st.csv));
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                              content: Text('Statement copied as CSV.')),
-                        );
-                      }
-                    },
-            ),
-            orElse: () => const SizedBox.shrink(),
           ),
         ],
       ),
@@ -118,11 +98,13 @@ class _FullStatementScreenState extends ConsumerState<FullStatementScreen> {
                         Row(
                           children: [
                             Expanded(
-                                child: _bal(context, 'Savings', st.closeSavings)),
+                                child:
+                                    _bal(context, 'Savings', st.closeSavings)),
                             Expanded(
                                 child: _bal(context, 'Shares', st.closeShares)),
                             Expanded(
-                                child: _bal(context, 'Welfare', st.closeWelfare)),
+                                child:
+                                    _bal(context, 'Welfare', st.closeWelfare)),
                           ],
                         ),
                       ],
@@ -134,8 +116,8 @@ class _FullStatementScreenState extends ConsumerState<FullStatementScreen> {
                   onTap: _pickRange,
                   borderRadius: BorderRadius.circular(10),
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 4, vertical: 6),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
                     child: Row(
                       children: [
                         const Icon(Icons.date_range_outlined, size: 16),
@@ -148,8 +130,10 @@ class _FullStatementScreenState extends ConsumerState<FullStatementScreen> {
                         ),
                         if (_from != null || _to != null)
                           TextButton(
-                            onPressed: () =>
-                                setState(() { _from = null; _to = null; }),
+                            onPressed: () => setState(() {
+                              _from = null;
+                              _to = null;
+                            }),
                             child: const Text('Reset'),
                           ),
                       ],
@@ -258,7 +242,8 @@ class _LineTile extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Text('${credit ? '+' : '-'}${Fmt.money(move.abs())}',
-                    style: TextStyle(fontWeight: FontWeight.w800, color: color)),
+                    style:
+                        TextStyle(fontWeight: FontWeight.w800, color: color)),
                 const SizedBox(height: 2),
                 Text('Bal ${Fmt.money(line.balanceFor(fund))}',
                     style: TextStyle(

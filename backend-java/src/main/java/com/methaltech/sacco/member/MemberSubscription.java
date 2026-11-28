@@ -48,6 +48,18 @@ public class MemberSubscription {
     @Column(name = "last_reminder_on")
     private LocalDate lastReminderOn;
 
+    @Column(name = "complimentary_access_until")
+    private LocalDate complimentaryAccessUntil;
+
+    @Column(name = "complimentary_reason")
+    private String complimentaryReason;
+
+    @Column(name = "complimentary_granted_by")
+    private String complimentaryGrantedBy;
+
+    @Column(name = "complimentary_granted_at")
+    private Instant complimentaryGrantedAt;
+
     @Column(name = "created_at")
     private Instant createdAt;
 
@@ -122,5 +134,27 @@ public class MemberSubscription {
     void markReminded(LocalDate on) {
         this.lastReminderOn = on;
         this.updatedAt = Instant.now();
+    }
+
+    public void grantComplimentaryAccess(int days, String reason, String grantedBy) {
+        if (days < 1 || days > 365) {
+            throw new IllegalArgumentException("Complimentary access must be between 1 and 365 days.");
+        }
+        if (reason == null || reason.isBlank()) {
+            throw new IllegalArgumentException("A complimentary access reason is required.");
+        }
+        LocalDate today = LocalDate.now();
+        LocalDate base = complimentaryAccessUntil == null || complimentaryAccessUntil.isBefore(today)
+                ? today
+                : complimentaryAccessUntil;
+        this.complimentaryAccessUntil = base.plusDays(days);
+        this.complimentaryReason = reason.trim();
+        this.complimentaryGrantedBy = grantedBy;
+        this.complimentaryGrantedAt = Instant.now();
+        this.updatedAt = this.complimentaryGrantedAt;
+    }
+
+    public boolean hasComplimentaryAccess(LocalDate on) {
+        return complimentaryAccessUntil != null && !complimentaryAccessUntil.isBefore(on);
     }
 }

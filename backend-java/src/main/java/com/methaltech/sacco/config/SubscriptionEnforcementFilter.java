@@ -18,11 +18,8 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Puts a SACCO into read-only mode once its platform subscription has expired: mutating requests
- * (POST/PUT/PATCH/DELETE) are rejected with HTTP 402 so staff can still read data and, crucially, still
- * pay to renew. Reads, authentication, member endpoints, platform endpoints and the subscription/renewal
- * paths are always allowed. Disabled by default ({@code sacco.subscription.enforcement-enabled}) so it is
- * enabled deliberately per environment.
+ * Puts a SACCO into restricted mode once its platform subscription has expired. Staff may authenticate,
+ * inspect ordinary records and renew, but posting and report endpoints are rejected with HTTP 402.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 40)
@@ -51,7 +48,14 @@ class SubscriptionEnforcementFilter extends OncePerRequestFilter {
         }
         String method = request.getMethod();
         boolean mutating = "POST".equals(method) || "PUT".equals(method) || "PATCH".equals(method) || "DELETE".equals(method);
-        return !mutating || isExempt(request.getRequestURI());
+        boolean reportRead = "GET".equals(method) && isReportPath(request.getRequestURI());
+        return (!mutating && !reportRead) || isExempt(request.getRequestURI());
+    }
+
+    private boolean isReportPath(String path) {
+        return path != null && (path.startsWith("/api/v1/regulatory-report")
+                || path.startsWith("/api/v1/audit-events")
+                || path.startsWith("/api/v1/loans/portfolio-summary"));
     }
 
     private boolean isExempt(String path) {
@@ -63,7 +67,7 @@ class SubscriptionEnforcementFilter extends OncePerRequestFilter {
                 || path.startsWith("/api/v1/subscriptions")
                 || path.startsWith("/api/v1/subscription-packages")
                 || path.startsWith("/api/v1/platform")
-                || path.contains("/subscription-callback");
+                || path.contains("/integrations/pesapal/ipn");
     }
 
     @Override
@@ -89,6 +93,6 @@ class SubscriptionEnforcementFilter extends OncePerRequestFilter {
         response.getWriter().write(objectMapper.writeValueAsString(ApiErrorResponse.of(
                 HttpStatus.PAYMENT_REQUIRED.value(),
                 "SUBSCRIPTION_EXPIRED",
-                "Your SACCO subscription has expired. Renew the subscription to continue making changes.")));
+                "Your SACCO subscription has expired. Renew it to post transactions or access reports.")));
     }
 }

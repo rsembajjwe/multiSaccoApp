@@ -7,12 +7,17 @@ import 'package:sacco_staff_app/data/app_version_service.dart';
 import 'package:sacco_staff_app/domain/models.dart';
 import 'package:sacco_staff_app/features/auth/login_screen.dart';
 import 'package:sacco_staff_app/features/branches/branches_screen.dart';
+import 'package:sacco_staff_app/features/dashboard/dashboard_screen.dart';
 import 'package:sacco_staff_app/features/funds/fund_sources_screen.dart';
 import 'package:sacco_staff_app/features/loans/loan_detail_screen.dart';
 import 'package:sacco_staff_app/features/members/member_detail_screen.dart';
+import 'package:sacco_staff_app/features/members/member_kyc_screen.dart';
 import 'package:sacco_staff_app/features/reports/regulatory_report_screen.dart';
+import 'package:sacco_staff_app/features/reconciliation/reconciliation_screen.dart';
+import 'package:sacco_staff_app/features/savings/fund_savings_overview_screen.dart';
 import 'package:sacco_staff_app/features/settings/settings_screen.dart';
 import 'package:sacco_staff_app/features/treasury/cash_book_screen.dart';
+import 'package:sacco_staff_app/features/transactions/member_deposit_sheet.dart';
 import 'package:sacco_staff_app/features/users/users_screen.dart';
 import 'package:sacco_staff_app/providers.dart';
 
@@ -53,6 +58,274 @@ void main() {
         .setMockMethodCallHandler(channel, null);
   });
 
+  test('contribution products map to financial transaction types', () {
+    const savings = FinancialProduct(
+      id: 'product-savings',
+      productType: 'savings',
+      code: 'SAVINGS',
+      ledgerCode: 'savings',
+      name: 'Ordinary Savings',
+      contributionAmount: 0,
+      minimumBalance: 0,
+      interestRate: 0,
+      status: 'active',
+    );
+    const schoolFees = FinancialProduct(
+      id: 'product-school-fees',
+      productType: 'savings',
+      code: 'SCHOOL',
+      ledgerCode: 'school',
+      name: 'School Fees',
+      contributionAmount: 0,
+      minimumBalance: 0,
+      interestRate: 0,
+      status: 'active',
+    );
+
+    expect(transactionTypeForProduct(savings), 'savings_deposit');
+    expect(transactionTypeForProduct(schoolFees), 'school_contribution');
+  });
+
+  test('dashboard status separates loans taken from outstanding balance', () {
+    final status = SaccoStatus.fromJson({
+      'counts': const {},
+      'financials': {
+        'loanTaken': 1200000,
+        'loanPortfolio': 750000,
+      },
+    });
+
+    expect(status.loanTaken, 1200000);
+    expect(status.loanPortfolio, 750000);
+  });
+
+  testWidgets('savings overview uses fund types instead of cash or bank',
+      (tester) async {
+    const status = SaccoStatus(
+      members: 4,
+      activeMembers: 4,
+      pendingPostings: 0,
+      openLoans: 0,
+      openComplaints: 0,
+      totalSavings: 250000,
+      totalShares: 75000,
+      totalWelfare: 25000,
+      cashOnHand: 90000,
+      loanTaken: 1200000,
+      loanPortfolio: 0,
+      memberFunds: [
+        FundBalanceSummary(
+          code: 'school_fees',
+          name: 'School Fees Fund',
+          basis: 'savings',
+          system: false,
+          balance: 180000,
+        ),
+        FundBalanceSummary(
+          code: 'emergency',
+          name: 'Emergency Fund',
+          basis: 'welfare',
+          system: false,
+          balance: 70000,
+        ),
+      ],
+      smsBalance: 0,
+      smsRate: 0,
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          saccoStatusProvider.overrideWith((ref) async => status),
+        ],
+        child: const MaterialApp(
+          home: FundSavingsOverviewScreen(canManage: false),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Savings by fund type'), findsNWidgets(2));
+    expect(find.text('School Fees Fund'), findsOneWidget);
+    expect(find.text('Emergency Fund'), findsOneWidget);
+    expect(find.text('Cash on hand'), findsNothing);
+    expect(find.text('Balance at bank'), findsNothing);
+  });
+
+  testWidgets('secretary sees a direct SMS dashboard entry', (tester) async {
+    const session = StaffSession(
+      token: 'token',
+      userId: 'secretary',
+      userName: 'Secretary',
+      email: 'secretary@example.com',
+      phone: '+256700000003',
+      roleNames: ['Secretary'],
+      permissions: ['notifications:view', 'notifications:sms-manage'],
+      saccoName: 'Test SACCO',
+      tenantId: 'tenant-test',
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sessionProvider.overrideWith((ref) async => session),
+          myNotificationsProvider
+              .overrideWith((ref) async => const <AppNotification>[]),
+        ],
+        child: const MaterialApp(home: DashboardScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('SMS'), findsOneWidget);
+    expect(find.text('Send bulk messages and manage scheduled SMS'),
+        findsOneWidget);
+  });
+
+  testWidgets('treasurer reconciliation validates statement imports',
+      (tester) async {
+    final report = ReconciliationReport.fromJson({
+      'summary': {
+        'statementLines': 1,
+        'ledgerLines': 0,
+        'matched': 0,
+        'unmatchedStatementLines': 1,
+        'unmatchedLedgerLines': 0,
+        'matchedAmount': 0,
+        'unmatchedStatementAmount': 50000,
+        'unmatchedLedgerAmount': 0,
+      },
+      'matches': [],
+      'unmatchedStatementLines': [
+        {
+          'id': 'line-1',
+          'tenantId': 'tenant-hoima',
+          'accountCode': '1000',
+          'channel': 'bank',
+          'amount': 50000,
+          'externalReference': 'BANK-001',
+          'description': 'Member deposit',
+          'statementDate': '2026-11-25',
+          'suggestedCollectionAccountId': 'account-1',
+          'suggestedCollectionAccount': 'HOIM Bank - 001',
+          'collectionAccountId': '',
+          'collectionAccount': '',
+        },
+      ],
+      'unmatchedLedgerLines': [],
+    });
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          reconciliationProvider.overrideWith((ref) async => report),
+        ],
+        child: const MaterialApp(
+          home: ReconciliationScreen(canManage: true),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('import-statement-line')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('import-statement-line')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('save-statement-line')));
+    await tester.pump();
+
+    expect(find.text('Enter the statement reference.'), findsOneWidget);
+    expect(find.byKey(const Key('statement-form-error')), findsOneWidget);
+  });
+
+  testWidgets('read-only reconciliation hides posting controls',
+      (tester) async {
+    final report = ReconciliationReport.fromJson({
+      'summary': {
+        'statementLines': 0,
+        'ledgerLines': 0,
+        'matched': 0,
+        'unmatchedStatementLines': 0,
+        'unmatchedLedgerLines': 0,
+        'matchedAmount': 0,
+        'unmatchedStatementAmount': 0,
+        'unmatchedLedgerAmount': 0,
+      },
+    });
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          reconciliationProvider.overrideWith((ref) async => report),
+        ],
+        child: const MaterialApp(home: ReconciliationScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('import-statement-line')), findsNothing);
+    expect(find.text('Import line'), findsNothing);
+  });
+
+  testWidgets('financial contribution capture explains and validates posting',
+      (tester) async {
+    const funds = [
+      FundType(
+        id: 'fund-savings',
+        code: 'savings',
+        name: 'Savings',
+        basis: 'savings',
+        description: '',
+        system: true,
+        active: true,
+        displayOrder: 10,
+      ),
+      FundType(
+        id: 'fund-welfare',
+        code: 'welfare',
+        name: 'Welfare',
+        basis: 'welfare',
+        description: '',
+        system: true,
+        active: true,
+        displayOrder: 20,
+      ),
+    ];
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          fundTypesProvider.overrideWith((ref) async => funds),
+          memberFundBalancesProvider.overrideWith((ref) async => const []),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+              body: MemberDepositSheet(title: 'Financial contribution')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Financial contribution'), findsOneWidget);
+    expect(find.textContaining('Treasurer only'), findsOneWidget);
+    expect(find.textContaining('Mobile money is temporarily disabled'),
+        findsOneWidget);
+    expect(find.byKey(const Key('contribution-fund')), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('post-contribution')));
+    await tester.tap(find.byKey(const Key('post-contribution')));
+    await tester.pump();
+
+    expect(find.text('Enter amount.'), findsOneWidget);
+    expect(find.byKey(const Key('contribution-form-error')), findsOneWidget);
+
+    await tester.enterText(
+        find.byKey(const Key('contribution-amount')), '50000');
+    tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('post-contribution')));
+    await tester.tap(find.byKey(const Key('post-contribution')));
+    await tester.pump();
+
+    expect(find.text('Choose the member making the contribution.'),
+        findsOneWidget);
+  });
+
   testWidgets('staff login screen renders its fields', (tester) async {
     await tester.pumpWidget(
       ProviderScope(
@@ -67,6 +340,10 @@ void main() {
     expect(find.text('SACCO Administrator'), findsOneWidget);
     expect(find.text('Sign in'), findsOneWidget);
     expect(find.byType(TextField), findsNWidgets(3));
+    final passwordField = tester.widget<TextField>(find.byType(TextField).last);
+    expect(passwordField.textInputAction, TextInputAction.done);
+    expect(passwordField.enableSuggestions, isFalse);
+    expect(passwordField.autocorrect, isFalse);
   });
 
   testWidgets('staff can show and hide the login password', (tester) async {
@@ -164,7 +441,7 @@ void main() {
       email: 'treasurer@example.com',
       phone: '+256700000002',
       roleNames: ['Treasurer'],
-      permissions: ['members:view', 'loans:view'],
+      permissions: ['members:view', 'members:create', 'loans:view'],
       saccoName: 'Test SACCO',
       tenantId: 'tenant-test',
     );
@@ -194,6 +471,30 @@ void main() {
     expect(find.text('UGX 175,000'), findsOneWidget);
     expect(find.text('Guarantee commitments'), findsOneWidget);
     expect(find.textContaining('Guaranteed for George'), findsOneWidget);
+
+    await tester.scrollUntilVisible(find.text('Edit member'), 300);
+    await tester.tap(find.text('Edit member'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('National ID number (NIN)'), findsOneWidget);
+    final nationalIdField =
+        find.widgetWithText(TextField, 'National ID number (NIN)');
+    expect(tester.widget<TextField>(nationalIdField).controller?.text, 'CM123');
+
+    await tester.enterText(nationalIdField, 'BAD');
+    await tester.scrollUntilVisible(
+      find.widgetWithText(FilledButton, 'Save'),
+      120,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pump();
+
+    expect(
+      find.text(
+          'Enter a valid NIN or identity number using 6-40 letters, numbers, or hyphens.'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('settings groups detailed controls into focused pages',
@@ -234,21 +535,297 @@ void main() {
 
     expect(find.text('Fund types'), findsOneWidget);
     expect(find.text('Loan interest rate'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Subscriptions'), 250);
+    await tester.pumpAndSettle();
     expect(find.text('Subscriptions'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('SACCO logo'), 300);
+    await tester.pumpAndSettle();
     expect(find.text('SACCO logo'), findsOneWidget);
   });
 
-  testWidgets('manager can open an existing fund type for editing',
+  testWidgets('manual KYC evidence requires every verification check',
       (tester) async {
+    const session = StaffSession(
+      token: 'token',
+      userId: 'chair',
+      userName: 'Chairperson',
+      email: 'chair@example.com',
+      phone: '+256700000001',
+      roleNames: ['Chairperson'],
+      permissions: ['members:view', 'members:approve'],
+      saccoName: 'Test SACCO',
+      tenantId: 'tenant-test',
+    );
+    const member = Member(
+      id: 'member-1',
+      branchId: 'branch-1',
+      nationalId: 'CM1234567890',
+      membershipNo: 'M-001',
+      fullName: 'Manual KYC Member',
+      memberType: 'individual',
+      phone: '+256700000002',
+      whatsapp: '',
+      email: '',
+      address: 'Kampala',
+      status: 'pending_approval',
+      kycStatus: 'pending_verification',
+      joiningDate: '2026-11-23',
+      savings: 0,
+      shares: 0,
+      welfare: 0,
+    );
+    const document = MemberDocument(
+      id: 'document-1',
+      documentType: 'national_id',
+      verificationStatus: 'pending_verification',
+      verificationReason: '',
+      verifiedByUserId: '',
+      verifiedAt: '',
+      verificationMethod: '',
+      presenceMethod: '',
+      consentConfirmed: false,
+      originalDocumentSeen: false,
+      identityDetailsMatch: false,
+      photoMatch: false,
+      retentionStatus: 'active',
+      createdAt: '2026-11-23T10:00:00Z',
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sessionProvider.overrideWith((ref) async => session),
+          memberProvider.overrideWith((ref, id) async => member),
+          memberNextOfKinProvider
+              .overrideWith((ref, id) async => const <NextOfKin>[]),
+          memberBeneficiariesProvider
+              .overrideWith((ref, id) async => const <Beneficiary>[]),
+          memberDocumentsProvider
+              .overrideWith((ref, id) async => const [document]),
+        ],
+        child: const MaterialApp(
+          home: MemberKycScreen(
+              memberId: 'member-1', memberName: 'Manual KYC Member'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final evidenceMenu = find.byType(PopupMenuButton<String>);
+    await tester.scrollUntilVisible(evidenceMenu, 250);
+    await tester.drag(find.byType(ListView), const Offset(0, -180));
+    await tester.pumpAndSettle();
+    await tester.tap(evidenceMenu);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Verify evidence').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Manual identity verification'), findsOneWidget);
+    expect(find.textContaining('Do not capture a PIN'), findsOneWidget);
+    FilledButton confirmButton = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, 'Verify evidence'));
+    expect(confirmButton.onPressed, isNull);
+
+    for (final label in [
+      'Member consent confirmed',
+      'Original document inspected',
+      'Name and identity details match',
+      'Document photo matches the member',
+    ]) {
+      await tester.tap(find.text(label));
+      await tester.pump();
+    }
+
+    confirmButton = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, 'Verify evidence'));
+    expect(confirmButton.onPressed, isNotNull);
+  });
+
+  testWidgets('member KYC can be approved without uploading a document',
+      (tester) async {
+    const session = StaffSession(
+      token: 'token',
+      userId: 'chair',
+      userName: 'Chairperson',
+      email: 'chair@example.com',
+      phone: '+256700000001',
+      roleNames: ['Chairperson'],
+      permissions: ['members:view', 'members:approve'],
+      saccoName: 'Test SACCO',
+      tenantId: 'tenant-test',
+    );
+    const member = Member(
+      id: 'member-no-file',
+      branchId: 'branch-1',
+      nationalId: 'CM1234567891',
+      membershipNo: 'M-002',
+      fullName: 'No Upload Member',
+      memberType: 'individual',
+      phone: '+256700000003',
+      whatsapp: '',
+      email: '',
+      address: 'Kampala',
+      status: 'pending_approval',
+      kycStatus: 'pending_verification',
+      joiningDate: '2026-11-23',
+      savings: 0,
+      shares: 0,
+      welfare: 0,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sessionProvider.overrideWith((ref) async => session),
+          memberProvider.overrideWith((ref, id) async => member),
+          memberNextOfKinProvider
+              .overrideWith((ref, id) async => const <NextOfKin>[]),
+          memberBeneficiariesProvider
+              .overrideWith((ref, id) async => const <Beneficiary>[]),
+          memberDocumentsProvider
+              .overrideWith((ref, id) async => const <MemberDocument>[]),
+        ],
+        child: const MaterialApp(
+          home: MemberKycScreen(
+              memberId: 'member-no-file', memberName: 'No Upload Member'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Verify'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Document upload is optional'), findsOneWidget);
+    FilledButton approveButton = tester
+        .widget<FilledButton>(find.widgetWithText(FilledButton, 'Approve KYC'));
+    expect(approveButton.onPressed, isNull);
+
+    for (final label in [
+      'Member consent confirmed',
+      'Original identity document inspected',
+      'Name and identity details match',
+      'Document photo matches the member',
+      'Independent final review completed',
+    ]) {
+      await tester.scrollUntilVisible(find.text(label), 120,
+          scrollable: find.byType(Scrollable).last);
+      await tester.tap(find.text(label));
+      await tester.pump();
+    }
+
+    approveButton = tester
+        .widget<FilledButton>(find.widgetWithText(FilledButton, 'Approve KYC'));
+    expect(approveButton.onPressed, isNotNull);
+  });
+
+  testWidgets('member onboarding captures contacts and limits allocations',
+      (tester) async {
+    const session = StaffSession(
+      token: 'token',
+      userId: 'secretary',
+      userName: 'Secretary',
+      email: 'secretary@example.com',
+      phone: '+256700000001',
+      roleNames: ['Secretary'],
+      permissions: ['members:view', 'members:create'],
+      saccoName: 'Test SACCO',
+      tenantId: 'tenant-test',
+    );
+    const member = Member(
+      id: 'member-contacts',
+      branchId: 'branch-1',
+      nationalId: 'CM1234567892',
+      membershipNo: 'M-003',
+      fullName: 'Contact Member',
+      memberType: 'individual',
+      phone: '+256700000004',
+      whatsapp: '',
+      email: '',
+      address: 'Kampala',
+      status: 'pending_approval',
+      kycStatus: 'pending_verification',
+      joiningDate: '2026-11-24',
+      savings: 0,
+      shares: 0,
+      welfare: 0,
+    );
+    const beneficiary = Beneficiary(
+      fullName: 'Existing Beneficiary',
+      relationship: 'child',
+      phone: '',
+      allocationPercent: 80,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sessionProvider.overrideWith((ref) async => session),
+          memberProvider.overrideWith((ref, id) async => member),
+          memberNextOfKinProvider
+              .overrideWith((ref, id) async => const <NextOfKin>[]),
+          memberBeneficiariesProvider
+              .overrideWith((ref, id) async => const [beneficiary]),
+          memberDocumentsProvider
+              .overrideWith((ref, id) async => const <MemberDocument>[]),
+        ],
+        child: const MaterialApp(
+          home: MemberKycScreen(
+            memberId: 'member-contacts',
+            memberName: 'Contact Member',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('add-next-of-kin')),
+      180,
+    );
+    await tester.tap(find.byKey(const Key('add-next-of-kin')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('save-next-of-kin')));
+    await tester.pump();
+    expect(find.text('Telephone number is required.'), findsOneWidget);
+    expect(find.text('This field is required.'), findsNWidgets(2));
+
+    await tester.tapAt(const Offset(8, 8));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('add-beneficiary')),
+      180,
+    );
+    await tester.tap(find.byKey(const Key('add-beneficiary')));
+    await tester.pumpAndSettle();
+    expect(find.text('20% remains available.'), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const Key('beneficiary-name')),
+      'New Beneficiary',
+    );
+    await tester.enterText(
+      find.byKey(const Key('beneficiary-relationship')),
+      'Child',
+    );
+    await tester.enterText(
+      find.byKey(const Key('beneficiary-allocation')),
+      '25',
+    );
+    await tester.tap(find.byKey(const Key('save-beneficiary')));
+    await tester.pump();
+    expect(find.text('Only 20% remains.'), findsOneWidget);
+  });
+
+  testWidgets('fund sources are fixed and cannot be edited', (tester) async {
     const fundType = FundType(
-      id: 'fundtype_school_fees',
-      code: 'school_fees',
-      name: 'School Fees',
+      id: 'fundtype_savings',
+      code: 'savings',
+      name: 'Savings',
       basis: 'savings',
-      description: 'Education savings',
-      system: false,
+      description: '',
+      system: true,
       active: true,
-      displayOrder: 120,
+      displayOrder: 1,
     );
     await tester.pumpWidget(
       ProviderScope(
@@ -262,13 +839,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('School Fees'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('Edit fund type'), findsOneWidget);
-    expect(find.widgetWithText(TextFormField, 'School Fees'), findsOneWidget);
-    expect(find.text('school_fees'), findsOneWidget);
-    expect(find.text('Save changes'), findsOneWidget);
+    expect(find.text('Savings'), findsOneWidget);
+    expect(find.text('SAVINGS · Fixed source'), findsOneWidget);
+    expect(find.textContaining('School Fees, Development'), findsOneWidget);
+    expect(find.byType(FloatingActionButton), findsNothing);
   });
 
   testWidgets('chairperson sees pending loan warning and decision action',
@@ -583,12 +1157,11 @@ void main() {
     );
   });
 
-  testWidgets('regulatory report shows compliance snapshot and CSV export',
+  testWidgets('regulatory report shows compliance snapshot and file exports',
       (tester) async {
     final report = RegulatoryReport.fromJson({
       'generatedAt': '2026-11-11T10:00:00Z',
       'period': '2026-11',
-      'csv': '"tenant","members"\n"Test SACCO","10"',
       'consolidated': {
         'tenantName': 'Test SACCO',
         'memberCount': 10,
@@ -633,7 +1206,8 @@ void main() {
 
     expect(find.text('Regulatory snapshot'), findsOneWidget);
     expect(find.text('2026-11'), findsOneWidget);
-    expect(find.text('Copy CSV export'), findsOneWidget);
+    expect(find.text('Export A4 PDF'), findsOneWidget);
+    expect(find.text('Export Excel (.xlsx)'), findsOneWidget);
     expect(find.text('Review'), findsWidgets);
     await tester.scrollUntilVisible(
       find.text('33%'),

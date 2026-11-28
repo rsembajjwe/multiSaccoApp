@@ -17,6 +17,7 @@ import com.methaltech.sacco.complaint.ComplaintService;
 import com.methaltech.sacco.identity.AuditService;
 import com.methaltech.sacco.identity.DemoCredentialPolicy;
 import com.methaltech.sacco.identity.LoginAttemptService;
+import com.methaltech.sacco.identity.LinkedStaffCredentialVerifier;
 import com.methaltech.sacco.loan.Loan;
 import com.methaltech.sacco.loan.LoanGuarantor;
 import com.methaltech.sacco.loan.LoanGuarantorRepository;
@@ -48,6 +49,7 @@ import com.methaltech.sacco.tenant.TenantService;
 import com.methaltech.sacco.finance.LoanProductCatalog;
 import com.methaltech.sacco.tenant.SaccoPaymentAccountRepository;
 import com.methaltech.sacco.tenant.SaccoPaymentAccountResponse;
+import com.methaltech.sacco.tenant.SaccoSettingsService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -116,6 +118,7 @@ class MemberAuthController {
     private final PasswordHasher passwordHasher;
     private final TokenGenerator tokenGenerator;
     private final LoginAttemptService loginAttemptService;
+    private final LinkedStaffCredentialVerifier linkedStaffCredentialVerifier;
     private final DemoCredentialPolicy demoCredentialPolicy;
     private final MobileMoneyProviderRouter mobileMoneyProviderRouter;
     private final SaccoPaymentAccountRepository paymentAccountRepository;
@@ -128,6 +131,7 @@ class MemberAuthController {
     private final MemberDocumentRepository memberDocumentRepository;
     private final MemberSmsWalletService memberSmsWalletService;
     private final OnboardingNotificationService onboardingNotificationService;
+    private final SaccoSettingsService saccoSettingsService;
 
     MemberAuthController(
             MemberRepository memberRepository,
@@ -153,6 +157,7 @@ class MemberAuthController {
             PasswordHasher passwordHasher,
             TokenGenerator tokenGenerator,
             LoginAttemptService loginAttemptService,
+            LinkedStaffCredentialVerifier linkedStaffCredentialVerifier,
             DemoCredentialPolicy demoCredentialPolicy,
             MobileMoneyProviderRouter mobileMoneyProviderRouter,
             SaccoPaymentAccountRepository paymentAccountRepository,
@@ -164,7 +169,8 @@ class MemberAuthController {
             DocumentStorageService documentStorageService,
             MemberDocumentRepository memberDocumentRepository,
             MemberSmsWalletService memberSmsWalletService,
-            OnboardingNotificationService onboardingNotificationService) {
+            OnboardingNotificationService onboardingNotificationService,
+            SaccoSettingsService saccoSettingsService) {
         this.memberRepository = memberRepository;
         this.memberSessionRepository = memberSessionRepository;
         this.loanRepository = loanRepository;
@@ -188,6 +194,7 @@ class MemberAuthController {
         this.passwordHasher = passwordHasher;
         this.tokenGenerator = tokenGenerator;
         this.loginAttemptService = loginAttemptService;
+        this.linkedStaffCredentialVerifier = linkedStaffCredentialVerifier;
         this.demoCredentialPolicy = demoCredentialPolicy;
         this.mobileMoneyProviderRouter = mobileMoneyProviderRouter;
         this.paymentAccountRepository = paymentAccountRepository;
@@ -200,6 +207,7 @@ class MemberAuthController {
         this.memberDocumentRepository = memberDocumentRepository;
         this.memberSmsWalletService = memberSmsWalletService;
         this.onboardingNotificationService = onboardingNotificationService;
+        this.saccoSettingsService = saccoSettingsService;
     }
 
     @PostMapping("/login")
@@ -224,8 +232,19 @@ class MemberAuthController {
 
         Member member = findLoginMember(requestedTenant, identifier)
                 .filter(candidate -> "active".equals(candidate.getStatus()))
-                .filter(candidate -> passwordHasher.matches(request.password(), candidate.getPasswordSalt(), candidate.getPasswordHash()))
+                .filter(candidate -> passwordHasher.matches(
+                                request.password(), candidate.getPasswordSalt(), candidate.getPasswordHash())
+                        || linkedStaffCredentialVerifier.matches(
+                                candidate.getLinkedUserId(), candidate.getTenantId(), request.password()))
                 .orElse(null);
+        if (member == null && requestedTenant != null) {
+            member = linkedStaffCredentialVerifier
+                    .findMatchingUserId(requestedTenant.getId(), identifier, request.password())
+                    .flatMap(userId -> memberRepository.findFirstByTenantIdAndLinkedUserId(
+                            requestedTenant.getId(), userId))
+                    .filter(candidate -> "active".equals(candidate.getStatus()))
+                    .orElse(null);
+        }
 
         if (member == null) {
             loginAttemptService.recordFailure(rateLimitKey);
@@ -805,6 +824,80 @@ class MemberAuthController {
         return ResponseEntity.ok(ApiResponse.of(channelPreferenceService.memberChannels(member.getTenantId(), member.getId())));
     }
 
+    @GetMapping("/deposit-notification-route")
+    ResponseEntity<?> depositNotificationRoute(
+            @RequestHeader(name = "Authorization", required = false) String authorization) {
+        MemberAuthService.CurrentMemberSession currentSession = memberAuthService.currentSession(authorization);
+        if (currentSession == null) return memberAuthService.authRequired();
+        return ResponseEntity.ok(ApiResponse.of(depositNotificationRoute(currentSession.member())));
+    }
+
+    @PutMapping("/deposit-notification-route")
+    ResponseEntity<?> updateDepositNotificationRoute(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @RequestBody DepositNotificationRouteRequest body,
+            HttpServletRequest request) {
+        MemberAuthService.CurrentMemberSession currentSession = memberAuthService.currentSession(authorization);
+        if (currentSession == null) return memberAuthService.authRequired();
+        Member member = currentSession.member();
+        String mode = body == null || body.mode() == null
+                ? ""
+                : body.mode().trim().toLowerCase(java.util.Locale.ROOT);
+        if (!NotificationChannelPreferenceService.DEPOSIT_DELIVERY_MODES.contains(mode)) {
+            return ResponseEntity.badRequest().body(ApiErrorResponse.of(
+                    400, "INVALID_NOTIFICATION_ROUTE", "Notification route must be email, sms or both."));
+        }
+        boolean emailRequested = "email".equals(mode) || "both".equals(mode);
+        boolean smsRequested = "sms".equals(mode) || "both".equals(mode);
+        if (emailRequested && !emailAvailable(member)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409, "EMAIL_NOTIFICATION_UNAVAILABLE",
+                    "Add a valid email address before selecting email notifications."));
+        }
+        if (smsRequested && !smsAvailable(member)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409, "SMS_NOTIFICATION_UNAVAILABLE",
+                    "Add a valid phone number before selecting SMS notifications."));
+        }
+        int smsBalance = memberSmsWalletService.balance(member.getTenantId(), member.getId());
+        if (smsRequested && smsBalance <= 0) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409, "INSUFFICIENT_SMS_BALANCE",
+                    "Buy personal SMS credits before selecting SMS or both."));
+        }
+        channelPreferenceService.setMemberDepositDeliveryMode(member.getTenantId(), member.getId(), mode);
+        auditService.record(
+                member.getTenantId(),
+                member.getId(),
+                member.getFullName(),
+                "Set fund-deposit notification route to " + mode,
+                "notification_channel_preference",
+                "fund_deposit",
+                request.getRemoteAddr());
+        return ResponseEntity.ok(ApiResponse.of(depositNotificationRoute(member)));
+    }
+
+    private DepositNotificationRouteResponse depositNotificationRoute(Member member) {
+        return new DepositNotificationRouteResponse(
+                channelPreferenceService.memberDepositDeliveryMode(member.getTenantId(), member.getId()),
+                memberSmsWalletService.balance(member.getTenantId(), member.getId()),
+                emailAvailable(member),
+                smsAvailable(member));
+    }
+
+    private boolean emailAvailable(Member member) {
+        return member.getEmail() != null
+                && !member.getEmail().isBlank()
+                && member.getEmail().contains("@")
+                && channelPreferenceService.saccoChannelEnabled(member.getTenantId(), "email");
+    }
+
+    private boolean smsAvailable(Member member) {
+        return member.getPhone() != null
+                && !member.getPhone().isBlank()
+                && channelPreferenceService.saccoChannelEnabled(member.getTenantId(), "sms");
+    }
+
     @PatchMapping("/notifications/{notificationId}/acknowledge")
     ResponseEntity<?> acknowledgeNotification(
             @RequestHeader(name = "Authorization", required = false) String authorization,
@@ -920,7 +1013,7 @@ class MemberAuthController {
             resolvedGuarantors.add(new ResolvedGuarantor(guarantor, pledge));
         }
 
-        Loan loan = loanRepository.save(Loan.submitted(
+        Loan loan = Loan.submitted(
                 "loan_" + UUID.randomUUID(),
                 member.getTenantId(),
                 member.getId(),
@@ -930,7 +1023,10 @@ class MemberAuthController {
                 repaymentMonths,
                 body.purpose() == null ? "" : body.purpose().trim(),
                 "mobile",
-                member.getId()));
+                member.getId());
+        loan.applyInterestMethod(
+                saccoSettingsService.loanCreditPolicyForTenant(member.getTenantId()).interestMethod());
+        loan = loanRepository.save(loan);
         for (ResolvedGuarantor resolved : resolvedGuarantors) {
             guarantorRepository.save(LoanGuarantor.request(
                     "guarantor_" + UUID.randomUUID(),
@@ -1463,6 +1559,16 @@ class MemberAuthController {
     }
 
     record ChannelPreferenceRequest(String channel, boolean enabled) {
+    }
+
+    record DepositNotificationRouteRequest(String mode) {
+    }
+
+    record DepositNotificationRouteResponse(
+            String mode,
+            int smsCreditBalance,
+            boolean emailAvailable,
+            boolean smsAvailable) {
     }
 
     record MemberPasswordResetRequestBody(String saccoCode, String identifier, String channel) {

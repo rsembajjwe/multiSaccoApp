@@ -67,6 +67,14 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   }
 
   Future<void> _submit() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (_sacco.text.trim().isEmpty ||
+        _username.text.trim().isEmpty ||
+        _password.text.isEmpty) {
+      _showError(
+          'SACCO code, email or phone number, and password are required.');
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -75,7 +83,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       final policy = await ref.read(appVersionPolicyProvider.future);
       if (policy?.upgradeRequired == true) {
         if (mounted) {
-          setState(() => _error = policy!.message.isEmpty
+          _showError(policy!.message.isEmpty
               ? 'Install the latest approved Staff app to continue.'
               : policy.message);
         }
@@ -92,15 +100,24 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       } else if (outcome.needsPasswordChange) {
         setState(() => _firstLogin = outcome.firstLogin);
       } else {
+        sessionExpiredNotifier.value = false;
         ref.invalidate(sessionProvider);
         ref.invalidate(saccoStatusProvider);
         context.go('/home');
       }
-    } catch (e) {
-      setState(() => _error = e.toString());
+    } catch (error) {
+      if (mounted) _showError(error.toString());
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  void _showError(String message) {
+    if (!mounted) return;
+    setState(() => _error = message);
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _changePassword() async {
@@ -153,8 +170,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             challengeId: _mfa!.challengeId,
             code: _code.text.trim(),
             saccoCode: _sacco.text.trim(),
-          );
+      );
       if (mounted) {
+        sessionExpiredNotifier.value = false;
         ref.invalidate(sessionProvider);
         ref.invalidate(saccoStatusProvider);
         context.go('/home');
@@ -294,7 +312,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     TextField(
                       controller: _password,
                       obscureText: _obscurePassword,
-                      onSubmitted: (_) => _submit(),
+                      enableSuggestions: false,
+                      autocorrect: false,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) {
+                        if (!_busy) _submit();
+                      },
                       decoration: InputDecoration(
                         labelText: 'Password',
                         suffixIcon: IconButton(

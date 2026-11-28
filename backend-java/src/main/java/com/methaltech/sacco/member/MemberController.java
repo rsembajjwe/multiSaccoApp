@@ -101,6 +101,11 @@ class MemberController {
             "verified",
             "rejected",
             "expired");
+    private static final Set<String> ALLOWED_KYC_REVIEW_DECISIONS = Set.of(
+            "pending_verification",
+            "verified",
+            "rejected",
+            "expired");
     private static final Set<String> ALLOWED_MEMBER_STATUSES = Set.of(
             "applicant",
             "pending_approval",
@@ -111,6 +116,7 @@ class MemberController {
             "exited");
     private static final Set<String> ALLOWED_DOCUMENT_TYPES = Set.of(
             "national_id",
+            "passport",
             "photo",
             "signature",
             "signed_registration_form",
@@ -252,12 +258,16 @@ class MemberController {
     @GetMapping("/names")
     ResponseEntity<?> memberNames(
             @RequestHeader(name = "Authorization", required = false) String authorization,
-            @RequestParam(name = "tenantId", required = false) String requestedTenantId) {
+            @RequestParam(name = "tenantId", required = false) String requestedTenantId,
+            @RequestParam(name = "activeOnly", required = false, defaultValue = "false") boolean activeOnly) {
         AuthService.CurrentSession currentSession = authService.currentSession(authorization);
         if (currentSession == null) return authService.authRequired();
         String tenantId = tenantScope(currentSession, requestedTenantId);
         if (tenantId == null) return tenantAccessDenied();
-        List<MemberNameResponse> names = memberRepository.findNamesByTenantId(tenantId).stream()
+        List<MemberNameView> memberNames = activeOnly
+                ? memberRepository.findActiveNamesByTenantId(tenantId)
+                : memberRepository.findNamesByTenantId(tenantId);
+        List<MemberNameResponse> names = memberNames.stream()
                 .map(view -> new MemberNameResponse(view.getId(), view.getFullName()))
                 .toList();
         return ResponseEntity.ok(ApiResponse.of(names));
@@ -441,7 +451,7 @@ class MemberController {
         List<Member> createdMembers = new ArrayList<>();
         for (MemberImportRow row : rows) {
             PasswordHasher.PasswordHash password = passwordHasher.hash(memberPassword(row.password(), row.phone()));
-            createdMembers.add(memberRepository.save(new Member(
+            Member member = new Member(
                     "member_" + UUID.randomUUID(),
                     tenantId,
                     row.branchId().trim(),
@@ -455,8 +465,10 @@ class MemberController {
                     password.hash(),
                     password.salt(),
                     "pending_approval",
-                    normalizedOrDefault(row.kycStatus(), "verified"),
-                    importJoiningDate(row.joiningDate()))));
+                    "pending_verification",
+                    importJoiningDate(row.joiningDate()));
+            member.recordCreatedBy(currentSession.user().getId());
+            createdMembers.add(memberRepository.save(member));
         }
 
         auditService.record(
@@ -491,8 +503,8 @@ class MemberController {
         Member sampleMember = memberRepository.findFirstByTenantIdOrderByMembershipNoAsc(tenantId).orElse(null);
         String membershipNo = sampleMember == null ? "" : sampleMember.getMembershipNo();
         List<MemberMetadataImportRow> sampleRows = List.of(
-                new MemberMetadataImportRow("kyc_status", membershipNo, "", "", "", "", "", "", "", "", "", "verified"),
-                new MemberMetadataImportRow("document", membershipNo, "", "", "", "", "", "", "national_id", "kyc/" + membershipNo + "/national-id.pdf", "verified", ""),
+                new MemberMetadataImportRow("kyc_status", membershipNo, "", "", "", "", "", "", "", "", "", "pending_verification"),
+                new MemberMetadataImportRow("document", membershipNo, "", "", "", "", "", "", "national_id", "kyc/" + membershipNo + "/national-id.pdf", "pending_verification", ""),
                 new MemberMetadataImportRow("next_of_kin", membershipNo, "Sample Next Of Kin", "spouse", "+256700111222", "Kampala", "true", "", "", "", "", ""),
                 new MemberMetadataImportRow("beneficiary", membershipNo, "Sample Beneficiary", "daughter", "+256700333444", "", "", "50", "", "", "", ""));
 
@@ -552,7 +564,7 @@ class MemberController {
             Member member = memberRepository.findFirstByTenantIdAndMembershipNoIgnoreCase(tenantId, row.membershipNo().trim()).orElseThrow();
             String recordType = normalizedOrDefault(row.recordType(), "");
             if ("kyc_status".equals(recordType)) {
-                member.updateKycStatus(normalizedOrDefault(row.kycStatus(), "verified"));
+                member.updateKycStatus("pending_verification");
                 Member saved = memberRepository.save(member);
                 createdRecords.add(new MemberMetadataCreatedRecord("kyc_status", saved.getId(), saved.getMembershipNo(), saved.getKycStatus()));
             } else if ("document".equals(recordType)) {
@@ -562,7 +574,7 @@ class MemberController {
                         member.getId(),
                         normalizedOrDefault(row.documentType(), "other"),
                         row.storageKey().trim(),
-                        normalizedOrDefault(row.verificationStatus(), "pending_verification"),
+                        "pending_verification",
                         currentSession.user().getId()));
                 createdRecords.add(new MemberMetadataCreatedRecord("document", document.getId(), member.getMembershipNo(), document.getVerificationStatus()));
             } else if ("next_of_kin".equals(recordType)) {
@@ -638,9 +650,11 @@ class MemberController {
                     .body(ApiErrorResponse.of(400, "INVALID_MEMBER_TYPE", "Unsupported member type."));
         }
 
-        // Members are entered directly by SACCO staff (chairperson), so they are trusted on entry:
-        // there is no separate KYC verification step. The record is always kept verified.
-        String kycStatus = "verified";
+        String nationalId = blankToDefault(body.nationalId());
+        if (!isValidIdentityNumber(nationalId)) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "INVALID_NATIONAL_ID", "National ID must be 6 to 40 letters, numbers, or hyphens."));
+        }
 
         String membershipNo = membershipNo(tenantId, body.membershipNo());
         if (memberRepository.existsByTenantIdAndMembershipNoIgnoreCase(tenantId, membershipNo)) {
@@ -649,7 +663,7 @@ class MemberController {
         }
 
         PasswordHasher.PasswordHash password = passwordHasher.hash(memberPassword(body.password(), body.phone()));
-        Member member = memberRepository.save(new Member(
+        Member member = new Member(
                 "member_" + UUID.randomUUID(),
                 tenantId,
                 body.branchId().trim(),
@@ -659,12 +673,14 @@ class MemberController {
                 body.phone().trim(),
                 blankToDefault(body.email()),
                 blankToDefault(body.address()),
-                blankToDefault(body.nationalId()),
+                nationalId,
                 password.hash(),
                 password.salt(),
                 "pending_approval",
-                kycStatus,
-                body.joiningDate() == null ? LocalDate.now() : body.joiningDate()));
+                "pending_verification",
+                body.joiningDate() == null ? LocalDate.now() : body.joiningDate());
+        member.recordCreatedBy(currentSession.user().getId());
+        member = memberRepository.save(member);
         memberSubscriptionService.ensureMandatorySubscription(member);
 
         auditService.record(
@@ -732,11 +748,32 @@ class MemberController {
                         return ResponseEntity.badRequest()
                                 .body(ApiErrorResponse.of(400, "INVALID_MEMBER_STATUS", "Unsupported member status."));
                     }
+                    if (!status.equals(member.getStatus())) {
+                        return ResponseEntity.status(HttpStatus.CONFLICT)
+                                .body(ApiErrorResponse.of(
+                                        409,
+                                        "MEMBER_STATUS_CONFIRMATION_REQUIRED",
+                                        "Change membership status with the separate status action so it is explicitly confirmed and audited."));
+                    }
+                    if (!"active".equals(status) && hasActiveLinkedStaff(member)) {
+                        return ResponseEntity.status(HttpStatus.CONFLICT)
+                                .body(ApiErrorResponse.of(
+                                        409,
+                                        "ACTIVE_STAFF_MEMBERSHIP_REQUIRED",
+                                        "Suspend the staff account before suspending or deactivating its linked membership."));
+                    }
 
                     String kycStatus = normalizedOrDefault(body.kycStatus(), member.getKycStatus());
                     if (!ALLOWED_KYC_STATUSES.contains(kycStatus)) {
                         return ResponseEntity.badRequest()
                                 .body(ApiErrorResponse.of(400, "INVALID_KYC_STATUS", "Unsupported KYC status."));
+                    }
+                    if (!kycStatus.equals(member.getKycStatus())) {
+                        return ResponseEntity.status(HttpStatus.CONFLICT)
+                                .body(ApiErrorResponse.of(
+                                        409,
+                                        "KYC_REVIEW_REQUIRED",
+                                        "Change KYC status with the separate KYC review action so evidence and approval are checked."));
                     }
 
                     String phone = body.phone().trim();
@@ -753,6 +790,13 @@ class MemberController {
                                 .body(ApiErrorResponse.of(409, "MEMBER_EMAIL_EXISTS", "Another member already uses that email address."));
                     }
 
+                    String nationalId = blankToDefault(body.nationalId());
+                    if (!isValidIdentityNumber(nationalId)) {
+                        return ResponseEntity.badRequest()
+                                .body(ApiErrorResponse.of(400, "INVALID_NATIONAL_ID", "National ID must be 6 to 40 letters, numbers, or hyphens."));
+                    }
+                    boolean identityChanged = !member.getFullName().equals(body.fullName().trim())
+                            || !member.getNationalId().equals(nationalId);
                     LocalDate joiningDate = body.joiningDate() == null ? member.getJoiningDate() : body.joiningDate();
                     member.updateProfile(
                             branchId,
@@ -761,15 +805,19 @@ class MemberController {
                             phone,
                             email,
                             blankToDefault(body.address()),
-                            blankToDefault(body.nationalId()),
+                            nationalId,
                             status,
-                            kycStatus,
                             joiningDate);
+                    if (identityChanged && "verified".equals(member.getKycStatus())) {
+                        member.resetKycForIdentityChange("Identity details changed after verification; KYC evidence must be reviewed again.");
+                    }
                     Member saved = memberRepository.save(member);
                     auditService.record(
                             saved.getTenantId(),
                             currentSession.user(),
-                            "Updated member " + saved.getMembershipNo() + " profile",
+                            identityChanged
+                                    ? "Updated identity details and reset KYC review for member " + saved.getMembershipNo()
+                                    : "Updated member " + saved.getMembershipNo() + " profile",
                             "member",
                             saved.getId(),
                             request.getRemoteAddr());
@@ -818,6 +866,13 @@ class MemberController {
         if (linkedElsewhere) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiErrorResponse.of(409, "STAFF_ALREADY_LINKED", "That staff user is already linked to another member."));
+        }
+        if ("active".equals(staffUser.getStatus()) && !"active".equals(member.getStatus())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiErrorResponse.of(
+                            409,
+                            "ACTIVE_MEMBERSHIP_REQUIRED",
+                            "Activate the membership explicitly before linking an active staff account."));
         }
 
         member.linkStaffUser(userId);
@@ -1128,7 +1183,8 @@ class MemberController {
         return memberRepository.findById(memberId)
                 .<ResponseEntity<?>>map(member -> {
                     if (!canAccessMember(currentSession, member)) return memberAccessDenied(currentSession, member);
-                    return ResponseEntity.ok(ApiResponse.of(memberDocumentRepository.findByMemberIdOrderByCreatedAtDesc(memberId).stream()
+                    return ResponseEntity.ok(ApiResponse.of(memberDocumentRepository
+                            .findByTenantIdAndMemberIdOrderByCreatedAtDesc(member.getTenantId(), memberId).stream()
                             .map(MemberDocumentResponse::from)
                             .toList()));
                 })
@@ -1159,6 +1215,10 @@ class MemberController {
         if (!ALLOWED_KYC_STATUSES.contains(verificationStatus)) {
             return ResponseEntity.badRequest()
                     .body(ApiErrorResponse.of(400, "INVALID_DOCUMENT_STATUS", "Unsupported member document status."));
+        }
+        if (!"pending_verification".equals(verificationStatus)) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "DOCUMENT_REVIEW_REQUIRED", "New document evidence must start pending and be reviewed by another authorised user."));
         }
 
         return memberRepository.findById(memberId)
@@ -1210,7 +1270,18 @@ class MemberController {
             return ResponseEntity.badRequest()
                     .body(ApiErrorResponse.of(400, "INVALID_DOCUMENT_STATUS", "Unsupported member document status."));
         }
-        ResponseEntity<?> validation = validateUploadedMemberDocument(file);
+        if (!"pending_verification".equals(normalizedStatus)) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "DOCUMENT_REVIEW_REQUIRED", "New document evidence must start pending and be reviewed by another authorised user."));
+        }
+        byte[] content;
+        try {
+            content = file == null ? new byte[0] : file.getBytes();
+        } catch (IOException ex) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "DOCUMENT_UPLOAD_FAILED", "Could not read the uploaded document."));
+        }
+        ResponseEntity<?> validation = validateUploadedMemberDocument(file, content);
         if (validation != null) return validation;
 
         return memberRepository.findById(memberId)
@@ -1223,7 +1294,7 @@ class MemberController {
                                 normalizedDocumentType,
                                 file.getOriginalFilename(),
                                 file.getContentType(),
-                                file.getBytes());
+                                content);
                         MemberDocument document = memberDocumentRepository.save(new MemberDocument(
                                 "member_document_" + UUID.randomUUID(),
                                 member.getTenantId(),
@@ -1240,7 +1311,7 @@ class MemberController {
                                 document.getId(),
                                 request.getRemoteAddr());
                         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(MemberDocumentResponse.from(document)));
-                    } catch (IOException | DocumentStorageException ex) {
+                    } catch (DocumentStorageException ex) {
                         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                                 .body(ApiErrorResponse.of(400, "DOCUMENT_UPLOAD_FAILED", ex.getMessage()));
                     }
@@ -1280,7 +1351,7 @@ class MemberController {
                         .body(ApiErrorResponse.of(404, "MEMBER_NOT_FOUND", "Member not found.")));
     }
 
-    private ResponseEntity<?> validateUploadedMemberDocument(MultipartFile file) {
+    private ResponseEntity<?> validateUploadedMemberDocument(MultipartFile file, byte[] content) {
         if (file == null || file.isEmpty()) {
             return ResponseEntity.badRequest()
                     .body(ApiErrorResponse.of(400, "DOCUMENT_FILE_REQUIRED", "Select a soft-copy file to upload."));
@@ -1294,7 +1365,94 @@ class MemberController {
             return ResponseEntity.badRequest()
                     .body(ApiErrorResponse.of(400, "DOCUMENT_FILE_TYPE_NOT_ALLOWED", "Upload JPG, PNG, WEBP or PDF files only."));
         }
+        if (!hasExpectedFileSignature(contentType, content)) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "DOCUMENT_FILE_SIGNATURE_INVALID", "The file content does not match its declared JPG, PNG, WEBP or PDF type."));
+        }
         return null;
+    }
+
+    @PatchMapping("/{memberId}/documents/{documentId}/verification")
+    ResponseEntity<?> reviewMemberDocument(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @PathVariable String memberId,
+            @PathVariable String documentId,
+            @Valid @RequestBody ReviewMemberDocumentRequest body,
+            HttpServletRequest request) {
+        AuthService.CurrentSession currentSession = authService.currentSession(authorization);
+        if (currentSession == null) return authService.authRequired();
+        if (!authService.isPlatform(currentSession.user()) && !authService.hasPermission(currentSession.user(), "members:approve")) {
+            return authService.permissionRequired("members:approve");
+        }
+        String decision = normalizedOrDefault(body.status(), "");
+        if (!ALLOWED_KYC_REVIEW_DECISIONS.contains(decision)) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "INVALID_DOCUMENT_STATUS", "Unsupported document verification decision."));
+        }
+        if (("rejected".equals(decision) || "expired".equals(decision)) && blankToDefault(body.reason()).isBlank()) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "KYC_REASON_REQUIRED", "A reason is required when evidence is rejected or expired."));
+        }
+
+        return memberRepository.findById(memberId)
+                .<ResponseEntity<?>>map(member -> {
+                    if (!canAccessMember(currentSession, member)) return memberAccessDenied(currentSession, member);
+                    return memberDocumentRepository.findByIdAndTenantIdAndMemberId(documentId, member.getTenantId(), member.getId())
+                            .<ResponseEntity<?>>map(document -> {
+                                if (currentSession.user().getId().equals(document.getUploadedByUserId())) {
+                                    return ResponseEntity.status(HttpStatus.CONFLICT)
+                                            .body(ApiErrorResponse.of(409, "MAKER_CHECKER_REQUIRED", "The user who uploaded KYC evidence cannot verify it."));
+                                }
+                                if ("verified".equals(decision)) {
+                                    if (!body.hasCompleteManualAttestation()) {
+                                        return ResponseEntity.badRequest()
+                                                .body(ApiErrorResponse.of(
+                                                        400,
+                                                        "KYC_MANUAL_ATTESTATION_REQUIRED",
+                                                        "Confirm consent, presence, original document inspection, identity details and photo match before verification."));
+                                    }
+                                    if (!isManagedEvidence(member, document)) {
+                                        return ResponseEntity.status(HttpStatus.CONFLICT)
+                                                .body(ApiErrorResponse.of(409, "KYC_MANAGED_DOCUMENT_REQUIRED", "Upload the document soft copy through the managed KYC upload before verification."));
+                                    }
+                                    try {
+                                        documentStorageService.read(document.getStorageKey());
+                                    } catch (DocumentStorageException ex) {
+                                        return ResponseEntity.status(HttpStatus.CONFLICT)
+                                                .body(ApiErrorResponse.of(409, "KYC_DOCUMENT_FILE_MISSING", "The KYC document file is missing from managed storage."));
+                                    }
+                                }
+                                document.recordVerification(
+                                        decision,
+                                        truncate(body.reason(), 500),
+                                        currentSession.user().getId(),
+                                        normalizedOrDefault(body.verificationMethod(), ""),
+                                        normalizedOrDefault(body.presenceMethod(), ""),
+                                        body.consentIsConfirmed(),
+                                        body.originalDocumentWasSeen(),
+                                        body.identityDetailsDoMatch(),
+                                        body.photoDoesMatch());
+                                MemberDocument saved = memberDocumentRepository.save(document);
+                                if ("verified".equals(member.getKycStatus())
+                                        && isIdentityEvidenceFor(member, saved)
+                                        && !"verified".equals(saved.getVerificationStatus())) {
+                                    member.resetKycForIdentityChange("Uploaded identity evidence is no longer verified.");
+                                    memberRepository.save(member);
+                                }
+                                auditService.record(
+                                        member.getTenantId(),
+                                        currentSession.user(),
+                                        "Reviewed " + document.getDocumentType() + " KYC evidence as " + decision + " for " + member.getMembershipNo(),
+                                        "member_document_verification",
+                                        saved.getId(),
+                                        request.getRemoteAddr());
+                                return ResponseEntity.ok(ApiResponse.of(MemberDocumentResponse.from(saved)));
+                            })
+                            .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
+                                    .body(ApiErrorResponse.of(404, "MEMBER_DOCUMENT_NOT_FOUND", "Member document not found.")));
+                })
+                .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
+                        .body(ApiErrorResponse.of(404, "MEMBER_NOT_FOUND", "Member not found.")));
     }
 
     @PatchMapping("/{memberId}/documents/{documentId}/retention")
@@ -1376,6 +1534,20 @@ class MemberController {
         return memberRepository.findById(memberId)
                 .<ResponseEntity<?>>map(member -> {
                     if (!canAccessMember(currentSession, member)) return memberAccessDenied(currentSession, member);
+                    if ("active".equals(status) && !member.hasCurrentVerifiedKyc(LocalDate.now())) {
+                        return ResponseEntity.status(HttpStatus.CONFLICT)
+                                .body(ApiErrorResponse.of(
+                                        409,
+                                        "MEMBER_KYC_REQUIRED",
+                                        "Complete evidence-backed KYC with a current review date before activating the member."));
+                    }
+                    if (!"active".equals(status) && hasActiveLinkedStaff(member)) {
+                        return ResponseEntity.status(HttpStatus.CONFLICT)
+                                .body(ApiErrorResponse.of(
+                                        409,
+                                        "ACTIVE_STAFF_MEMBERSHIP_REQUIRED",
+                                        "Suspend the staff account before suspending or deactivating its linked membership."));
+                    }
                     member.updateStatus(status);
                     Member saved = memberRepository.save(member);
                     auditService.record(
@@ -1389,6 +1561,169 @@ class MemberController {
                 })
                 .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
                         .body(ApiErrorResponse.of(404, "MEMBER_NOT_FOUND", "Member not found.")));
+    }
+
+    @PatchMapping("/{memberId}/kyc-status")
+    ResponseEntity<?> reviewMemberKyc(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @PathVariable String memberId,
+            @Valid @RequestBody ReviewKycRequest body,
+            HttpServletRequest request) {
+        AuthService.CurrentSession currentSession = authService.currentSession(authorization);
+        if (currentSession == null) return authService.authRequired();
+        if (!authService.isPlatform(currentSession.user()) && !authService.hasPermission(currentSession.user(), "members:approve")) {
+            return authService.permissionRequired("members:approve");
+        }
+        String decision = normalizedOrDefault(body.status(), "");
+        if (!ALLOWED_KYC_REVIEW_DECISIONS.contains(decision)) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "INVALID_KYC_STATUS", "Unsupported KYC review decision."));
+        }
+        String reason = truncate(body.reason(), 500);
+        if (("rejected".equals(decision) || "expired".equals(decision)) && reason.isBlank()) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "KYC_REASON_REQUIRED", "A reason is required when KYC is rejected or expired."));
+        }
+
+        return memberRepository.findById(memberId)
+                .<ResponseEntity<?>>map(member -> {
+                    if (!canAccessMember(currentSession, member)) return memberAccessDenied(currentSession, member);
+                    if (currentSession.user().getId().equals(member.getCreatedByUserId())) {
+                        return ResponseEntity.status(HttpStatus.CONFLICT)
+                                .body(ApiErrorResponse.of(409, "MAKER_CHECKER_REQUIRED", "The user who registered the member cannot make the final KYC decision."));
+                    }
+                    if ("verified".equals(decision)) {
+                        if (!Boolean.TRUE.equals(body.independentReviewConfirmed())) {
+                            return ResponseEntity.badRequest()
+                                    .body(ApiErrorResponse.of(
+                                            400,
+                                            "KYC_INDEPENDENT_REVIEW_REQUIRED",
+                                            "Confirm the independent final review before approving member KYC."));
+                        }
+                        if (!body.hasCompleteManualAttestation()) {
+                            return ResponseEntity.badRequest()
+                                    .body(ApiErrorResponse.of(
+                                            400,
+                                            "KYC_MANUAL_ATTESTATION_REQUIRED",
+                                            "Confirm consent, presence, original document inspection, identity details and photo match before approving member KYC."));
+                        }
+                        if ("individual".equals(member.getMemberType()) && member.getNationalId().isBlank()) {
+                            return ResponseEntity.status(HttpStatus.CONFLICT)
+                                    .body(ApiErrorResponse.of(409, "KYC_IDENTITY_NUMBER_REQUIRED", "Enter the member's National ID, passport number, or other approved identity number before verification."));
+                        }
+                        if (hasUnresolvedIdentityEvidence(member)) {
+                            return ResponseEntity.status(HttpStatus.CONFLICT)
+                                    .body(ApiErrorResponse.of(409, "KYC_UPLOADED_EVIDENCE_UNRESOLVED", "Resolve all uploaded identity evidence before approving member KYC."));
+                        }
+                    }
+                    LocalDate reviewDueAt = "verified".equals(decision)
+                            ? (body.reviewDueAt() == null ? LocalDate.now().plusYears(1) : body.reviewDueAt())
+                            : null;
+                    if (reviewDueAt != null && reviewDueAt.isBefore(LocalDate.now())) {
+                        return ResponseEntity.badRequest()
+                                .body(ApiErrorResponse.of(
+                                        400,
+                                        "KYC_REVIEW_DATE_INVALID",
+                                        "The KYC review due date cannot be in the past."));
+                    }
+                    String previousMembershipStatus = member.getStatus();
+                    member.recordKycDecision(
+                            decision,
+                            reason,
+                            reviewDueAt,
+                            currentSession.user().getId(),
+                            Boolean.TRUE.equals(body.independentReviewConfirmed()),
+                            normalizedOrDefault(body.verificationMethod(), ""),
+                            normalizedOrDefault(body.presenceMethod(), ""),
+                            body.consentIsConfirmed(),
+                            body.originalDocumentWasSeen(),
+                            body.identityDetailsDoMatch(),
+                            body.photoDoesMatch());
+                    Member saved = memberRepository.save(member);
+                    auditService.record(
+                            member.getTenantId(),
+                            currentSession.user(),
+                            "Reviewed member " + member.getMembershipNo() + " KYC as " + decision
+                                    + ("verified".equals(decision)
+                                            && "pending_approval".equals(previousMembershipStatus)
+                                            && "active".equals(saved.getStatus())
+                                                    ? " and activated membership"
+                                                    : ""),
+                            "member_kyc_review",
+                            member.getId(),
+                            request.getRemoteAddr());
+                    return ResponseEntity.ok(ApiResponse.of(MemberResponse.from(saved)));
+                })
+                .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
+                        .body(ApiErrorResponse.of(404, "MEMBER_NOT_FOUND", "Member not found.")));
+    }
+
+    private boolean hasActiveLinkedStaff(Member member) {
+        return member.getLinkedUserId() != null
+                && authService.findUser(member.getLinkedUserId())
+                        .filter(user -> member.getTenantId().equals(user.getTenantId()))
+                        .filter(user -> "active".equals(user.getStatus()))
+                        .isPresent();
+    }
+
+    private boolean hasUnresolvedIdentityEvidence(Member member) {
+        return memberDocumentRepository
+                .findByTenantIdAndMemberIdOrderByCreatedAtDesc(member.getTenantId(), member.getId())
+                .stream()
+                .filter(document -> !"disposed".equals(document.getRetentionStatus()))
+                .filter(document -> isIdentityEvidenceFor(member, document))
+                .anyMatch(document -> !"verified".equals(document.getVerificationStatus()));
+    }
+
+    private boolean isIdentityEvidenceFor(Member member, MemberDocument document) {
+        return "individual".equals(member.getMemberType())
+                ? Set.of("national_id", "passport").contains(document.getDocumentType())
+                : "registration_certificate".equals(document.getDocumentType());
+    }
+
+    private boolean isManagedEvidence(Member member, MemberDocument document) {
+        String expectedPrefix = "tenants/" + member.getTenantId() + "/members/" + member.getId() + "/";
+        return document.getStorageKey() != null && document.getStorageKey().replace('\\', '/').startsWith(expectedPrefix);
+    }
+
+    private boolean isValidIdentityNumber(String value) {
+        return value == null || value.isBlank() || value.matches("[A-Za-z0-9][A-Za-z0-9-]{5,39}");
+    }
+
+    private boolean hasExpectedFileSignature(String contentType, byte[] content) {
+        if (content == null) return false;
+        if ("application/pdf".equals(contentType)) {
+            return content.length >= 5
+                    && content[0] == '%'
+                    && content[1] == 'P'
+                    && content[2] == 'D'
+                    && content[3] == 'F'
+                    && content[4] == '-';
+        }
+        if ("image/jpeg".equals(contentType)) {
+            return content.length >= 3
+                    && (content[0] & 0xff) == 0xff
+                    && (content[1] & 0xff) == 0xd8
+                    && (content[2] & 0xff) == 0xff;
+        }
+        if ("image/png".equals(contentType)) {
+            int[] signature = {0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a};
+            if (content.length < signature.length) return false;
+            for (int index = 0; index < signature.length; index++) {
+                if ((content[index] & 0xff) != signature[index]) return false;
+            }
+            return true;
+        }
+        return "image/webp".equals(contentType)
+                && content.length >= 12
+                && content[0] == 'R'
+                && content[1] == 'I'
+                && content[2] == 'F'
+                && content[3] == 'F'
+                && content[8] == 'W'
+                && content[9] == 'E'
+                && content[10] == 'B'
+                && content[11] == 'P';
     }
 
     @GetMapping("/{memberId}/privacy-requests")
@@ -1696,6 +2031,9 @@ class MemberController {
             if (row.password() != null && !row.password().isBlank() && row.password().trim().length() < 8) {
                 errors.add(new MemberImportError(rowNumber, "password", "PASSWORD_TOO_SHORT", "Password must be at least 8 characters."));
             }
+            if (!isValidIdentityNumber(blankToDefault(row.nationalId()))) {
+                errors.add(new MemberImportError(rowNumber, "nationalId", "INVALID_NATIONAL_ID", "National ID must be 6 to 40 letters, numbers, or hyphens."));
+            }
             if (row.joiningDate() != null && !row.joiningDate().isBlank()) {
                 try {
                     LocalDate.parse(row.joiningDate().trim());
@@ -1708,9 +2046,11 @@ class MemberController {
             if (!ALLOWED_MEMBER_TYPES.contains(memberType)) {
                 errors.add(new MemberImportError(rowNumber, "memberType", "INVALID_MEMBER_TYPE", "Unsupported member type."));
             }
-            String kycStatus = normalizedOrDefault(row.kycStatus(), "verified");
+            String kycStatus = normalizedOrDefault(row.kycStatus(), "pending_verification");
             if (!ALLOWED_KYC_STATUSES.contains(kycStatus)) {
                 errors.add(new MemberImportError(rowNumber, "kycStatus", "INVALID_KYC_STATUS", "Unsupported KYC status."));
+            } else if (!"pending_verification".equals(kycStatus) && !"not_verified".equals(kycStatus)) {
+                errors.add(new MemberImportError(rowNumber, "kycStatus", "KYC_REVIEW_REQUIRED", "Imported members must enter the KYC review queue."));
             }
         }
         return errors;
@@ -1752,6 +2092,8 @@ class MemberController {
                 String kycStatus = normalizedOrDefault(row.kycStatus(), "");
                 if (!ALLOWED_KYC_STATUSES.contains(kycStatus)) {
                     errors.add(new MemberMetadataImportError(rowNumber, "kycStatus", "INVALID_KYC_STATUS", "Unsupported KYC status."));
+                } else if (!"pending_verification".equals(kycStatus) && !"not_verified".equals(kycStatus)) {
+                    errors.add(new MemberMetadataImportError(rowNumber, "kycStatus", "KYC_REVIEW_REQUIRED", "KYC decisions cannot be imported; use the evidence-backed review action."));
                 }
                 duplicateMetadataKey(rowNumber, seenMetadataKeys, row.membershipNo(), recordType, "kyc", errors);
             } else if ("document".equals(recordType)) {
@@ -1762,6 +2104,8 @@ class MemberController {
                 String verificationStatus = normalizedOrDefault(row.verificationStatus(), "pending_verification");
                 if (!ALLOWED_KYC_STATUSES.contains(verificationStatus)) {
                     errors.add(new MemberMetadataImportError(rowNumber, "verificationStatus", "INVALID_DOCUMENT_STATUS", "Unsupported member document status."));
+                } else if (!"pending_verification".equals(verificationStatus)) {
+                    errors.add(new MemberMetadataImportError(rowNumber, "verificationStatus", "DOCUMENT_REVIEW_REQUIRED", "Imported document evidence must enter the review queue."));
                 }
                 if (row.storageKey() == null || row.storageKey().isBlank()) {
                     errors.add(new MemberMetadataImportError(rowNumber, "storageKey", "REQUIRED", "Document storage key is required."));
@@ -2030,6 +2374,88 @@ class MemberController {
     }
 
     record UpdateMemberStatusRequest(@NotBlank String status) {
+    }
+
+    record ReviewKycRequest(
+            @NotBlank String status,
+            String reason,
+            LocalDate reviewDueAt,
+            Boolean independentReviewConfirmed,
+            String verificationMethod,
+            String presenceMethod,
+            Boolean consentConfirmed,
+            Boolean originalDocumentSeen,
+            Boolean identityDetailsMatch,
+            Boolean photoMatch) {
+
+        boolean hasCompleteManualAttestation() {
+            return "manual".equals(normalized(verificationMethod))
+                    && ("in_person".equals(normalized(presenceMethod)) || "video".equals(normalized(presenceMethod)))
+                    && consentIsConfirmed()
+                    && originalDocumentWasSeen()
+                    && identityDetailsDoMatch()
+                    && photoDoesMatch();
+        }
+
+        boolean consentIsConfirmed() {
+            return Boolean.TRUE.equals(consentConfirmed);
+        }
+
+        boolean originalDocumentWasSeen() {
+            return Boolean.TRUE.equals(originalDocumentSeen);
+        }
+
+        boolean identityDetailsDoMatch() {
+            return Boolean.TRUE.equals(identityDetailsMatch);
+        }
+
+        boolean photoDoesMatch() {
+            return Boolean.TRUE.equals(photoMatch);
+        }
+
+        private static String normalized(String value) {
+            return value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+        }
+    }
+
+    record ReviewMemberDocumentRequest(
+            @NotBlank String status,
+            String reason,
+            String verificationMethod,
+            String presenceMethod,
+            Boolean consentConfirmed,
+            Boolean originalDocumentSeen,
+            Boolean identityDetailsMatch,
+            Boolean photoMatch) {
+
+        boolean hasCompleteManualAttestation() {
+            return "manual".equals(normalized(verificationMethod))
+                    && ("in_person".equals(normalized(presenceMethod)) || "video".equals(normalized(presenceMethod)))
+                    && consentIsConfirmed()
+                    && originalDocumentWasSeen()
+                    && identityDetailsDoMatch()
+                    && photoDoesMatch();
+        }
+
+        boolean consentIsConfirmed() {
+            return Boolean.TRUE.equals(consentConfirmed);
+        }
+
+        boolean originalDocumentWasSeen() {
+            return Boolean.TRUE.equals(originalDocumentSeen);
+        }
+
+        boolean identityDetailsDoMatch() {
+            return Boolean.TRUE.equals(identityDetailsMatch);
+        }
+
+        boolean photoDoesMatch() {
+            return Boolean.TRUE.equals(photoMatch);
+        }
+
+        private static String normalized(String value) {
+            return value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+        }
     }
 
     record CreatePrivacyRequestRequest(@NotBlank String requestType, String reason) {

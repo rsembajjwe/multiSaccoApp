@@ -129,6 +129,19 @@ class LoanRepaymentUnitTest {
     }
 
     @Test
+    void reducingBalanceMethodChargesInterestOnDecliningPrincipal() {
+        Loan loan = Loan.submitted(
+                "loan_reducing", TENANT, MEMBER, "Development Loan", new BigDecimal("1000000"),
+                new BigDecimal("2.0"), BigDecimal.ZERO, 30, 4, "Equipment", "staff", null);
+
+        loan.applyInterestMethod("reducing_balance");
+
+        assertEquals(0, loan.getInterestAmount().compareTo(new BigDecimal("50000.00")));
+        assertEquals(0, loan.getTotalPayable().compareTo(new BigDecimal("1050000.00")));
+        assertEquals(0, loan.getMonthlyInstallment().compareTo(new BigDecimal("262500.00")));
+    }
+
+    @Test
     void disbursedLoanBalanceUsesTotalPayableIncludingInterest() {
         Loan loan = Loan.submitted(
                 "loan_7", TENANT, MEMBER, "School Fees Loan", new BigDecimal("600000"),
@@ -155,6 +168,30 @@ class LoanRepaymentUnitTest {
 
         assertEquals(2, loan.getGuarantors());
         assertEquals("Loan Committee", loan.getStage());
+    }
+
+    @Test
+    void penaltyIncreasesOutstandingAndTotalPayableWithoutChangingPrincipal() {
+        Loan loan = LoanFixtures.activeLoanWithBalance(new BigDecimal("100000"));
+        BigDecimal principal = loan.getAmount();
+
+        loan.assessPenalty(new BigDecimal("5000"));
+
+        assertEquals(0, loan.getAmount().compareTo(principal));
+        assertEquals(0, loan.getBalance().compareTo(new BigDecimal("105000")));
+        assertEquals("overdue", loan.getStatus());
+        assertEquals("Penalty Assessed", loan.getStage());
+    }
+
+    @Test
+    void writeOffClosesBalanceWithoutPretendingItWasRepaid() {
+        Loan loan = LoanFixtures.activeLoanWithBalance(new BigDecimal("100000"));
+
+        loan.writeOff();
+
+        assertEquals(0, loan.getBalance().compareTo(BigDecimal.ZERO));
+        assertEquals("written_off", loan.getStatus());
+        assertEquals("Written Off", loan.getStage());
     }
 
     /** Small fixture helper kept package-private so tests build active loans without disbursing. */

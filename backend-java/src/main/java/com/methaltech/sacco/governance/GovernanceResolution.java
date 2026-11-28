@@ -82,4 +82,14 @@ class GovernanceResolution {
         this.createdAt = Instant.now();
         this.updatedAt = this.createdAt;
     }
+
+    void update(String title, String decision, String ownerName, String ownerTitle, LocalDate dueDate, String status) {
+        this.title = title;
+        this.decision = decision;
+        this.ownerName = ownerName;
+        this.ownerTitle = ownerTitle;
+        this.dueDate = dueDate;
+        this.status = status;
+        this.updatedAt = Instant.now();
+    }
 }

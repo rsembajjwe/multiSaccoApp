@@ -1,10 +1,12 @@
 package com.methaltech.sacco.finance;
 
+import java.math.BigDecimal;
+import java.util.UUID;
 import org.springframework.stereotype.Service;
 
 /**
  * Seeds the three built-in fund sources (Savings, Shares, Welfare) for a newly created SACCO, so the
- * fund-type registry is populated from day one and the Administrator can immediately add custom funds.
+ * fund-source registry is populated from day one. A default product is also created under each source.
  * Public so tenant onboarding (a different package) can trigger provisioning while the entity and
  * repository stay package-private. Idempotent: existing funds for the tenant are left untouched.
  */
@@ -12,15 +14,22 @@ import org.springframework.stereotype.Service;
 public class FundTypeProvisioningService {
 
     private final FundTypeRepository fundTypeRepository;
+    private final FinancialProductRepository financialProductRepository;
 
-    FundTypeProvisioningService(FundTypeRepository fundTypeRepository) {
+    FundTypeProvisioningService(
+            FundTypeRepository fundTypeRepository,
+            FinancialProductRepository financialProductRepository) {
         this.fundTypeRepository = fundTypeRepository;
+        this.financialProductRepository = financialProductRepository;
     }
 
     public void seedDefaults(String tenantId, String createdByUserId) {
         seed(tenantId, "savings", "Savings", 1, createdByUserId);
         seed(tenantId, "shares", "Shares", 2, createdByUserId);
         seed(tenantId, "welfare", "Welfare", 3, createdByUserId);
+        seedProduct(tenantId, "savings", "SAVINGS", "savings", "Ordinary Savings", createdByUserId);
+        seedProduct(tenantId, "shares", "SHARES", "shares", "Ordinary Shares", createdByUserId);
+        seedProduct(tenantId, "welfare", "WELFARE", "welfare", "General Welfare", createdByUserId);
     }
 
     private void seed(String tenantId, String code, String name, int displayOrder, String createdByUserId) {
@@ -35,6 +44,27 @@ public class FundTypeProvisioningService {
                 true,           // isSystem
                 true,           // active
                 displayOrder,
+                createdByUserId));
+    }
+
+    private void seedProduct(
+            String tenantId,
+            String source,
+            String code,
+            String ledgerCode,
+            String name,
+            String createdByUserId) {
+        if (financialProductRepository.existsByTenantIdAndLedgerCodeIgnoreCase(tenantId, ledgerCode)) return;
+        financialProductRepository.save(new FinancialProduct(
+                "product_" + UUID.randomUUID(),
+                tenantId,
+                source,
+                code,
+                ledgerCode,
+                name,
+                BigDecimal.ZERO,
+                BigDecimal.ZERO,
+                BigDecimal.ZERO,
                 createdByUserId));
     }
 }

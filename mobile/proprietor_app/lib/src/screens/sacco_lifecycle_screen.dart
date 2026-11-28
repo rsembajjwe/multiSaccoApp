@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models.dart';
 import '../providers.dart';
 import '../widgets.dart';
+import 'official_onboarding_screen.dart';
 
 class SaccoLifecycleScreen extends ConsumerStatefulWidget {
   const SaccoLifecycleScreen({
@@ -144,8 +145,18 @@ class _SaccoLifecycleScreenState extends ConsumerState<SaccoLifecycleScreen> {
               style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
             ),
             const SizedBox(height: 8),
+            if (_canManage &&
+                data.officials.every((item) => item.memberId.isEmpty)) ...[
+              FilledButton.icon(
+                onPressed: () => _onboardOfficials(data),
+                icon: const Icon(Icons.group_add_outlined),
+                label: const Text('Create four staff accounts'),
+              ),
+              const SizedBox(height: 8),
+            ],
             for (final office in const [
               'chairperson',
+              'vice-chairperson',
               'treasurer',
               'secretary',
             ])
@@ -154,6 +165,22 @@ class _SaccoLifecycleScreenState extends ConsumerState<SaccoLifecycleScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _onboardOfficials(SaccoLifecycleData data) async {
+    final changed = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => OfficialOnboardingScreen(
+          tenantId: data.tenant.id,
+          tenantName: data.tenant.name,
+        ),
+      ),
+    );
+    if (changed == true) {
+      _changed = true;
+      _refresh();
+    }
   }
 
   Widget _officialTile(
@@ -292,17 +319,44 @@ class _SaccoLifecycleScreenState extends ConsumerState<SaccoLifecycleScreen> {
             )
           else
             ...data.paymentAccounts.map(
-              (account) => SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                value: account.active,
-                onChanged: _canManage
-                    ? (value) => _toggleAccount(account, value)
-                    : null,
-                title: Text(account.accountName),
-                subtitle: Text(
-                  '${label(account.channel)}${account.network.isEmpty ? '' : ' - ${account.network}'}\n${account.accountNumber}',
-                ),
-                isThreeLine: true,
+              (account) => Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: account.active,
+                    onChanged: _canManage
+                        ? (value) => _toggleAccount(account, value)
+                        : null,
+                    title: Text(account.accountName),
+                    subtitle: Text(
+                      '${label(account.channel)}${account.network.isEmpty ? '' : ' - ${account.network}'}\n${account.accountNumber}'
+                      '${account.channel == 'bank' ? '\nVerification: ${label(account.verificationStatus)}' : ''}'
+                      '${account.bankDocumentPresent ? '\nEvidence: ${account.bankDocumentOriginalName}' : ''}'
+                      '${account.reviewReason.isNotEmpty ? '\nReview note: ${account.reviewReason}' : ''}',
+                    ),
+                    isThreeLine: true,
+                  ),
+                  if (_canManage &&
+                      account.channel == 'bank' &&
+                      account.verificationStatus == 'pending_review')
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: () => _reviewBankAccount(account, true),
+                          icon: const Icon(Icons.verified_outlined),
+                          label: const Text('Confirm bank account'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => _reviewBankAccount(account, false),
+                          icon: const Icon(Icons.block_outlined),
+                          label: const Text('Reject'),
+                        ),
+                      ],
+                    ),
+                  const Divider(),
+                ],
               ),
             ),
         ],
@@ -446,13 +500,18 @@ class _SaccoLifecycleScreenState extends ConsumerState<SaccoLifecycleScreen> {
                   DropdownMenuItem(value: 'NONE', child: Text('None')),
                   DropdownMenuItem(
                     value: 'MOBILE_MONEY_ONLY',
+                    enabled: false,
                     child: Text('Mobile money only'),
                   ),
                   DropdownMenuItem(
                     value: 'BANK_ONLY',
                     child: Text('Bank only'),
                   ),
-                  DropdownMenuItem(value: 'BOTH', child: Text('Both')),
+                  DropdownMenuItem(
+                    value: 'BOTH',
+                    enabled: false,
+                    child: Text('Both'),
+                  ),
                 ],
                 onChanged: (value) => setDialogState(() {
                   mode = value ?? mode;
@@ -464,10 +523,11 @@ class _SaccoLifecycleScreenState extends ConsumerState<SaccoLifecycleScreen> {
               ),
               SwitchListTile(
                 value: mobile,
-                onChanged: mode == 'MOBILE_MONEY_ONLY' || mode == 'BOTH'
-                    ? (value) => setDialogState(() => mobile = value)
-                    : null,
+                onChanged: null,
                 title: const Text('Activate mobile money'),
+                subtitle: const Text(
+                  'Temporarily disabled while provider configuration is completed. Verified SACCO KYC will be required when activation becomes available.',
+                ),
               ),
               SwitchListTile(
                 value: bank,
@@ -563,7 +623,7 @@ class _SaccoLifecycleScreenState extends ConsumerState<SaccoLifecycleScreen> {
   }
 
   Future<void> _addAccount(TenantLifecycleDetail tenant) async {
-    var channel = 'mobile_money';
+    var channel = 'bank';
     final network = TextEditingController();
     final accountName = TextEditingController();
     final accountNumber = TextEditingController();
@@ -580,10 +640,6 @@ class _SaccoLifecycleScreenState extends ConsumerState<SaccoLifecycleScreen> {
                 DropdownButtonFormField<String>(
                   initialValue: channel,
                   items: const [
-                    DropdownMenuItem(
-                      value: 'mobile_money',
-                      child: Text('Mobile money'),
-                    ),
                     DropdownMenuItem(value: 'bank', child: Text('Bank')),
                   ],
                   onChanged: (value) =>
@@ -636,6 +692,31 @@ class _SaccoLifecycleScreenState extends ConsumerState<SaccoLifecycleScreen> {
             .updatePaymentAccount(widget.tenantId, account, active),
         'Collection account updated.',
       );
+
+  Future<void> _reviewBankAccount(
+    SaccoPaymentAccountItem account,
+    bool confirmed,
+  ) async {
+    final reason = confirmed
+        ? 'Bank document and account ownership confirmed by Proprietor.'
+        : await reasonDialog(
+            context,
+            title: 'Reject bank account evidence',
+            actionLabel: 'Reject',
+          );
+    if (reason == null || reason.trim().isEmpty) return;
+    await _run(
+      () => ref
+          .read(platformRepositoryProvider)
+          .reviewBankAccount(
+            tenantId: widget.tenantId,
+            accountId: account.id,
+            status: confirmed ? 'confirmed' : 'rejected',
+            reason: reason,
+          ),
+      confirmed ? 'Bank account confirmed.' : 'Bank account rejected.',
+    );
+  }
 
   Future<void> _deleteTenant(TenantLifecycleDetail tenant) async {
     final confirmation = TextEditingController();

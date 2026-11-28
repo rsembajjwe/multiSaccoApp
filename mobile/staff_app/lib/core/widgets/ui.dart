@@ -22,44 +22,45 @@ class BalanceCard extends StatelessWidget {
           borderRadius: BorderRadius.circular(16),
           onTap: onTap,
           child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(
-                      color: color.withValues(alpha: 0.13),
-                      borderRadius: BorderRadius.circular(8),
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: color.withValues(alpha: 0.13),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Icon(icon, color: color, size: 16),
                     ),
-                    child: Icon(icon, color: color, size: 16),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(label,
-                        style: Theme.of(context).textTheme.labelMedium,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis),
-                  ),
-                  if (onTap != null)
-                    Icon(Icons.chevron_right,
-                        size: 16,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Text(value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleMedium
-                      ?.copyWith(fontWeight: FontWeight.w800)),
-            ],
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(label,
+                          style: Theme.of(context).textTheme.labelMedium,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis),
+                    ),
+                    if (onTap != null)
+                      Icon(Icons.chevron_right,
+                          size: 16,
+                          color:
+                              Theme.of(context).colorScheme.onSurfaceVariant),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text(value,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context)
+                        .textTheme
+                        .titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w800)),
+              ],
+            ),
           ),
-        ),
         ),
       );
 }
@@ -108,14 +109,16 @@ class StatusChip extends StatelessWidget {
         borderRadius: BorderRadius.circular(20),
       ),
       child: Text(label,
-          style: TextStyle(color: c, fontSize: 11, fontWeight: FontWeight.w600)),
+          style:
+              TextStyle(color: c, fontSize: 11, fontWeight: FontWeight.w600)),
     );
   }
 }
 
 /// A titled card container for a section of detail rows.
 class SectionCard extends StatelessWidget {
-  const SectionCard({super.key, required this.title, required this.child, this.trailing});
+  const SectionCard(
+      {super.key, required this.title, required this.child, this.trailing});
   final String title;
   final Widget child;
   final Widget? trailing;
@@ -149,7 +152,8 @@ class SectionCard extends StatelessWidget {
 
 /// A label/value row for detail screens.
 class KeyValueRow extends StatelessWidget {
-  const KeyValueRow(this.label, this.value, {super.key, this.emphasize = false});
+  const KeyValueRow(this.label, this.value,
+      {super.key, this.emphasize = false});
   final String label;
   final String value;
   final bool emphasize;

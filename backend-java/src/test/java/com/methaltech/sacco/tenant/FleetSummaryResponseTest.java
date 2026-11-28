@@ -23,15 +23,15 @@ class FleetSummaryResponseTest {
                 "tier_one", "Starter", "Starter", LocalDate.now().plusMonths(1));
 
         FleetTenantResponse complete = FleetTenantResponse.from(tenant, subscription, profile,
-                Set.of("chairperson", "treasurer", "secretary"), 47);
+                Set.of("chairperson", "vice-chairperson", "treasurer", "secretary"), 47);
         FleetTenantResponse incomplete = FleetTenantResponse.from(tenant, subscription, profile,
                 Set.of("chairperson"), 0);
 
         assertEquals(100, complete.onboarding());
         assertEquals(List.of(), complete.setupMissing());
         assertEquals(47, complete.smsBalance());
-        assertEquals(List.of("Treasurer assignment", "Secretary assignment"), incomplete.setupMissing());
-        assertEquals(75, incomplete.onboarding());
+        assertEquals(List.of("Vice Chairperson assignment", "Treasurer assignment", "Secretary assignment"), incomplete.setupMissing());
+        assertEquals(67, incomplete.onboarding());
     }
 
     @Test

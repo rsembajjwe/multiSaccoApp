@@ -14,6 +14,10 @@ import com.methaltech.sacco.loan.Loan;
 import com.methaltech.sacco.loan.LoanRepayment;
 import com.methaltech.sacco.loan.LoanRepaymentRepository;
 import com.methaltech.sacco.loan.LoanRepository;
+import com.methaltech.sacco.loan.LoanPenaltyAssessment;
+import com.methaltech.sacco.loan.LoanPenaltyAssessmentRepository;
+import com.methaltech.sacco.loan.LoanWriteOff;
+import com.methaltech.sacco.loan.LoanWriteOffRepository;
 import com.methaltech.sacco.member.Member;
 import com.methaltech.sacco.member.MemberRepository;
 import com.methaltech.sacco.money.Money;
@@ -26,7 +30,10 @@ import jakarta.validation.constraints.NotNull;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.YearMonth;
+import java.time.format.DateTimeParseException;
 import java.util.Comparator;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +41,7 @@ import java.util.Set;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -49,9 +57,10 @@ import org.springframework.web.bind.annotation.RestController;
 class AccountingController {
 
     private static final Set<String> PERIOD_STATUSES = Set.of("open", "closed");
-    private static final Set<String> CASH_ACCOUNTS = Set.of("1000", "1010", "1020", "1030");
+    private static final Set<String> STATEMENT_RECONCILIATION_ACCOUNTS = Set.of("1010", "1020", "1030");
     private static final Set<String> EXPENSE_CHANNELS = Set.of("mobile_money", "cash", "bank", "payroll_deduction");
     private static final Set<String> ASSET_CATEGORIES = Set.of("equipment", "furniture", "vehicle", "building", "technology", "other");
+    private static final Set<String> ASSET_ACTIONS = Set.of("transfer", "revalue", "impair", "maintenance", "dispose");
 
     private final AccountingPeriodRepository periodRepository;
     private final AccountingPeriodService periodService;
@@ -60,10 +69,13 @@ class AccountingController {
     private final SupplierRepository supplierRepository;
     private final ExpenseRepository expenseRepository;
     private final AssetRepository assetRepository;
+    private final AssetLifecycleEventRepository assetLifecycleEventRepository;
     private final FinancialTransactionRepository transactionRepository;
     private final WelfareClaimRepository welfareClaimRepository;
     private final LoanRepository loanRepository;
     private final LoanRepaymentRepository repaymentRepository;
+    private final LoanPenaltyAssessmentRepository penaltyRepository;
+    private final LoanWriteOffRepository writeOffRepository;
     private final MemberRepository memberRepository;
     private final BranchRepository branchRepository;
     private final SubscriptionPaymentRepository subscriptionPaymentRepository;
@@ -79,10 +91,13 @@ class AccountingController {
             SupplierRepository supplierRepository,
             ExpenseRepository expenseRepository,
             AssetRepository assetRepository,
+            AssetLifecycleEventRepository assetLifecycleEventRepository,
             FinancialTransactionRepository transactionRepository,
             WelfareClaimRepository welfareClaimRepository,
             LoanRepository loanRepository,
             LoanRepaymentRepository repaymentRepository,
+            LoanPenaltyAssessmentRepository penaltyRepository,
+            LoanWriteOffRepository writeOffRepository,
             MemberRepository memberRepository,
             BranchRepository branchRepository,
             SubscriptionPaymentRepository subscriptionPaymentRepository,
@@ -96,10 +111,13 @@ class AccountingController {
         this.supplierRepository = supplierRepository;
         this.expenseRepository = expenseRepository;
         this.assetRepository = assetRepository;
+        this.assetLifecycleEventRepository = assetLifecycleEventRepository;
         this.transactionRepository = transactionRepository;
         this.welfareClaimRepository = welfareClaimRepository;
         this.loanRepository = loanRepository;
         this.repaymentRepository = repaymentRepository;
+        this.penaltyRepository = penaltyRepository;
+        this.writeOffRepository = writeOffRepository;
         this.memberRepository = memberRepository;
         this.branchRepository = branchRepository;
         this.subscriptionPaymentRepository = subscriptionPaymentRepository;
@@ -126,6 +144,36 @@ class AccountingController {
                 : periodRepository.findByTenantIdOrderByPeriodDesc(tenantId);
 
         return ResponseEntity.ok(ApiResponse.of(periods.stream().map(AccountingPeriodResponse::from).toList()));
+    }
+
+    @PostMapping("/accounting-periods")
+    ResponseEntity<?> createAccountingPeriod(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @Valid @RequestBody CreateAccountingPeriodRequest body,
+            HttpServletRequest request) {
+        AuthService.CurrentSession currentSession = authService.currentSession(authorization);
+        if (currentSession == null) return authService.authRequired();
+        if (!authService.hasPermission(currentSession.user(), "accounting:post")) {
+            return authService.permissionRequired("accounting:post");
+        }
+        String tenantId = tenantScope(currentSession, body.tenantId());
+        if (tenantId == null) return tenantAccessDenied();
+        String periodKey;
+        try {
+            periodKey = YearMonth.parse(body.period().trim()).toString();
+        } catch (DateTimeParseException exception) {
+            return ResponseEntity.badRequest().body(ApiErrorResponse.of(
+                    400, "INVALID_ACCOUNTING_PERIOD", "Accounting period must use YYYY-MM format."));
+        }
+        if (periodRepository.findByTenantIdAndPeriod(tenantId, periodKey).isPresent()) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409, "ACCOUNTING_PERIOD_EXISTS", "That accounting period already exists."));
+        }
+        AccountingPeriod saved = periodRepository.save(new AccountingPeriod(
+                "period_" + UUID.randomUUID(), tenantId, periodKey, "open", currentSession.user().getId()));
+        auditService.record(tenantId, currentSession.user(), "Created accounting period " + periodKey,
+                "accounting_period", saved.getId(), request.getRemoteAddr());
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(AccountingPeriodResponse.from(saved)));
     }
 
     @PatchMapping("/accounting-periods/{periodId}/status")
@@ -196,6 +244,7 @@ class AccountingController {
                 .collect(java.util.stream.Collectors.toMap(ChartOfAccount::getCode, account -> account));
 
         List<JournalEntryResponse> entries = java.util.stream.Stream.concat(
+                java.util.stream.Stream.concat(
                         java.util.stream.Stream.concat(
                                 transactionJournalEntries(tenantId, currentSession, accounts).stream(),
                                 loanDisbursementJournalEntries(tenantId, currentSession, accounts).stream()),
@@ -207,7 +256,8 @@ class AccountingController {
                                                 expenseJournalEntries(tenantId, currentSession, accounts).stream(),
                                                 java.util.stream.Stream.concat(
                                                         welfareClaimJournalEntries(tenantId, currentSession, accounts).stream(),
-                                                        assetJournalEntries(tenantId, currentSession, accounts).stream())))))
+                                                        assetJournalEntries(tenantId, currentSession, accounts).stream()))))),
+                loanServicingJournalEntries(tenantId, currentSession, accounts).stream())
                 .sorted(Comparator.comparing(JournalEntryResponse::postedAt, Comparator.nullsLast(Comparator.naturalOrder())).reversed())
                 .toList();
 
@@ -438,6 +488,10 @@ class AccountingController {
         }
 
         LocalDate purchaseDate = body.purchaseDate() == null ? LocalDate.now() : body.purchaseDate();
+        if (purchaseDate.isAfter(LocalDate.now())) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "FUTURE_POSTING_DATE", "Asset purchase date cannot be in the future."));
+        }
         if (periodService.isClosed(tenantId, purchaseDate)) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiErrorResponse.of(409, "ACCOUNTING_PERIOD_CLOSED", "Accounting period " + periodService.periodKey(purchaseDate) + " is closed."));
@@ -476,6 +530,157 @@ class AccountingController {
                 request.getRemoteAddr());
 
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(assetResponse(asset)));
+    }
+
+    @PatchMapping("/assets/{assetId}/lifecycle")
+    @Transactional
+    ResponseEntity<?> updateAssetLifecycle(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @PathVariable String assetId,
+            @Valid @RequestBody AssetLifecycleRequest body,
+            HttpServletRequest request) {
+        AuthService.CurrentSession currentSession = authService.currentSession(authorization);
+        if (currentSession == null) return authService.authRequired();
+        if (!authService.hasPermission(currentSession.user(), "accounting:post")) {
+            return authService.permissionRequired("accounting:post");
+        }
+        Asset asset = assetRepository.findByIdForUpdate(assetId).orElse(null);
+        if (asset == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(ApiErrorResponse.of(404, "ASSET_NOT_FOUND", "Fixed asset not found."));
+        }
+        if (!canAccess(currentSession, asset.getTenantId())) return tenantAccessDenied();
+        if ("disposed".equals(asset.getStatus())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiErrorResponse.of(409, "ASSET_ALREADY_DISPOSED", "Disposed assets cannot be changed."));
+        }
+        String action = body.action().trim().toLowerCase();
+        if (!ASSET_ACTIONS.contains(action)) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "INVALID_ASSET_ACTION", "Unsupported fixed asset lifecycle action."));
+        }
+        if (body.notes() == null || body.notes().isBlank()) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "ASSET_ACTION_NOTES_REQUIRED", "Enter the reason or supporting notes for this asset action."));
+        }
+        LocalDate effectiveDate = body.effectiveDate() == null ? LocalDate.now() : body.effectiveDate();
+        if (effectiveDate.isAfter(LocalDate.now())) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "FUTURE_POSTING_DATE", "Asset action date cannot be in the future."));
+        }
+        if (effectiveDate.isBefore(asset.getPurchaseDate())) {
+            return ResponseEntity.badRequest().body(ApiErrorResponse.of(
+                    400, "ASSET_ACTION_BEFORE_PURCHASE", "Asset action date cannot be before the purchase date."));
+        }
+        if (periodService.isClosed(asset.getTenantId(), effectiveDate)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiErrorResponse.of(409, "ACCOUNTING_PERIOD_CLOSED", "The accounting period for this action is closed."));
+        }
+        String idempotencyKey = body.idempotencyKey() == null ? "" : body.idempotencyKey().trim();
+        if (idempotencyKey.isEmpty() || idempotencyKey.length() > 160) {
+            return ResponseEntity.badRequest().body(ApiErrorResponse.of(
+                    400, "IDEMPOTENCY_KEY_REQUIRED", "Provide an idempotency key of at most 160 characters for this asset action."));
+        }
+        if (assetLifecycleEventRepository.findByTenantIdAndIdempotencyKey(asset.getTenantId(), idempotencyKey).isPresent()) {
+            return ResponseEntity.ok(ApiResponse.of(assetResponse(asset)));
+        }
+        AssetLifecycleEvent latestEvent = assetLifecycleEventRepository
+                .findTopByAssetIdAndTenantIdOrderByEffectiveDateDescCreatedAtDesc(asset.getId(), asset.getTenantId())
+                .orElse(null);
+        if (latestEvent != null && effectiveDate.isBefore(latestEvent.getEffectiveDate())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409, "ASSET_ACTION_OUT_OF_SEQUENCE", "Asset actions must be recorded in effective-date order."));
+        }
+        BigDecimal previousValue = AssetValuation.carryingValue(asset);
+        String previousLocation = asset.getLocation();
+        String previousCustodianUserId = asset.getCustodianUserId();
+        switch (action) {
+            case "transfer" -> {
+                if (body.location() == null || body.location().isBlank()) {
+                    return ResponseEntity.badRequest().body(ApiErrorResponse.of(400, "ASSET_LOCATION_REQUIRED", "Enter the new asset location."));
+                }
+                asset.transfer(body.location().trim(), blankToNull(body.custodianUserId()));
+            }
+            case "revalue", "impair" -> {
+                BigDecimal value = body.amount() == null ? null : Money.normalize(body.amount());
+                if (value == null || value.compareTo(BigDecimal.ZERO) < 0) {
+                    return ResponseEntity.badRequest().body(ApiErrorResponse.of(400, "ASSET_VALUE_REQUIRED", "Enter a valid current asset value."));
+                }
+                BigDecimal current = AssetValuation.netBookValue(asset, effectiveDate);
+                if ("impair".equals(action) && value.compareTo(current) >= 0) {
+                    return ResponseEntity.badRequest().body(ApiErrorResponse.of(400, "INVALID_IMPAIRMENT_VALUE", "Impaired value must be below the current net book value."));
+                }
+                if ("revalue".equals(action) && value.compareTo(current) <= 0) {
+                    return ResponseEntity.badRequest().body(ApiErrorResponse.of(400, "INVALID_REVALUATION_VALUE", "Revalued amount must be above the current net book value."));
+                }
+                asset.setCurrentValue(value, effectiveDate, AssetValuation.accumulatedDepreciation(asset, effectiveDate));
+            }
+            case "maintenance" -> {
+                if (body.notes() == null || body.notes().isBlank()) {
+                    return ResponseEntity.badRequest().body(ApiErrorResponse.of(400, "MAINTENANCE_NOTES_REQUIRED", "Enter maintenance details."));
+                }
+                asset.recordMaintenance(effectiveDate, body.notes().trim());
+            }
+            case "dispose" -> {
+                BigDecimal proceeds = body.amount() == null ? Money.normalize(BigDecimal.ZERO) : Money.normalize(body.amount());
+                if (proceeds.compareTo(BigDecimal.ZERO) < 0) {
+                    return ResponseEntity.badRequest().body(ApiErrorResponse.of(400, "INVALID_DISPOSAL_PROCEEDS", "Disposal proceeds cannot be negative."));
+                }
+                if (proceeds.compareTo(BigDecimal.ZERO) > 0
+                        && (body.channel() == null || !EXPENSE_CHANNELS.contains(body.channel().trim()))) {
+                    return ResponseEntity.badRequest().body(ApiErrorResponse.of(
+                            400, "DISPOSAL_CHANNEL_REQUIRED", "Choose the account that received the disposal proceeds."));
+                }
+                asset.dispose(effectiveDate, proceeds);
+            }
+            default -> throw new IllegalStateException("Unhandled asset action");
+        }
+        Asset saved = assetRepository.save(asset);
+        BigDecimal newValue = AssetValuation.carryingValue(saved);
+        BigDecimal actionAmount = body.amount() == null ? null : Money.normalize(body.amount());
+        assetLifecycleEventRepository.save(new AssetLifecycleEvent(
+                "asset_event_" + UUID.randomUUID(),
+                saved.getTenantId(),
+                saved.getId(),
+                action,
+                previousValue,
+                newValue,
+                actionAmount,
+                blankToNull(body.channel()),
+                idempotencyKey,
+                previousLocation,
+                saved.getLocation(),
+                previousCustodianUserId,
+                saved.getCustodianUserId(),
+                body.notes().trim(),
+                effectiveDate,
+                currentSession.user().getId()));
+        auditService.record(asset.getTenantId(), currentSession.user(),
+                "Recorded " + action + " for fixed asset " + asset.getReference(),
+                "asset", asset.getId(), request.getRemoteAddr());
+        return ResponseEntity.ok(ApiResponse.of(assetResponse(saved)));
+    }
+
+    @GetMapping("/assets/{assetId}/lifecycle")
+    ResponseEntity<?> assetLifecycleHistory(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @PathVariable String assetId) {
+        AuthService.CurrentSession currentSession = authService.currentSession(authorization);
+        if (currentSession == null) return authService.authRequired();
+        if (!authService.hasPermission(currentSession.user(), "accounting:view")) {
+            return authService.permissionRequired("accounting:view");
+        }
+        Asset asset = assetRepository.findById(assetId).orElse(null);
+        if (asset == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(ApiErrorResponse.of(404, "ASSET_NOT_FOUND", "Fixed asset not found."));
+        }
+        if (!canAccess(currentSession, asset.getTenantId())) return tenantAccessDenied();
+        return ResponseEntity.ok(ApiResponse.of(assetLifecycleEventRepository
+                .findByAssetIdAndTenantIdOrderByEffectiveDateDescCreatedAtDesc(assetId, asset.getTenantId())
+                .stream()
+                .map(AssetLifecycleEventResponse::from)
+                .toList()));
     }
 
     @GetMapping("/statement-lines")
@@ -750,7 +955,7 @@ class AccountingController {
                         loan.getDisbursedAt(),
                         List.of(
                                 line("1100", loan.getAmount(), BigDecimal.ZERO, loan.getMemberId(), accounts),
-                                line("1010", BigDecimal.ZERO, loan.getAmount(), loan.getMemberId(), accounts))))
+                                line(accountForChannel(loan.getChannel()), BigDecimal.ZERO, loan.getAmount(), loan.getMemberId(), accounts))))
                 .toList();
     }
 
@@ -784,6 +989,46 @@ class AccountingController {
                                 line(accountForChannel(repayment.getChannel()), repayment.getAmount(), BigDecimal.ZERO, repayment.getMemberId(), accounts),
                                 line("1100", BigDecimal.ZERO, repayment.getAmount(), repayment.getMemberId(), accounts))))
                 .toList();
+    }
+
+    private List<JournalEntryResponse> loanServicingJournalEntries(
+            String tenantId,
+            AuthService.CurrentSession currentSession,
+            Map<String, ChartOfAccount> accounts) {
+        List<LoanPenaltyAssessment> penaltyItems = authService.isPlatform(currentSession.user()) && tenantId == null
+                ? penaltyRepository.findAllByOrderByAssessedAtDesc()
+                : penaltyRepository.findByTenantIdOrderByAssessedAtDesc(tenantId);
+        List<LoanWriteOff> writeOffItems = authService.isPlatform(currentSession.user()) && tenantId == null
+                ? writeOffRepository.findAllByOrderByWrittenOffAtDesc()
+                : writeOffRepository.findByTenantIdOrderByWrittenOffAtDesc(tenantId);
+        List<String> branches = branchScope(currentSession, tenantId);
+        if (!branches.isEmpty()) {
+            Set<String> loanIds = new HashSet<>(loanRepository.findByTenantIdAndMemberBranchIds(tenantId, branches).stream()
+                    .map(Loan::getId).toList());
+            penaltyItems = penaltyItems.stream().filter(item -> loanIds.contains(item.getLoanId())).toList();
+            writeOffItems = writeOffItems.stream().filter(item -> loanIds.contains(item.getLoanId())).toList();
+        }
+        List<JournalEntryResponse> penalties = penaltyItems.stream()
+                .map(item -> penaltyJournal(item, accounts))
+                .toList();
+        List<JournalEntryResponse> writeOffs = writeOffItems.stream()
+                .map(item -> writeOffJournal(item, accounts))
+                .toList();
+        return java.util.stream.Stream.concat(penalties.stream(), writeOffs.stream()).toList();
+    }
+
+    private JournalEntryResponse penaltyJournal(LoanPenaltyAssessment item, Map<String, ChartOfAccount> accounts) {
+        return journal("je_" + item.getId(), item.getTenantId(), "loan_penalty", item.getId(), item.getReference(),
+                item.getReason(), item.getAssessedAt(), List.of(
+                        line("1100", item.getAmount(), BigDecimal.ZERO, null, accounts),
+                        line("4010", BigDecimal.ZERO, item.getAmount(), null, accounts)));
+    }
+
+    private JournalEntryResponse writeOffJournal(LoanWriteOff item, Map<String, ChartOfAccount> accounts) {
+        return journal("je_" + item.getId(), item.getTenantId(), "loan_write_off", item.getId(),
+                item.getResolutionReference(), item.getReason(), item.getWrittenOffAt(), List.of(
+                        line("5060", item.getAmount(), BigDecimal.ZERO, null, accounts),
+                        line("1100", BigDecimal.ZERO, item.getAmount(), null, accounts)));
     }
 
     private List<JournalEntryResponse> expenseJournalEntries(
@@ -888,38 +1133,143 @@ class AccountingController {
             return List.of();
         }
 
-        return assets.stream()
-                .filter(asset -> "active".equals(asset.getStatus()))
-                .flatMap(asset -> {
-                    JournalEntryResponse acquisition = journal(
+        List<JournalEntryResponse> entries = new ArrayList<>();
+        for (Asset asset : assets) {
+            entries.add(journal(
                             "je_acquisition_" + asset.getId(),
                             asset.getTenantId(),
                             "asset_acquisition",
                             asset.getId(),
                             asset.getReference(),
                             "Registered fixed asset " + asset.getName(),
-                            asset.getCreatedAt(),
+                            asset.getPurchaseDate().atStartOfDay(java.time.ZoneOffset.UTC).toInstant(),
                             List.of(
                                     line(asset.getAssetAccountCode(), asset.getCost(), BigDecimal.ZERO, null, accounts),
-                                    line(accountForChannel(asset.getChannel()), BigDecimal.ZERO, asset.getCost(), null, accounts)));
-                    BigDecimal depreciation = AssetValuation.accumulatedDepreciation(asset);
-                    if (depreciation.compareTo(BigDecimal.ZERO) <= 0) {
-                        return java.util.stream.Stream.of(acquisition);
-                    }
-                    JournalEntryResponse depreciationEntry = journal(
+                                    line(accountForChannel(asset.getChannel()), BigDecimal.ZERO, asset.getCost(), null, accounts))));
+            LocalDate depreciationDate = asset.getDisposedAt() == null ? LocalDate.now() : asset.getDisposedAt();
+            BigDecimal depreciation = AssetValuation.accumulatedDepreciation(asset, depreciationDate);
+            if (depreciation.compareTo(BigDecimal.ZERO) > 0) {
+                entries.add(journal(
                             "je_depreciation_" + asset.getId(),
                             asset.getTenantId(),
                             "asset_depreciation",
                             asset.getId(),
                             asset.getReference() + "-DEP",
                             "Accumulated depreciation for " + asset.getName(),
-                            Instant.now(),
+                            depreciationDate.atStartOfDay(java.time.ZoneOffset.UTC).toInstant(),
                             List.of(
                                     line("5050", depreciation, BigDecimal.ZERO, null, accounts),
-                                    line("1310", BigDecimal.ZERO, depreciation, null, accounts)));
-                    return java.util.stream.Stream.of(acquisition, depreciationEntry);
-                })
-                .toList();
+                                    line("1310", BigDecimal.ZERO, depreciation, null, accounts))));
+            }
+        }
+
+        Map<String, Asset> assetsById = assets.stream()
+                .collect(java.util.stream.Collectors.toMap(Asset::getId, asset -> asset));
+        List<AssetLifecycleEvent> events = authService.isPlatform(currentSession.user()) && tenantId == null
+                ? assetLifecycleEventRepository.findAllByOrderByTenantIdAscEffectiveDateAscCreatedAtAsc()
+                : assetLifecycleEventRepository.findByTenantIdOrderByEffectiveDateAscCreatedAtAsc(tenantId);
+        for (AssetLifecycleEvent event : events) {
+            Asset asset = assetsById.get(event.getAssetId());
+            if (asset == null) continue;
+            List<JournalLineResponse> lines = lifecycleLines(event, asset, events, accounts);
+            if (lines.isEmpty()) continue;
+            entries.add(journal(
+                    "je_asset_event_" + event.getId(),
+                    event.getTenantId(),
+                    "asset_" + event.getAction(),
+                    event.getAssetId(),
+                    asset.getReference() + "-" + event.getAction().toUpperCase(),
+                    event.getNotes(),
+                    event.getEffectiveDate().atStartOfDay(java.time.ZoneOffset.UTC).toInstant(),
+                    lines));
+        }
+        return entries;
+    }
+
+    private List<JournalLineResponse> lifecycleLines(
+            AssetLifecycleEvent event,
+            Asset asset,
+            List<AssetLifecycleEvent> events,
+            Map<String, ChartOfAccount> accounts) {
+        BigDecimal previous = event.getPreviousValue() == null ? BigDecimal.ZERO : event.getPreviousValue();
+        BigDecimal current = event.getNewValue() == null ? BigDecimal.ZERO : event.getNewValue();
+        if ("revalue".equals(event.getAction())) {
+            BigDecimal increase = current.subtract(previous);
+            if (increase.compareTo(BigDecimal.ZERO) <= 0) return List.of();
+            return List.of(
+                    line(asset.getAssetAccountCode(), increase, BigDecimal.ZERO, null, accounts),
+                    line("3200", BigDecimal.ZERO, increase, null, accounts));
+        }
+        if ("impair".equals(event.getAction())) {
+            BigDecimal reduction = previous.subtract(current);
+            if (reduction.compareTo(BigDecimal.ZERO) <= 0) return List.of();
+            AssetAdjustmentState state = adjustmentStateBefore(event, events);
+            BigDecimal reserveReduction = state.reserve().min(reduction);
+            List<JournalLineResponse> lines = new ArrayList<>();
+            if (reserveReduction.compareTo(BigDecimal.ZERO) > 0) {
+                lines.add(line("3200", reserveReduction, BigDecimal.ZERO, null, accounts));
+            }
+            BigDecimal expense = reduction.subtract(reserveReduction);
+            if (expense.compareTo(BigDecimal.ZERO) > 0) {
+                lines.add(line("5070", expense, BigDecimal.ZERO, null, accounts));
+            }
+            lines.add(line("1320", BigDecimal.ZERO, reduction, null, accounts));
+            return lines;
+        }
+        if (!"dispose".equals(event.getAction()) || previous.compareTo(BigDecimal.ZERO) <= 0) {
+            return List.of();
+        }
+        AssetAdjustmentState state = adjustmentStateBefore(event, events);
+        BigDecimal proceeds = event.getAmount() == null ? BigDecimal.ZERO : event.getAmount();
+        BigDecimal depreciation = AssetValuation.accumulatedDepreciation(asset, event.getEffectiveDate());
+        BigDecimal grossAsset = asset.getCost().add(state.grossRevaluation());
+        BigDecimal ledgerCarryingValue = grossAsset.subtract(depreciation).subtract(state.accumulatedImpairment())
+                .max(BigDecimal.ZERO);
+        List<JournalLineResponse> lines = new ArrayList<>();
+        if (proceeds.compareTo(BigDecimal.ZERO) > 0) {
+            lines.add(line(accountForChannel(event.getSettlementChannel()), proceeds, BigDecimal.ZERO, null, accounts));
+        }
+        if (depreciation.compareTo(BigDecimal.ZERO) > 0) {
+            lines.add(line("1310", depreciation, BigDecimal.ZERO, null, accounts));
+        }
+        if (state.accumulatedImpairment().compareTo(BigDecimal.ZERO) > 0) {
+            lines.add(line("1320", state.accumulatedImpairment(), BigDecimal.ZERO, null, accounts));
+        }
+        if (ledgerCarryingValue.compareTo(proceeds) > 0) {
+            lines.add(line("5080", ledgerCarryingValue.subtract(proceeds), BigDecimal.ZERO, null, accounts));
+        } else if (proceeds.compareTo(ledgerCarryingValue) > 0) {
+            lines.add(line("4020", BigDecimal.ZERO, proceeds.subtract(ledgerCarryingValue), null, accounts));
+        }
+        lines.add(line(asset.getAssetAccountCode(), BigDecimal.ZERO, grossAsset, null, accounts));
+        if (state.reserve().compareTo(BigDecimal.ZERO) > 0) {
+            lines.add(line("3200", state.reserve(), BigDecimal.ZERO, null, accounts));
+            lines.add(line("3210", BigDecimal.ZERO, state.reserve(), null, accounts));
+        }
+        return lines;
+    }
+
+    private AssetAdjustmentState adjustmentStateBefore(
+            AssetLifecycleEvent target,
+            List<AssetLifecycleEvent> events) {
+        BigDecimal grossRevaluation = BigDecimal.ZERO;
+        BigDecimal reserve = BigDecimal.ZERO;
+        BigDecimal accumulatedImpairment = BigDecimal.ZERO;
+        for (AssetLifecycleEvent event : events) {
+            if (!event.getAssetId().equals(target.getAssetId())) continue;
+            if (event.getId().equals(target.getId())) break;
+            BigDecimal previous = event.getPreviousValue() == null ? BigDecimal.ZERO : event.getPreviousValue();
+            BigDecimal current = event.getNewValue() == null ? BigDecimal.ZERO : event.getNewValue();
+            if ("revalue".equals(event.getAction())) {
+                BigDecimal increase = current.subtract(previous).max(BigDecimal.ZERO);
+                grossRevaluation = grossRevaluation.add(increase);
+                reserve = reserve.add(increase);
+            } else if ("impair".equals(event.getAction())) {
+                BigDecimal reduction = previous.subtract(current).max(BigDecimal.ZERO);
+                accumulatedImpairment = accumulatedImpairment.add(reduction);
+                reserve = reserve.subtract(reserve.min(reduction));
+            }
+        }
+        return new AssetAdjustmentState(grossRevaluation, reserve, accumulatedImpairment);
     }
 
     private ReconciliationResponse reconciliationForTenants(List<String> tenantIds, AuthService.CurrentSession currentSession) {
@@ -939,12 +1289,15 @@ class AccountingController {
                                                 expenseJournalEntries(tenantId, currentSession, accounts).stream(),
                                                 assetJournalEntries(tenantId, currentSession, accounts).stream())))))
                 .toList();
-        List<StatementLine> statementLines = tenantIds.size() == 1
+        List<StatementLine> statementLines = (tenantIds.size() == 1
                 ? statementLineRepository.findByTenantIdOrderByStatementDateDescCreatedAtDesc(tenantIds.get(0))
                 : statementLineRepository.findAllByOrderByTenantIdAscStatementDateDescCreatedAtDesc()
                         .stream()
                         .filter(line -> tenantIds.contains(line.getTenantId()))
-                        .toList();
+                        .toList())
+                .stream()
+                .filter(line -> STATEMENT_RECONCILIATION_ACCOUNTS.contains(line.getAccountCode()))
+                .toList();
         List<LedgerLineResponse> ledgerLines = cashLedgerLines(entries);
         Map<String, List<com.methaltech.sacco.tenant.SaccoPaymentAccount>> collectionAccountsByTenant = new java.util.HashMap<>();
         Map<String, com.methaltech.sacco.tenant.SaccoPaymentAccount> collectionAccountsById = new java.util.HashMap<>();
@@ -1045,7 +1398,7 @@ class AccountingController {
         for (JournalEntryResponse entry : entries) {
             for (int i = 0; i < entry.lines().size(); i++) {
                 JournalLineResponse line = entry.lines().get(i);
-                if (!CASH_ACCOUNTS.contains(line.accountCode())) continue;
+                if (!STATEMENT_RECONCILIATION_ACCOUNTS.contains(line.accountCode())) continue;
                 lines.add(new LedgerLineResponse(
                         entry.id() + "_" + i,
                         entry.tenantId(),
@@ -1106,10 +1459,11 @@ class AccountingController {
 
     private AssetResponse assetResponse(Asset asset) {
         BigDecimal depreciation = AssetValuation.accumulatedDepreciation(asset);
-        return AssetResponse.from(asset, depreciation, AssetValuation.netBookValue(asset));
+        return AssetResponse.from(asset, depreciation, AssetValuation.carryingValue(asset));
     }
 
     private String accountForChannel(String channel) {
+        if (channel == null || channel.isBlank()) return "1010";
         return switch (channel) {
             case "cash" -> "1000";
             case "mobile_money" -> "1020";
@@ -1194,6 +1548,9 @@ class AccountingController {
     record UpdateAccountingPeriodStatusRequest(@NotBlank String status) {
     }
 
+    record CreateAccountingPeriodRequest(String tenantId, @NotBlank String period) {
+    }
+
     record CreateStatementLineRequest(
             String tenantId,
             @NotBlank String channel,
@@ -1257,5 +1614,22 @@ class AccountingController {
             String reference,
             String location,
             String custodianUserId) {
+    }
+
+    record AssetLifecycleRequest(
+            @NotBlank String action,
+            BigDecimal amount,
+            LocalDate effectiveDate,
+            String channel,
+            String idempotencyKey,
+            String location,
+            String custodianUserId,
+            String notes) {
+    }
+
+    private record AssetAdjustmentState(
+            BigDecimal grossRevaluation,
+            BigDecimal reserve,
+            BigDecimal accumulatedImpairment) {
     }
 }

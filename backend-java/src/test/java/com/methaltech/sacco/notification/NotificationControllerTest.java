@@ -21,6 +21,7 @@ import com.methaltech.sacco.identity.User;
 import com.methaltech.sacco.member.Member;
 import com.methaltech.sacco.member.MemberRepository;
 import jakarta.servlet.http.HttpServletRequest;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
@@ -60,6 +61,7 @@ class NotificationControllerTest {
     void configureDefaults() {
         when(request.getRemoteAddr()).thenReturn("127.0.0.1");
         when(authService.isPlatform(platformUser)).thenReturn(true);
+        when(authService.isSecretary(saccoUser)).thenReturn(true);
         when(notificationRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
         when(deliveryRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
         when(provider.status()).thenReturn(NotificationProviderStatusResponse.ready(
@@ -220,7 +222,7 @@ class NotificationControllerTest {
 
     @Test
     void smsBroadcastsValidatePhonesWalletBalanceAndSuccessfulDebit() {
-        allow("Bearer manage", saccoUser, "notifications:manage");
+        allow("Bearer manage", saccoUser, "notifications:sms-manage");
         NotificationController.BroadcastMessageRequest empty =
                 new NotificationController.BroadcastMessageRequest(null, null, " ", List.of());
         assertError(controller.sendSmsMessage("Bearer manage", empty, request),
@@ -228,26 +230,94 @@ class NotificationControllerTest {
 
         NotificationController.BroadcastMessageRequest body =
                 new NotificationController.BroadcastMessageRequest(null, null, "Hello members", List.of());
-        when(saccoSmsBroadcastService.send("tenant_one", List.of(), "custom", "SACCO message", "Hello members"))
+        when(saccoSmsBroadcastService.send("tenant_one", List.of(), "custom", "SACCO message", "Hello members", false))
                 .thenThrow(new IllegalArgumentException("No recipients"));
         assertError(controller.sendSmsMessage("Bearer manage", body, request),
                 HttpStatus.BAD_REQUEST, "NO_SMS_RECIPIENTS");
 
         org.mockito.Mockito.reset(saccoSmsBroadcastService);
-        when(saccoSmsBroadcastService.send("tenant_one", List.of(), "custom", "SACCO message", "Hello members"))
+        when(saccoSmsBroadcastService.send("tenant_one", List.of(), "custom", "SACCO message", "Hello members", false))
                 .thenThrow(new IllegalStateException("No credits"));
         assertError(controller.sendSmsMessage("Bearer manage", body, request),
                 HttpStatus.CONFLICT, "INSUFFICIENT_SMS_BALANCE");
 
         org.mockito.Mockito.reset(saccoSmsBroadcastService);
-        when(saccoSmsBroadcastService.send("tenant_one", List.of(), "custom", "SACCO message", "Hello members"))
-                .thenReturn(new SaccoSmsBroadcastService.SendResult(1, 1, 9));
+        when(saccoSmsBroadcastService.send("tenant_one", List.of(), "custom", "SACCO message", "Hello members", false))
+                .thenReturn(new SaccoSmsBroadcastService.SendResult(1, 1, 9, 0));
         ResponseEntity<?> response = controller.sendSmsMessage("Bearer manage", body, request);
         assertEquals(HttpStatus.ACCEPTED, response.getStatusCode());
         NotificationController.SmsBroadcastResponse result =
                 (NotificationController.SmsBroadcastResponse) ((ApiResponse<?>) response.getBody()).data();
         assertEquals(1, result.recipients());
         assertTrue(result.smsCreditsUsed() >= 1);
+    }
+
+    @Test
+    void saccoSmsRequiresSecretaryAndSchedulesNextDayNoon() {
+        stubAuthErrors();
+        when(authService.secretaryRequired()).thenReturn(ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .body(ApiErrorResponse.of(403, "SECRETARY_REQUIRED", "Secretary required.")));
+        User chairperson = user("user_chair", "tenant_one", "Chairperson");
+        when(authService.currentSession("Bearer chair")).thenReturn(session(chairperson));
+        NotificationController.BroadcastMessageRequest immediate =
+                new NotificationController.BroadcastMessageRequest(null, null, "Hello members", List.of());
+        assertError(controller.sendSmsMessage("Bearer chair", immediate, request),
+                HttpStatus.FORBIDDEN, "SECRETARY_REQUIRED");
+
+        allow("Bearer secretary", saccoUser, "notifications:sms-manage");
+        Instant nextDayNoon = java.time.ZonedDateTime.now(java.time.ZoneId.of("Africa/Kampala"))
+                .plusDays(1)
+                .withHour(12)
+                .withMinute(0)
+                .withSecond(0)
+                .withNano(0)
+                .toInstant();
+        SaccoSmsSchedule schedule = new SaccoSmsSchedule(
+                "schedule_one", "tenant_one", "Notice", "Hello members", "custom",
+                List.of(), nextDayNoon, 2, saccoUser.getId());
+        when(saccoSmsScheduleService.schedule(
+                "tenant_one", "Notice", "Hello members", "custom", List.of(), nextDayNoon, false, saccoUser.getId()))
+                .thenReturn(schedule);
+        NotificationController.BroadcastMessageRequest scheduled =
+                new NotificationController.BroadcastMessageRequest(
+                        null, "Notice", "Hello members", List.of(), "custom", nextDayNoon);
+
+        ResponseEntity<?> response = controller.sendSmsMessage("Bearer secretary", scheduled, request);
+
+        assertEquals(HttpStatus.ACCEPTED, response.getStatusCode());
+        NotificationController.SaccoSmsScheduleResponse result =
+                (NotificationController.SaccoSmsScheduleResponse) ((ApiResponse<?>) response.getBody()).data();
+        assertEquals(nextDayNoon, result.scheduledAt());
+        assertEquals("scheduled", result.status());
+    }
+
+    @Test
+    void secretaryCanSaveOneMessageForSeveralDeliveryTimesWithEmail() {
+        allow("Bearer secretary-batch", saccoUser, "notifications:sms-manage");
+        Instant first = Instant.now().plusSeconds(180);
+        Instant second = Instant.now().plusSeconds(360);
+        List<SaccoSmsSchedule> schedules = List.of(
+                new SaccoSmsSchedule("schedule_one", "tenant_one", "Notice", "Hello members", "custom",
+                        List.of(), first, 2, true, saccoUser.getId()),
+                new SaccoSmsSchedule("schedule_two", "tenant_one", "Notice", "Hello members", "custom",
+                        List.of(), second, 2, true, saccoUser.getId()));
+        when(saccoSmsScheduleService.scheduleMany(
+                "tenant_one", "Notice", "Hello members", "custom", List.of(),
+                List.of(first, second), true, saccoUser.getId()))
+                .thenReturn(schedules);
+        NotificationController.BroadcastMessageRequest requestBody =
+                new NotificationController.BroadcastMessageRequest(
+                        null, "Notice", "Hello members", List.of(), "custom", null,
+                        List.of(first, second), true);
+
+        ResponseEntity<?> response = controller.sendSmsMessage(
+                "Bearer secretary-batch", requestBody, request);
+
+        assertEquals(HttpStatus.ACCEPTED, response.getStatusCode());
+        NotificationController.SmsScheduleBatchResponse result =
+                (NotificationController.SmsScheduleBatchResponse) ((ApiResponse<?>) response.getBody()).data();
+        assertEquals(2, result.scheduleCount());
+        assertTrue(result.schedules().stream().allMatch(NotificationController.SaccoSmsScheduleResponse::emailEnabled));
     }
 
     @Test

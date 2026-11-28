@@ -220,9 +220,9 @@ class _LoanRepaymentSheetState extends ConsumerState<LoanRepaymentSheet> {
                 },
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: 'Amount',
-                  prefixText: 'UGX ',
+                  prefixText: '${Fmt.currency} ',
                 ),
                 validator: (value) {
                   final amount =

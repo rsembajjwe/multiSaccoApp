@@ -2,16 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/format.dart';
-import '../../core/mobile_money.dart';
 import '../../core/widgets/confirm_action.dart';
 import '../../core/widgets/member_picker.dart';
 import '../../domain/models.dart';
 import '../../providers.dart';
 import 'cash_receipt_dialog.dart';
 
-/// Record a member paying money into the SACCO, against a chosen product
-/// (fund type). Cash posts immediately and credits the member's fund balance;
-/// mobile money fires an MTN / Airtel prompt to the member's phone.
+/// Record a member paying money into a product under a fixed fund source.
+/// Cash posts immediately and credits the member's product allocation balance.
 ///
 /// Cash-book posting is performed atomically by the backend with the financial
 /// transaction. Mobile money never
@@ -28,11 +26,9 @@ class MemberDepositSheet extends ConsumerStatefulWidget {
   ConsumerState<MemberDepositSheet> createState() => _MemberDepositSheetState();
 }
 
-/// Maps a fund type to the backend transaction type. System funds use their
-/// fixed types; a custom fund uses `<code>_contribution` (the backend resolves
-/// the fund from the code).
-String transactionTypeForFund(FundType f) {
-  switch (f.code.toLowerCase()) {
+/// Maps a product ledger code to the backend transaction type.
+String transactionTypeForProduct(FinancialProduct product) {
+  switch (product.ledgerCode.toLowerCase()) {
     case 'savings':
       return 'savings_deposit';
     case 'shares':
@@ -40,118 +36,83 @@ String transactionTypeForFund(FundType f) {
     case 'welfare':
       return 'welfare_contribution';
     default:
-      return '${f.code.toLowerCase()}_contribution';
+      return '${product.ledgerCode.toLowerCase()}_contribution';
   }
 }
-
-/// Mobile-money collection is only supported for savings deposits by the
-/// backend; every other fund is cash-only here.
-bool fundSupportsMobileMoney(FundType f) => f.code.toLowerCase() == 'savings';
 
 class _MemberDepositSheetState extends ConsumerState<MemberDepositSheet> {
   final _formKey = GlobalKey<FormState>();
   final _amount = TextEditingController();
-  final _phone = TextEditingController();
   final _narration = TextEditingController();
-  String _mode = 'cash';
-  String _provider = 'mtn';
   Member? _member;
-  FundType? _fund;
+  FinancialProduct? _product;
   bool _busy = false;
+  String? _formError;
 
   @override
   void dispose() {
     _amount.dispose();
-    _phone.dispose();
     _narration.dispose();
     super.dispose();
   }
 
   Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) return;
-    if (_fund == null) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Choose a product.')));
+    setState(() => _formError = null);
+    if (!_formKey.currentState!.validate()) {
+      setState(() => _formError =
+          'Complete the highlighted contribution fields before posting.');
+      return;
+    }
+    if (_product == null) {
+      setState(() => _formError = 'Choose a contribution product.');
       return;
     }
     if (_member == null) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Choose a member.')));
+      setState(() => _formError = 'Choose the member making the contribution.');
       return;
     }
-    final fund = _fund!;
+    final product = _product!;
     final amount = num.parse(_amount.text.trim().replaceAll(',', ''));
-    final normalizedPhone = _mode == 'mobile_money'
-        ? normalizeUgandanMobileNumber(_phone.text)!
-        : null;
     final memberName = _member?.fullName ?? 'the selected member';
-    final isCash = _mode == 'cash';
     final confirmed = await confirmAction(
       context,
-      title: isCash
-          ? 'Post cash ${fund.name.toLowerCase()}?'
-          : 'Send payment prompt?',
-      message: isCash
-          ? 'Post ${Fmt.money(amount)} to $memberName\'s ${fund.name} '
-              '(cash) and add it to cash on hand.'
-          : 'Send a ${Fmt.money(amount)} ${_provider.toUpperCase()} mobile '
-              'money prompt to $normalizedPhone for $memberName '
-              '(${fund.name}).',
-      confirmLabel: isCash ? 'Post deposit' : 'Send prompt',
-      icon: isCash ? Icons.savings_outlined : Icons.send_to_mobile_outlined,
+      title: 'Post cash ${product.name.toLowerCase()}?',
+      message: 'Post ${Fmt.money(amount)} to $memberName\'s ${product.name} '
+          '(cash) and add it to cash on hand.',
+      confirmLabel: 'Post deposit',
+      icon: Icons.savings_outlined,
     );
     if (!confirmed || !mounted) return;
     setState(() => _busy = true);
     try {
-      if (isCash) {
-        final transaction =
-            await ref.read(adminRepositoryProvider).createMemberContribution(
-                  memberId: _member!.id,
-                  type: transactionTypeForFund(fund),
-                  amount: amount,
-                  narration: _narration.text,
-                );
-        ref.invalidate(cashBookProvider);
-        ref.invalidate(transactionsProvider(''));
-        ref.invalidate(memberProvider(_member!.id));
-        ref.invalidate(memberFundBalancesProvider);
-        ref.invalidate(saccoStatusProvider);
-        if (!mounted) return;
-        await showCashReceipt(
-          context,
-          title: 'Deposit receipt',
-          memberName: memberName,
-          item: fund.name,
-          amount: amount,
-          reference: transaction.reference,
-          status: transaction.status,
-        );
-        if (mounted) Navigator.of(context).pop();
-      } else {
-        final request = await ref
-            .read(adminRepositoryProvider)
-            .requestMemberSavingsMobileMoney(
-              memberId: _member!.id,
-              amount: amount,
-              payerPhone: normalizedPhone!,
-              provider: _provider,
-            );
-        ref.invalidate(mobileMoneyPaymentRequestsProvider);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(request.checkoutPrompt.isEmpty
-                  ? 'Mobile-money prompt sent to member phone.'
-                  : request.checkoutPrompt),
-            ),
-          );
-          Navigator.of(context).pop();
-        }
-      }
+      final transaction =
+          await ref.read(adminRepositoryProvider).createMemberContribution(
+                memberId: _member!.id,
+                type: transactionTypeForProduct(product),
+                amount: amount,
+                narration: _narration.text,
+              );
+      ref.invalidate(cashBookProvider);
+      ref.invalidate(transactionsProvider(''));
+      ref.invalidate(memberProvider(_member!.id));
+      ref.invalidate(memberFundBalancesProvider);
+      ref.invalidate(saccoStatusProvider);
+      ref.invalidate(reconciliationProvider);
+      if (!mounted) return;
+      await showCashReceipt(
+        context,
+        title: 'Deposit receipt',
+        memberName: memberName,
+        item: product.name,
+        amount: amount,
+        reference: transaction.reference,
+        status: transaction.status,
+      );
+      if (mounted) Navigator.of(context).pop();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$e')));
+        setState(() => _formError =
+            'The contribution was not posted. Review the details and retry. $e');
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -160,12 +121,19 @@ class _MemberDepositSheetState extends ConsumerState<MemberDepositSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final fundsAsync = ref.watch(fundTypesProvider);
-    if (_mode == 'mobile_money' &&
-        _phone.text.isEmpty &&
-        _member != null &&
-        _member!.phone.isNotEmpty) {
-      _phone.text = _member!.phone;
+    final productsAsync = ref.watch(financialProductsProvider);
+    final fundBalances = ref.watch(memberFundBalancesProvider).asData?.value ??
+        const <MemberFundBalance>[];
+    num? selectedBalance;
+    if (_member != null && _product != null) {
+      for (final balance in fundBalances) {
+        if (balance.memberId == _member!.id &&
+            balance.fundCode.toLowerCase() ==
+                _product!.ledgerCode.toLowerCase()) {
+          selectedBalance = balance.balance;
+          break;
+        }
+      }
     }
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -188,82 +156,84 @@ class _MemberDepositSheetState extends ConsumerState<MemberDepositSheet> {
                     .titleMedium
                     ?.copyWith(fontWeight: FontWeight.w800),
               ),
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Theme.of(context)
+                      .colorScheme
+                      .primaryContainer
+                      .withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Text(
+                  'Treasurer only · Cash only · Posts immediately and creates a receipt',
+                ),
+              ),
               const SizedBox(height: 12),
-              fundsAsync.when(
+              productsAsync.when(
                 loading: () => const Padding(
                   padding: EdgeInsets.symmetric(vertical: 8),
                   child: LinearProgressIndicator(),
                 ),
                 error: (e, _) => Text('Could not load products: $e',
                     style: const TextStyle(color: Color(0xFFB91C1C))),
-                data: (funds) {
-                  final active = funds.where((f) => f.active).toList();
+                data: (products) {
+                  final active = products
+                      .where((product) => product.status == 'active')
+                      .toList();
                   if (active.isEmpty) {
                     return const Text('No active products configured.');
                   }
-                  _fund ??= active.firstWhere(
-                    (f) => f.code.toLowerCase() == 'savings',
+                  _product ??= active.firstWhere(
+                    (product) => product.ledgerCode == 'savings',
                     orElse: () => active.first,
                   );
-                  // Keep mode valid for the selected product.
-                  if (!fundSupportsMobileMoney(_fund!) &&
-                      _mode == 'mobile_money') {
-                    _mode = 'cash';
-                  }
                   return DropdownButtonFormField<String>(
-                    initialValue: _fund!.id,
-                    decoration: const InputDecoration(labelText: 'Product'),
+                    key: const Key('contribution-fund'),
+                    initialValue: _product!.id,
+                    decoration:
+                        const InputDecoration(labelText: 'Fund product'),
                     items: [
-                      for (final f in active)
+                      for (final product in active)
                         DropdownMenuItem(
-                          value: f.id,
-                          child: Text(f.name),
+                          value: product.id,
+                          child: Text(
+                            '${Fmt.label(product.productType)} · ${product.name}',
+                          ),
                         ),
                     ],
                     onChanged: _busy
                         ? null
                         : (v) => setState(() {
-                              _fund = active.firstWhere((f) => f.id == v);
-                              if (!fundSupportsMobileMoney(_fund!)) {
-                                _mode = 'cash';
-                              }
+                              _product = active
+                                  .firstWhere((product) => product.id == v);
+                              _formError = null;
                             }),
                   );
                 },
               ),
               const SizedBox(height: 12),
               SegmentedButton<String>(
-                segments: [
-                  const ButtonSegment(
+                segments: const [
+                  ButtonSegment(
                     value: 'cash',
                     icon: Icon(Icons.payments_outlined),
                     label: Text('Cash'),
                   ),
-                  ButtonSegment(
-                    value: 'mobile_money',
-                    icon: const Icon(Icons.phone_android_outlined),
-                    label: const Text('Mobile money'),
-                    enabled: _fund != null && fundSupportsMobileMoney(_fund!),
-                  ),
                 ],
-                selected: {_mode},
-                onSelectionChanged: _busy
-                    ? null
-                    : (value) => setState(() => _mode = value.first),
+                selected: const {'cash'},
+                onSelectionChanged: null,
               ),
-              if (_fund != null && !fundSupportsMobileMoney(_fund!))
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text(
-                    'Mobile money is available for Savings only. '
-                    '${_fund!.name} is recorded as cash.',
-                    style: TextStyle(
-                        fontSize: 11.5,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant),
-                  ),
-                ),
+              const Padding(
+                padding: EdgeInsets.only(top: 6),
+                child: Text(
+                    'Mobile money is temporarily disabled while provider configuration is completed.'),
+              ),
               const SizedBox(height: 12),
               InkWell(
+                key: const Key('contribution-member'),
                 onTap: _busy
                     ? null
                     : () async {
@@ -272,10 +242,7 @@ class _MemberDepositSheetState extends ConsumerState<MemberDepositSheet> {
                         if (picked != null && mounted) {
                           setState(() {
                             _member = picked;
-                            if (_mode == 'mobile_money' &&
-                                picked.phone.isNotEmpty) {
-                              _phone.text = picked.phone;
-                            }
+                            _formError = null;
                           });
                         }
                       },
@@ -296,64 +263,70 @@ class _MemberDepositSheetState extends ConsumerState<MemberDepositSheet> {
                   ),
                 ),
               ),
+              if (_member != null && _product != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Current ${_product!.name} balance: ${Fmt.money(selectedBalance ?? 0)}',
+                  key: const Key('contribution-current-balance'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
               const SizedBox(height: 10),
               TextFormField(
+                key: const Key('contribution-amount'),
                 controller: _amount,
+                onChanged: (_) {
+                  if (_formError != null) setState(() => _formError = null);
+                },
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(
-                    labelText: 'Amount', prefixText: 'UGX '),
+                decoration: InputDecoration(
+                    labelText: 'Amount', prefixText: '${Fmt.currency} '),
                 validator: (v) {
                   final parsed =
                       num.tryParse((v ?? '').trim().replaceAll(',', ''));
                   return parsed == null || parsed <= 0 ? 'Enter amount.' : null;
                 },
               ),
-              if (_mode == 'mobile_money') ...[
-                const SizedBox(height: 10),
-                SegmentedButton<String>(
-                  segments: const [
-                    ButtonSegment(value: 'mtn', label: Text('MTN')),
-                    ButtonSegment(value: 'airtel', label: Text('Airtel')),
-                  ],
-                  selected: {_provider},
-                  onSelectionChanged: _busy
-                      ? null
-                      : (value) => setState(() => _provider = value.first),
-                ),
-                const SizedBox(height: 10),
-                TextFormField(
-                  controller: _phone,
-                  keyboardType: TextInputType.phone,
-                  decoration: const InputDecoration(labelText: 'Member phone'),
-                  validator: (v) =>
-                      validateUgandanMobileMoneyPhone(v, _provider),
-                ),
-              ] else ...[
-                const SizedBox(height: 10),
-                TextFormField(
-                  controller: _narration,
-                  minLines: 2,
-                  maxLines: 3,
-                  decoration: const InputDecoration(labelText: 'Narration'),
-                ),
-              ],
+              const SizedBox(height: 10),
+              TextFormField(
+                key: const Key('contribution-narration'),
+                controller: _narration,
+                minLines: 2,
+                maxLines: 3,
+                decoration: const InputDecoration(labelText: 'Narration'),
+              ),
               const SizedBox(height: 16),
+              if (_formError != null) ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.errorContainer,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    _formError!,
+                    key: const Key('contribution-form-error'),
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onErrorContainer,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
               SizedBox(
                 width: double.infinity,
                 child: FilledButton.icon(
+                  key: const Key('post-contribution'),
                   icon: _busy
                       ? const SizedBox(
                           height: 18,
                           width: 18,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : Icon(_mode == 'cash'
-                          ? Icons.save_outlined
-                          : Icons.send_to_mobile_outlined),
-                  label: Text(_mode == 'cash'
-                      ? 'Post cash deposit'
-                      : 'Send phone prompt'),
+                      : const Icon(Icons.save_outlined),
+                  label: const Text('Post contribution'),
                   onPressed: _busy ? null : _save,
                 ),
               ),

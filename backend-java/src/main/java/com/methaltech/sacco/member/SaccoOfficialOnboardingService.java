@@ -19,7 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class SaccoOfficialOnboardingService {
 
-    private static final Set<String> OFFICES = Set.of("chairperson", "treasurer", "secretary");
+    private static final Set<String> OFFICES = Set.of("chairperson", "vice-chairperson", "treasurer", "secretary");
 
     private final MemberRepository memberRepository;
     private final SaccoOfficialAssignmentRepository assignmentRepository;
@@ -54,7 +54,7 @@ public class SaccoOfficialOnboardingService {
             String channel = input.deliveryChannel().trim().toLowerCase(Locale.ROOT);
             String membershipNo = nextMembershipNo(tenantId, saccoCode, sequence++);
             PasswordHasher.PasswordHash memberPassword = passwordHasher.hash(UUID.randomUUID().toString());
-            Member member = memberRepository.save(new Member(
+            Member member = new Member(
                     "member_" + UUID.randomUUID(),
                     tenantId,
                     branch.getId(),
@@ -67,9 +67,11 @@ public class SaccoOfficialOnboardingService {
                     "",
                     memberPassword.hash(),
                     memberPassword.salt(),
-                    "active",
-                    "verified",
-                    LocalDate.now()));
+                    "pending_approval",
+                    "pending_verification",
+                    LocalDate.now());
+            member.recordCreatedBy(createdByUserId);
+            member = memberRepository.save(member);
             assignmentRepository.save(new SaccoOfficialAssignment(
                     "official_assignment_" + UUID.randomUUID(),
                     tenantId,
@@ -91,12 +93,12 @@ public class SaccoOfficialOnboardingService {
     }
 
     public void validate(List<OfficialInput> officials) {
-        if (officials == null || officials.size() != 3
+        if (officials == null || officials.size() != 4
                 || !officials.stream()
                         .map(input -> input.office() == null ? "" : input.office().trim().toLowerCase(Locale.ROOT))
                         .collect(java.util.stream.Collectors.toSet())
                         .equals(OFFICES)) {
-            throw new IllegalArgumentException("Chairperson, treasurer, and secretary details are required.");
+            throw new IllegalArgumentException("Chairperson, vice chairperson, treasurer, and secretary details are required.");
         }
         Set<String> emails = new HashSet<>();
         Set<String> phones = new HashSet<>();

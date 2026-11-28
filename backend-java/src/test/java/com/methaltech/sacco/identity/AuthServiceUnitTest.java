@@ -24,12 +24,14 @@ class AuthServiceUnitTest {
     private final AuthSessionRepository authSessionRepository = mock(AuthSessionRepository.class);
     private final TokenGenerator tokenGenerator = mock(TokenGenerator.class);
     private final UserRoleRepository userRoleRepository = mock(UserRoleRepository.class);
+    private final RoleRepository roleRepository = mock(RoleRepository.class);
     private final RolePermissionRepository rolePermissionRepository = mock(RolePermissionRepository.class);
     private final AuthService service = new AuthService(
             userRepository,
             authSessionRepository,
             tokenGenerator,
             userRoleRepository,
+            roleRepository,
             rolePermissionRepository);
 
     @Test
@@ -119,5 +121,53 @@ class AuthServiceUnitTest {
 
         assertTrue(service.isPlatform(platformUser));
         assertFalse(service.isPlatform(saccoUser));
+    }
+
+    @Test
+    void onlyTenantTreasurerRoleCanPostFunds() {
+        User treasurer = new User("user_treasurer", "tenant_green", "Treasurer", "treasurer@example.test", null, "hash", "salt", "active");
+        User chairperson = new User("user_chair", "tenant_green", "Chairperson", "chair@example.test", null, "hash", "salt", "active");
+        Role treasurerRole = new Role("role_treasurer", "tenant_green", "Treasurer", true, "system");
+        Role chairpersonRole = new Role("role_chair", "tenant_green", "Chairperson", true, "system");
+
+        when(userRoleRepository.findByIdUserIdAndTenantId(treasurer.getId(), treasurer.getTenantId()))
+                .thenReturn(List.of(new UserRole(treasurer.getId(), treasurerRole.getId(), treasurer.getTenantId())));
+        when(userRoleRepository.findByIdUserIdAndTenantId(chairperson.getId(), chairperson.getTenantId()))
+                .thenReturn(List.of(new UserRole(chairperson.getId(), chairpersonRole.getId(), chairperson.getTenantId())));
+        when(roleRepository.findAllById(java.util.Set.of(treasurerRole.getId()))).thenReturn(List.of(treasurerRole));
+        when(roleRepository.findAllById(java.util.Set.of(chairpersonRole.getId()))).thenReturn(List.of(chairpersonRole));
+        when(rolePermissionRepository.findByIdRoleIdIn(List.of(chairpersonRole.getId())))
+                .thenReturn(List.of(
+                        new RolePermission(chairpersonRole.getId(), "transactions:create"),
+                        new RolePermission(chairpersonRole.getId(), "savings-transfer:create")));
+
+        assertTrue(service.isTreasurer(treasurer));
+        assertFalse(service.isTreasurer(chairperson));
+        assertFalse(service.hasPermission(chairperson, "transactions:create"));
+        assertFalse(service.hasPermission(chairperson, "savings-transfer:create"));
+    }
+
+    @Test
+    void onlyTenantSecretaryRoleCanManageSaccoSms() {
+        User secretary = new User("user_secretary", "tenant_green", "Secretary", "secretary@example.test", null, "hash", "salt", "active");
+        User chairperson = new User("user_chair", "tenant_green", "Chairperson", "chair@example.test", null, "hash", "salt", "active");
+        Role secretaryRole = new Role("role_secretary", "tenant_green", "Secretary", true, "system");
+        Role chairpersonRole = new Role("role_chair", "tenant_green", "Chairperson", true, "system");
+
+        when(userRoleRepository.findByIdUserIdAndTenantId(secretary.getId(), secretary.getTenantId()))
+                .thenReturn(List.of(new UserRole(secretary.getId(), secretaryRole.getId(), secretary.getTenantId())));
+        when(userRoleRepository.findByIdUserIdAndTenantId(chairperson.getId(), chairperson.getTenantId()))
+                .thenReturn(List.of(new UserRole(chairperson.getId(), chairpersonRole.getId(), chairperson.getTenantId())));
+        when(roleRepository.findAllById(java.util.Set.of(secretaryRole.getId()))).thenReturn(List.of(secretaryRole));
+        when(roleRepository.findAllById(java.util.Set.of(chairpersonRole.getId()))).thenReturn(List.of(chairpersonRole));
+        when(rolePermissionRepository.findByIdRoleIdIn(List.of(secretaryRole.getId())))
+                .thenReturn(List.of(new RolePermission(secretaryRole.getId(), "notifications:sms-manage")));
+        when(rolePermissionRepository.findByIdRoleIdIn(List.of(chairpersonRole.getId())))
+                .thenReturn(List.of(new RolePermission(chairpersonRole.getId(), "notifications:sms-manage")));
+
+        assertTrue(service.isSecretary(secretary));
+        assertTrue(service.hasPermission(secretary, "notifications:sms-manage"));
+        assertFalse(service.isSecretary(chairperson));
+        assertFalse(service.hasPermission(chairperson, "notifications:sms-manage"));
     }
 }

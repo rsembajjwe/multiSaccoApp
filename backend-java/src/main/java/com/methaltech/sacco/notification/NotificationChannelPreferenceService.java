@@ -8,6 +8,7 @@ import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Resolves and edits notification channel preferences. A delivery on a gateable channel (SMS, email,
@@ -21,6 +22,7 @@ public class NotificationChannelPreferenceService {
 
     /** Channels whose fan-out can be toggled. in_app is intentionally excluded (always on). */
     public static final List<String> GATEABLE_CHANNELS = List.of("sms", "email", "whatsapp", "push");
+    public static final Set<String> DEPOSIT_DELIVERY_MODES = Set.of("email", "sms", "both");
 
     private final NotificationChannelPreferenceRepository repository;
 
@@ -87,6 +89,40 @@ public class NotificationChannelPreferenceService {
             result.put(channel, saccoOn && memberOn);
         }
         return result;
+    }
+
+    /**
+     * Fund-deposit notices default to email only. SMS is opt-in because each
+     * delivered message consumes the member's personal SMS credits.
+     */
+    public String memberDepositDeliveryMode(String tenantId, String memberId) {
+        Map<String, Boolean> sacco = rowMap(repository.findByTenantIdAndMemberId(
+                tenantId, NotificationChannelPreference.SACCO_LEVEL));
+        Map<String, Boolean> member = rowMap(repository.findByTenantIdAndMemberId(tenantId, memberId));
+        boolean email = sacco.getOrDefault("email", true) && member.getOrDefault("email", true);
+        boolean sms = sacco.getOrDefault("sms", true) && member.getOrDefault("sms", false);
+        if (email && sms) return "both";
+        if (sms) return "sms";
+        return "email";
+    }
+
+    public Set<String> memberDepositChannels(String tenantId, String memberId) {
+        return switch (memberDepositDeliveryMode(tenantId, memberId)) {
+            case "both" -> Set.of("email", "sms");
+            case "sms" -> Set.of("sms");
+            default -> Set.of("email");
+        };
+    }
+
+    @Transactional
+    public String setMemberDepositDeliveryMode(String tenantId, String memberId, String mode) {
+        String normalized = mode == null ? "" : mode.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!DEPOSIT_DELIVERY_MODES.contains(normalized)) {
+            throw new IllegalArgumentException("Notification route must be email, sms or both.");
+        }
+        upsert(tenantId, memberId, "email", !"sms".equals(normalized));
+        upsert(tenantId, memberId, "sms", !"email".equals(normalized));
+        return normalized;
     }
 
     public NotificationChannelPreference setSaccoChannel(String tenantId, String channel, boolean enabled) {

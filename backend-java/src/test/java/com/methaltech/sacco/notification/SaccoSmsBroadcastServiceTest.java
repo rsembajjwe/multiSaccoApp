@@ -65,6 +65,25 @@ class SaccoSmsBroadcastServiceTest {
     }
 
     @Test
+    void optionalEmailFanoutUsesTheSameSelectedActiveAudience() {
+        Member member = member();
+        Notification notification = mock(Notification.class);
+        when(memberRepository.findByTenantIdOrderByMembershipNoAsc("tenant_one")).thenReturn(List.of(member));
+        when(walletService.balance("tenant_one")).thenReturn(9);
+        when(notificationService.notifySmsBroadcast("tenant_one", List.of(member), "Notice", "Hello"))
+                .thenReturn(List.of(notification));
+        when(notificationService.notifyEmailBroadcast("tenant_one", List.of(member), "Notice", "Hello"))
+                .thenReturn(List.of(notification));
+
+        SaccoSmsBroadcastService.SendResult result = service.send(
+                "tenant_one", List.of(), "custom", "Notice", "Hello", true);
+
+        assertEquals(1, result.recipients());
+        assertEquals(1, result.emailRecipients());
+        verify(notificationService).notifyEmailBroadcast("tenant_one", List.of(member), "Notice", "Hello");
+    }
+
+    @Test
     void sendRejectsAnAudienceWithoutPhoneNumbers() {
         when(memberRepository.findByTenantIdOrderByMembershipNoAsc("tenant_one")).thenReturn(List.of());
         when(walletService.balance("tenant_one")).thenReturn(9);
@@ -78,6 +97,7 @@ class SaccoSmsBroadcastServiceTest {
         when(member.getId()).thenReturn("member_one");
         when(member.getTenantId()).thenReturn("tenant_one");
         when(member.getPhone()).thenReturn("+256700000001");
+        when(member.getEmail()).thenReturn("amina@example.com");
         when(member.getFullName()).thenReturn("Amina Member");
         when(member.getStatus()).thenReturn("active");
         when(member.getSavingsBalance()).thenReturn(BigDecimal.valueOf(100000));

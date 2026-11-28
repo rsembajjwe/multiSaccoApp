@@ -36,12 +36,15 @@ class _LoanDetailScreenState extends ConsumerState<LoanDetailScreen> {
     loan = widget.loan;
   }
 
-  Future<void> _openDecisionSheet() async {
+  Future<void> _openDecisionSheet({required bool chairpersonBorrower}) async {
     final updated = await showModalBottomSheet<Loan>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (_) => _LoanDecisionSheet(loan: loan),
+      builder: (_) => _LoanDecisionSheet(
+        loan: loan,
+        chairpersonBorrower: chairpersonBorrower,
+      ),
     );
     if (updated == null || !mounted) return;
     setState(() => loan = updated);
@@ -50,16 +53,297 @@ class _LoanDetailScreenState extends ConsumerState<LoanDetailScreen> {
     ref.invalidate(saccoStatusProvider);
   }
 
+  Future<void> _recordAppraisal() async {
+    final amount = TextEditingController(text: loan.amount.toString());
+    final term = TextEditingController(text: loan.repaymentMonths.toString());
+    final notes = TextEditingController();
+    var recommendation = 'recommended';
+    String? error;
+    var busy = false;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Record credit appraisal'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'The appraiser cannot later approve this loan. Record an independent affordability assessment.',
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: recommendation,
+                  decoration:
+                      const InputDecoration(labelText: 'Recommendation'),
+                  items: const [
+                    DropdownMenuItem(
+                        value: 'recommended', child: Text('Recommend')),
+                    DropdownMenuItem(value: 'declined', child: Text('Decline')),
+                  ],
+                  onChanged: busy
+                      ? null
+                      : (value) =>
+                          setDialogState(() => recommendation = value!),
+                ),
+                TextField(
+                  controller: amount,
+                  enabled: !busy,
+                  keyboardType: TextInputType.number,
+                  decoration:
+                      const InputDecoration(labelText: 'Recommended amount'),
+                ),
+                TextField(
+                  controller: term,
+                  enabled: !busy,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                      labelText: 'Recommended term (months)'),
+                ),
+                TextField(
+                  controller: notes,
+                  enabled: !busy,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                      labelText: 'Affordability findings and notes'),
+                ),
+                if (error != null)
+                  Text(error!,
+                      style: TextStyle(
+                          color: Theme.of(context).colorScheme.error)),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: busy ? null : () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: busy
+                  ? null
+                  : () async {
+                      final recommendedAmount =
+                          num.tryParse(amount.text.trim());
+                      final recommendedTerm = int.tryParse(term.text.trim());
+                      if (recommendedAmount == null ||
+                          recommendedAmount <= 0 ||
+                          recommendedTerm == null ||
+                          recommendedTerm <= 0 ||
+                          notes.text.trim().isEmpty) {
+                        setDialogState(() => error =
+                            'Enter a valid amount, term and appraisal notes.');
+                        return;
+                      }
+                      setDialogState(() {
+                        busy = true;
+                        error = null;
+                      });
+                      try {
+                        await ref
+                            .read(adminRepositoryProvider)
+                            .createLoanAppraisal(
+                              loanId: loan.id,
+                              recommendation: recommendation,
+                              recommendedAmount: recommendedAmount,
+                              recommendedTermMonths: recommendedTerm,
+                              notes: notes.text,
+                            );
+                        if (context.mounted) Navigator.pop(context, true);
+                      } catch (exception) {
+                        setDialogState(() {
+                          busy = false;
+                          error = '$exception';
+                        });
+                      }
+                    },
+              child: const Text('Save appraisal'),
+            ),
+          ],
+        ),
+      ),
+    );
+    amount.dispose();
+    term.dispose();
+    notes.dispose();
+    if (saved == true) {
+      ref.invalidate(loanAppraisalsProvider(loan.id));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text(
+                  'Loan appraisal recorded. A different officer must approve.')),
+        );
+      }
+    }
+  }
+
+  Future<void> _disburse() async {
+    final action = loan.stage == 'Awaiting Disbursement Approval'
+        ? 'confirm cash disbursement'
+        : 'initiate cash disbursement';
+    final confirmed = await confirmAction(
+      context,
+      title: loan.stage == 'Awaiting Disbursement Approval'
+          ? 'Confirm cash disbursement?'
+          : 'Initiate cash disbursement?',
+      message:
+          'This will $action for ${Fmt.money(loan.amount)}. Two different Treasurers/officers are required before cash moves.',
+    );
+    if (!confirmed || !mounted) return;
+    try {
+      final updated =
+          await ref.read(adminRepositoryProvider).disburseLoan(loanId: loan.id);
+      if (!mounted) return;
+      setState(() => loan = updated);
+      ref.invalidate(loansProvider(''));
+      ref.invalidate(memberLoansProvider(updated.memberId));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(updated.status == 'active'
+            ? 'Cash disbursement posted.'
+            : 'Disbursement initiated. A different authorized officer must confirm.'),
+      ));
+    } catch (exception) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$exception')));
+      }
+    }
+  }
+
+  Future<void> _openServicingDialog({required bool writeOff}) async {
+    final reference = TextEditingController();
+    final reason = TextEditingController();
+    String? error;
+    var busy = false;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text(writeOff ? 'Write off loan' : 'Assess arrears penalty'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(writeOff
+                  ? 'This posts a credit-loss journal, closes the balance and releases collateral. It cannot be deleted.'
+                  : 'The configured SACCO penalty rate will be applied only to the overdue amount.'),
+              TextField(
+                controller: reference,
+                enabled: !busy,
+                decoration: InputDecoration(
+                  labelText: writeOff
+                      ? 'Committee resolution reference'
+                      : 'Penalty reference',
+                ),
+              ),
+              TextField(
+                controller: reason,
+                enabled: !busy,
+                maxLines: 3,
+                decoration: const InputDecoration(labelText: 'Reason'),
+              ),
+              if (error != null)
+                Text(error!,
+                    style:
+                        TextStyle(color: Theme.of(context).colorScheme.error)),
+            ],
+          ),
+          actions: [
+            TextButton(
+                onPressed: busy ? null : () => Navigator.pop(context, false),
+                child: const Text('Cancel')),
+            FilledButton(
+              onPressed: busy
+                  ? null
+                  : () async {
+                      if (reference.text.trim().isEmpty ||
+                          reason.text.trim().isEmpty) {
+                        setDialogState(
+                            () => error = 'Enter the reference and reason.');
+                        return;
+                      }
+                      setDialogState(() {
+                        busy = true;
+                        error = null;
+                      });
+                      try {
+                        final repository = ref.read(adminRepositoryProvider);
+                        if (writeOff) {
+                          await repository.writeOffLoan(
+                            loanId: loan.id,
+                            resolutionReference: reference.text,
+                            reason: reason.text,
+                          );
+                        } else {
+                          await repository.assessLoanPenalty(
+                            loanId: loan.id,
+                            reference: reference.text,
+                            reason: reason.text,
+                          );
+                        }
+                        if (context.mounted) Navigator.pop(context, true);
+                      } catch (exception) {
+                        setDialogState(() {
+                          busy = false;
+                          error = '$exception';
+                        });
+                      }
+                    },
+              child: Text(writeOff ? 'Post write-off' : 'Post penalty'),
+            ),
+          ],
+        ),
+      ),
+    );
+    reference.dispose();
+    reason.dispose();
+    if (saved == true && mounted) {
+      ref.invalidate(loansProvider(''));
+      ref.invalidate(memberLoansProvider(loan.memberId));
+      Navigator.of(context).pop();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final repaysAsync = ref.watch(loanRepaymentsProvider(loan.id));
     final extensionsAsync = ref.watch(loanExtensionsProvider(loan.id));
     final recoveriesAsync = ref.watch(loanRecoveriesProvider(loan.id));
+    final appraisalsAsync = ref.watch(loanAppraisalsProvider(loan.id));
     final session = ref.watch(sessionProvider).asData?.value;
+    final hasStandardApproval = session?.can('loans:approve') ?? false;
+    final hasConflictApproval =
+        session?.can('loans:approve-official-conflict') ?? false;
+    final officials = (hasStandardApproval || hasConflictApproval) &&
+            session != null
+        ? (ref.watch(saccoOfficialsProvider(session.tenantId)).asData?.value ??
+            const <SaccoOfficial>[])
+        : const <SaccoOfficial>[];
+    final chairpersonBorrower = officials.any(
+      (official) =>
+          official.office == 'chairperson' &&
+          official.memberId == loan.memberId,
+    );
+    final normalizedRoles = session?.roleNames
+            .map((role) => role.toLowerCase().replaceAll('-', ' ').trim())
+            .toSet() ??
+        const <String>{};
+    final isChairperson = normalizedRoles.contains('chairperson');
+    final isViceChairperson = normalizedRoles.contains('vice chairperson');
     final canExtend = loan.isOpen && (session?.can('loans:create') ?? false);
-    final canDecide =
+    final canDisburse =
+        loan.status == 'approved' && (session?.can('loans:disburse') ?? false);
+    final canPostServicing =
+        loan.isRecoveryEligible && (session?.can('accounting:post') ?? false);
+    final canAppraise =
         (loan.status == 'submitted' || loan.status == 'under_review') &&
             (session?.can('loans:approve') ?? false);
+    final canDecide =
+        (loan.status == 'submitted' || loan.status == 'under_review') &&
+            (chairpersonBorrower
+                ? hasConflictApproval && isViceChairperson
+                : hasStandardApproval && isChairperson);
     final progress = loan.totalPayable > 0
         ? (loan.repaymentTotal / loan.totalPayable).clamp(0.0, 1.0).toDouble()
         : 0.0;
@@ -85,6 +369,7 @@ class _LoanDetailScreenState extends ConsumerState<LoanDetailScreen> {
           ref.invalidate(loanRepaymentsProvider(loan.id));
           ref.invalidate(loanRecoveriesProvider(loan.id));
           ref.invalidate(loanExtensionsProvider(loan.id));
+          ref.invalidate(loanAppraisalsProvider(loan.id));
         },
         child: ListView(
           padding: const EdgeInsets.all(16),
@@ -93,9 +378,13 @@ class _LoanDetailScreenState extends ConsumerState<LoanDetailScreen> {
                 loan.status == 'under_review') ...[
               _LoanWarningBanner(
                 icon: Icons.pending_actions_outlined,
-                message: canDecide
-                    ? 'This loan is awaiting your approval decision.'
-                    : 'This loan is awaiting Chairperson approval.',
+                message: chairpersonBorrower
+                    ? canDecide
+                        ? 'Chairperson-linked loan: you are the assigned Vice Chairperson and may give final approval.'
+                        : 'Chairperson-linked loan: awaiting final approval from the assigned Vice Chairperson.'
+                    : canDecide
+                        ? 'This loan is awaiting your approval decision.'
+                        : 'This loan is awaiting Chairperson approval.',
                 color: const Color(0xFFB45309),
               ),
               const SizedBox(height: 12),
@@ -149,6 +438,33 @@ class _LoanDetailScreenState extends ConsumerState<LoanDetailScreen> {
                 ),
               ),
             ),
+            const SizedBox(height: 12),
+            SectionCard(
+              title: 'Credit appraisal',
+              trailing: canAppraise
+                  ? TextButton.icon(
+                      onPressed: _recordAppraisal,
+                      icon: const Icon(Icons.assignment_outlined),
+                      label: const Text('Record'),
+                    )
+                  : null,
+              child: appraisalsAsync.when(
+                loading: () => const LinearProgressIndicator(),
+                error: (error, _) => Text('Could not load appraisals. $error'),
+                data: (rows) => rows.isEmpty
+                    ? const Text(
+                        'No appraisal recorded. Approval is blocked until a loans officer recommends the application.')
+                    : Column(
+                        children: rows
+                            .take(3)
+                            .map((item) => KeyValueRow(
+                                  Fmt.label(item.recommendation),
+                                  '${Fmt.money(item.recommendedAmount)} · ${item.recommendedTermMonths} months · ${Fmt.dateTime(item.createdAt)}',
+                                ))
+                            .toList(),
+                      ),
+              ),
+            ),
             if (canDecide) ...[
               const SizedBox(height: 12),
               SizedBox(
@@ -156,7 +472,48 @@ class _LoanDetailScreenState extends ConsumerState<LoanDetailScreen> {
                 child: FilledButton.icon(
                   icon: const Icon(Icons.fact_check_outlined),
                   label: const Text('Approve or reject loan'),
-                  onPressed: _openDecisionSheet,
+                  onPressed: () => _openDecisionSheet(
+                    chairpersonBorrower: chairpersonBorrower,
+                  ),
+                ),
+              ),
+            ],
+            if (canDisburse) ...[
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: _disburse,
+                  icon: const Icon(Icons.payments_outlined),
+                  label: Text(loan.stage == 'Awaiting Disbursement Approval'
+                      ? 'Confirm cash disbursement'
+                      : 'Initiate cash disbursement'),
+                ),
+              ),
+            ],
+            if (canPostServicing) ...[
+              const SizedBox(height: 16),
+              SectionCard(
+                title: 'Arrears accounting',
+                child: Column(
+                  children: [
+                    _RecoveryAction(
+                      icon: Icons.percent,
+                      title: 'Assess configured penalty',
+                      subtitle:
+                          'Post an immutable penalty against current arrears.',
+                      onTap: () => _openServicingDialog(writeOff: false),
+                    ),
+                    const SizedBox(height: 8),
+                    _RecoveryAction(
+                      icon: Icons.report_gmailerrorred_outlined,
+                      title: 'Post committee write-off',
+                      subtitle:
+                          'Requires a resolution reference and posts credit loss.',
+                      emphasized: true,
+                      onTap: () => _openServicingDialog(writeOff: true),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -1013,9 +1370,13 @@ class _LoanWarningBanner extends StatelessWidget {
 }
 
 class _LoanDecisionSheet extends ConsumerStatefulWidget {
-  const _LoanDecisionSheet({required this.loan});
+  const _LoanDecisionSheet({
+    required this.loan,
+    required this.chairpersonBorrower,
+  });
 
   final Loan loan;
+  final bool chairpersonBorrower;
 
   @override
   ConsumerState<_LoanDecisionSheet> createState() => _LoanDecisionSheetState();
@@ -1025,12 +1386,22 @@ class _LoanDecisionSheetState extends ConsumerState<_LoanDecisionSheet> {
   final _reference = TextEditingController();
   final _approvers = TextEditingController();
   final _reason = TextEditingController();
-  bool _chairperson = true;
-  bool _secretary = false;
-  bool _treasurer = false;
+  late bool _chairperson;
+  late bool _viceChairperson;
+  late bool _secretary;
+  late bool _treasurer;
   bool _committee = false;
   bool _busy = false;
   String? _errorMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    _chairperson = !widget.chairpersonBorrower;
+    _viceChairperson = widget.chairpersonBorrower;
+    _secretary = false;
+    _treasurer = false;
+  }
 
   @override
   void dispose() {
@@ -1044,7 +1415,11 @@ class _LoanDecisionSheetState extends ConsumerState<_LoanDecisionSheet> {
     setState(() => _errorMessage = null);
     final approving = status == 'approved';
     if (approving &&
-        !(_chairperson || _secretary || _treasurer || _committee)) {
+        !(_chairperson ||
+            _viceChairperson ||
+            _secretary ||
+            _treasurer ||
+            _committee)) {
       _showError('Select at least one signer of the paper approval.');
       return;
     }
@@ -1070,6 +1445,7 @@ class _LoanDecisionSheetState extends ConsumerState<_LoanDecisionSheet> {
             paperApprovalReference: _reference.text,
             paperApprovalApprovers: _approvers.text,
             paperApprovedByChairperson: _chairperson,
+            paperApprovedByViceChairperson: _viceChairperson,
             paperApprovedBySecretary: _secretary,
             paperApprovedByTreasurer: _treasurer,
             paperApprovedByCommittee: _committee,
@@ -1149,13 +1525,29 @@ class _LoanDecisionSheetState extends ConsumerState<_LoanDecisionSheet> {
             ),
             const SizedBox(height: 8),
             const Text('Signed on paper by'),
+            if (widget.chairpersonBorrower)
+              const Padding(
+                padding: EdgeInsets.only(top: 6, bottom: 4),
+                child: Text(
+                  'Conflict-of-interest rule: the Vice Chairperson must sign and give final approval.',
+                ),
+              ),
             CheckboxListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Chairperson'),
               value: _chairperson,
-              onChanged: _busy
+              onChanged: _busy || widget.chairpersonBorrower
                   ? null
                   : (value) => setState(() => _chairperson = value ?? false),
+            ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Vice Chairperson'),
+              value: _viceChairperson,
+              onChanged: _busy || widget.chairpersonBorrower
+                  ? null
+                  : (value) =>
+                      setState(() => _viceChairperson = value ?? false),
             ),
             CheckboxListTile(
               contentPadding: EdgeInsets.zero,

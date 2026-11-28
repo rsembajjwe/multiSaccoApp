@@ -11,6 +11,7 @@ import '../loans/loan_detail_screen.dart';
 import 'fund_transactions_screen.dart';
 import 'full_statement_screen.dart';
 import 'member_kyc_screen.dart';
+import 'member_reports_screen.dart';
 import 'loan_transactions_screen.dart';
 
 /// A member's financial profile: savings, shares, welfare and loan balances,
@@ -85,7 +86,7 @@ class MemberDetailScreen extends ConsumerWidget {
                   width: double.infinity,
                   child: OutlinedButton.icon(
                     icon: const Icon(Icons.edit_outlined),
-                    label: const Text('Edit contact'),
+                    label: const Text('Edit member'),
                     onPressed: () => showModalBottomSheet<void>(
                       context: context,
                       showDragHandle: true,
@@ -119,6 +120,19 @@ class MemberDetailScreen extends ConsumerWidget {
                   onTap: () => Navigator.of(context).push(MaterialPageRoute(
                     builder: (_) => FullStatementScreen(
                         memberId: memberId, memberName: m.fullName),
+                  )),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.picture_as_pdf_outlined),
+                  title: const Text('Member reports'),
+                  subtitle: const Text(
+                      'Summary, monthly savings and loan payment history'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => MemberReportsScreen(member: m),
                   )),
                 ),
               ),
@@ -685,45 +699,48 @@ class _MemberStatusSheetState extends ConsumerState<_MemberStatusSheet> {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-          20, 0, 20, 20 + MediaQuery.of(context).viewInsets.bottom),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('Member status',
-              style: Theme.of(context)
-                  .textTheme
-                  .titleMedium
-                  ?.copyWith(fontWeight: FontWeight.w800)),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: _memberStatuses
-                .map((st) => ChoiceChip(
-                      label: Text(Fmt.label(st)),
-                      selected: _status == st,
-                      onSelected:
-                          _busy ? null : (_) => setState(() => _status = st),
-                    ))
-                .toList(),
-          ),
-          const SizedBox(height: 16),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton(
-              onPressed: _busy ? null : _save,
-              child: _busy
-                  ? const SizedBox(
-                      height: 18,
-                      width: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Text('Save'),
+    return SafeArea(
+      top: false,
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+            20, 0, 20, 20 + MediaQuery.of(context).viewInsets.bottom),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Member status',
+                style: Theme.of(context)
+                    .textTheme
+                    .titleMedium
+                    ?.copyWith(fontWeight: FontWeight.w800)),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: _memberStatuses
+                  .map((st) => ChoiceChip(
+                        label: Text(Fmt.label(st)),
+                        selected: _status == st,
+                        onSelected:
+                            _busy ? null : (_) => setState(() => _status = st),
+                      ))
+                  .toList(),
             ),
-          ),
-        ],
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: _busy ? null : _save,
+                child: _busy
+                    ? const SizedBox(
+                        height: 18,
+                        width: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Text('Save'),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -742,29 +759,44 @@ class _MemberContactSheetState extends ConsumerState<_MemberContactSheet> {
   late final _name = TextEditingController(text: widget.member.fullName);
   late final _phone = TextEditingController(text: widget.member.phone);
   late final _email = TextEditingController(text: widget.member.email);
+  late final _nationalId =
+      TextEditingController(text: widget.member.nationalId);
   bool _busy = false;
+  String? _error;
 
   @override
   void dispose() {
     _name.dispose();
     _phone.dispose();
     _email.dispose();
+    _nationalId.dispose();
     super.dispose();
   }
 
   Future<void> _save() async {
+    FocusScope.of(context).unfocus();
     if (_name.text.trim().isEmpty || _phone.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Name and phone are required.')));
+      setState(() => _error = 'Name and phone are required.');
       return;
     }
-    setState(() => _busy = true);
+    final nationalId = _nationalId.text.trim();
+    if (nationalId.isNotEmpty &&
+        !RegExp(r'^[A-Za-z0-9][A-Za-z0-9-]{5,39}$').hasMatch(nationalId)) {
+      setState(() => _error =
+          'Enter a valid NIN or identity number using 6-40 letters, numbers, or hyphens.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       await ref.read(adminRepositoryProvider).updateMember(
             widget.member,
             fullName: _name.text.trim(),
             phone: _phone.text.trim(),
             email: _email.text.trim(),
+            nationalId: nationalId,
           );
       ref.invalidate(memberProvider(widget.member.id));
       ref.invalidate(membersProvider(''));
@@ -775,8 +807,7 @@ class _MemberContactSheetState extends ConsumerState<_MemberContactSheet> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$e')));
+        setState(() => _error = '$e');
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -792,7 +823,7 @@ class _MemberContactSheetState extends ConsumerState<_MemberContactSheet> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Edit contact',
+          Text('Edit member',
               style: Theme.of(context)
                   .textTheme
                   .titleMedium
@@ -815,6 +846,43 @@ class _MemberContactSheetState extends ConsumerState<_MemberContactSheet> {
             keyboardType: TextInputType.emailAddress,
             decoration: const InputDecoration(labelText: 'Email (optional)'),
           ),
+          if (widget.member.memberType == 'individual') ...[
+            const SizedBox(height: 12),
+            TextField(
+              controller: _nationalId,
+              textCapitalization: TextCapitalization.characters,
+              textInputAction: TextInputAction.done,
+              maxLength: 40,
+              onSubmitted: (_) {
+                if (!_busy) _save();
+              },
+              decoration: const InputDecoration(
+                labelText: 'National ID number (NIN)',
+                helperText:
+                    'Leave blank only when passport evidence will be used.',
+              ),
+            ),
+          ],
+          if (_error != null) ...[
+            const SizedBox(height: 12),
+            Semantics(
+              liveRegion: true,
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.errorContainer,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  _error!,
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onErrorContainer,
+                  ),
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 8),
           Text('WhatsApp is edited by the member in their app.',
               style: Theme.of(context).textTheme.bodySmall),

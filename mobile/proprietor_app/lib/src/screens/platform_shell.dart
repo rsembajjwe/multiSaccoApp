@@ -20,15 +20,8 @@ class _PlatformShellState extends State<PlatformShell> {
 
   @override
   Widget build(BuildContext context) {
-    final pages = [
-      DashboardScreen(session: widget.session, onNavigate: _navigate),
-      SaccosScreen(session: widget.session),
-      BillingScreen(session: widget.session),
-      ApprovalsScreen(session: widget.session),
-      MoreScreen(session: widget.session),
-    ];
     return Scaffold(
-      body: IndexedStack(index: _index, children: pages),
+      body: _pageFor(_index),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
         onDestinationSelected: (value) => setState(() => _index = value),
@@ -58,6 +51,15 @@ class _PlatformShellState extends State<PlatformShell> {
       ),
     );
   }
+
+  Widget _pageFor(int index) => switch (index) {
+    0 => DashboardScreen(session: widget.session, onNavigate: _navigate),
+    1 => SaccosScreen(session: widget.session),
+    2 => BillingScreen(session: widget.session),
+    3 => ApprovalsScreen(session: widget.session),
+    4 => MoreScreen(session: widget.session),
+    _ => DashboardScreen(session: widget.session, onNavigate: _navigate),
+  };
 
   void _navigate(int index) => setState(() => _index = index);
 }

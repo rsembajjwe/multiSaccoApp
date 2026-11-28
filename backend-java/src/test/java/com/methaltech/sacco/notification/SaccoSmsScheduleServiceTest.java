@@ -29,7 +29,7 @@ class SaccoSmsScheduleServiceTest {
         when(repository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
         SaccoSmsSchedule schedule = service.schedule("tenant_one", "Notice", "Hello", "custom",
-                List.of("member_one"), Instant.now().plusSeconds(60), "user_one");
+                List.of("member_one"), Instant.now().plusSeconds(120), "user_one");
 
         assertTrue(schedule.getId().startsWith("sms_schedule_"));
         assertEquals("tenant_one", schedule.getTenantId());
@@ -46,6 +46,25 @@ class SaccoSmsScheduleServiceTest {
     }
 
     @Test
+    void savesEveryDistinctScheduledTimeWithEmailSelection() {
+        Member member = mock(Member.class);
+        when(broadcastService.preview("tenant_one", List.of("member_one"), "custom", "Hello"))
+                .thenReturn(new SaccoSmsBroadcastService.Preview(List.of(member), Map.of("member_one", "Hello"), 2, 5));
+        when(repository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        Instant first = Instant.now().plusSeconds(180);
+        Instant second = Instant.now().plusSeconds(360);
+
+        List<SaccoSmsSchedule> schedules = service.scheduleMany(
+                "tenant_one", "Notice", "Hello", "custom", List.of("member_one"),
+                List.of(second, first, first), true, "user_one");
+
+        assertEquals(2, schedules.size());
+        assertEquals(first, schedules.get(0).getScheduledAt());
+        assertEquals(second, schedules.get(1).getScheduledAt());
+        assertTrue(schedules.stream().allMatch(SaccoSmsSchedule::isEmailEnabled));
+    }
+
+    @Test
     void rejectsEmptyRecipientsAndInsufficientCredits() {
         when(broadcastService.preview("tenant_one", List.of(), "custom", "Hello"))
                 .thenReturn(new SaccoSmsBroadcastService.Preview(List.of(), Map.of(), 0, 5));
@@ -56,7 +75,34 @@ class SaccoSmsScheduleServiceTest {
         when(broadcastService.preview("tenant_one", List.of(), "custom", "Expensive"))
                 .thenReturn(new SaccoSmsBroadcastService.Preview(List.of(member), Map.of(), 4, 3));
         assertThrows(IllegalStateException.class, () -> service.schedule(
-                "tenant_one", "Notice", "Expensive", "custom", List.of(), Instant.now(), "user_one"));
+                "tenant_one", "Notice", "Expensive", "custom", List.of(),
+                Instant.now().plusSeconds(120), "user_one"));
+    }
+
+    @Test
+    void preservesNextDayNoonAndRejectsUnsafeScheduleTimes() {
+        Member member = mock(Member.class);
+        when(broadcastService.preview("tenant_one", List.of(), "custom", "Hello"))
+                .thenReturn(new SaccoSmsBroadcastService.Preview(List.of(member), Map.of(), 1, 5));
+        when(repository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        Instant nextDayNoon = java.time.ZonedDateTime.now(java.time.ZoneId.of("Africa/Kampala"))
+                .plusDays(1)
+                .withHour(12)
+                .withMinute(0)
+                .withSecond(0)
+                .withNano(0)
+                .toInstant();
+
+        SaccoSmsSchedule schedule = service.schedule(
+                "tenant_one", "Notice", "Hello", "custom", List.of(), nextDayNoon, "user_one");
+
+        assertEquals(nextDayNoon, schedule.getScheduledAt());
+        assertThrows(SaccoSmsScheduleService.InvalidScheduleTimeException.class, () -> service.schedule(
+                "tenant_one", "Notice", "Hello", "custom", List.of(),
+                Instant.now().plusSeconds(20), "user_one"));
+        assertThrows(SaccoSmsScheduleService.InvalidScheduleTimeException.class, () -> service.schedule(
+                "tenant_one", "Notice", "Hello", "custom", List.of(),
+                Instant.now().plusSeconds(367L * 24L * 60L * 60L), "user_one"));
     }
 
     @Test
@@ -83,8 +129,8 @@ class SaccoSmsScheduleServiceTest {
         when(repository.claim(org.mockito.ArgumentMatchers.eq("send_me"), any())).thenReturn(1);
         when(repository.claim(org.mockito.ArgumentMatchers.eq("fail_me"), any())).thenReturn(1);
         when(repository.claim(org.mockito.ArgumentMatchers.eq("skip_me"), any())).thenReturn(0);
-        when(broadcastService.send("tenant_one", List.of("member_one"), "custom", "Notice", "Hello"))
-                .thenReturn(new SaccoSmsBroadcastService.SendResult(1, 2, 7))
+        when(broadcastService.send("tenant_one", List.of("member_one"), "custom", "Notice", "Hello", false))
+                .thenReturn(new SaccoSmsBroadcastService.SendResult(1, 2, 7, 0))
                 .thenThrow(new RuntimeException());
 
         service.sendDue();

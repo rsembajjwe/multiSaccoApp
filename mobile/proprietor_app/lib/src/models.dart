@@ -154,6 +154,7 @@ class TenantFleetItem {
     required this.onboarding,
     required this.setupMissing,
     required this.smsBalance,
+    this.country = '',
   });
 
   final String id;
@@ -169,6 +170,7 @@ class TenantFleetItem {
   final int onboarding;
   final List<String> setupMissing;
   final int? smsBalance;
+  final String country;
 
   factory TenantFleetItem.fromJson(Map<String, dynamic> json) =>
       TenantFleetItem(
@@ -177,6 +179,7 @@ class TenantFleetItem {
         name: stringValue(json['name']),
         status: stringValue(json['status']),
         district: stringValue(json['district']),
+        country: stringValue(json['country']),
         health: stringValue(json['health']),
         healthReason: stringValue(json['healthReason']),
         subscriptionStatus: stringValue(json['subscriptionStatus']),
@@ -282,6 +285,10 @@ class SaccoPaymentAccountItem {
     required this.swiftCode,
     required this.instructions,
     required this.active,
+    required this.verificationStatus,
+    required this.bankDocumentPresent,
+    required this.bankDocumentOriginalName,
+    required this.reviewReason,
   });
   final String id;
   final String channel;
@@ -293,6 +300,10 @@ class SaccoPaymentAccountItem {
   final String swiftCode;
   final String instructions;
   final bool active;
+  final String verificationStatus;
+  final bool bankDocumentPresent;
+  final String bankDocumentOriginalName;
+  final String reviewReason;
 
   factory SaccoPaymentAccountItem.fromJson(Map<String, dynamic> json) =>
       SaccoPaymentAccountItem(
@@ -306,6 +317,15 @@ class SaccoPaymentAccountItem {
         swiftCode: stringValue(json['swiftCode']),
         instructions: stringValue(json['instructions']),
         active: json['active'] == true,
+        verificationStatus: stringValue(
+          json['verificationStatus'] ??
+              (stringValue(json['channel']) == 'bank'
+                  ? 'not_submitted'
+                  : 'confirmed'),
+        ),
+        bankDocumentPresent: json['bankDocumentPresent'] == true,
+        bankDocumentOriginalName: stringValue(json['bankDocumentOriginalName']),
+        reviewReason: stringValue(json['reviewReason']),
       );
 
   Map<String, dynamic> toJson({bool? activeOverride}) => {
@@ -684,6 +704,79 @@ class SmsInventorySummary {
           stringValue(json['settingsUpdatedAt']),
         ),
         settingsUpdatedBy: stringValue(json['settingsUpdatedBy']),
+      );
+}
+
+class ProprietorWalletSettings {
+  const ProprietorWalletSettings({
+    required this.provider,
+    required this.collectionPolicy,
+    required this.environment,
+    required this.baseUrl,
+    required this.currency,
+    required this.merchantName,
+    required this.consumerKeyConfigured,
+    required this.consumerSecretConfigured,
+    required this.ipnId,
+    required this.ipnUrl,
+    required this.callbackUrl,
+    required this.merchantKycStatus,
+    required this.merchantKycReference,
+    required this.merchantKycNote,
+    required this.merchantKycReviewedAt,
+    required this.merchantKycApproved,
+    required this.enabled,
+    required this.ready,
+    required this.missingSettings,
+  });
+
+  final String provider;
+  final String collectionPolicy;
+  final String environment;
+  final String baseUrl;
+  final String currency;
+  final String merchantName;
+  final bool consumerKeyConfigured;
+  final bool consumerSecretConfigured;
+  final String ipnId;
+  final String ipnUrl;
+  final String callbackUrl;
+  final String merchantKycStatus;
+  final String merchantKycReference;
+  final String merchantKycNote;
+  final DateTime? merchantKycReviewedAt;
+  final bool merchantKycApproved;
+  final bool enabled;
+  final bool ready;
+  final List<String> missingSettings;
+
+  factory ProprietorWalletSettings.fromJson(Map<String, dynamic> json) =>
+      ProprietorWalletSettings(
+        provider: stringValue(json['provider']),
+        collectionPolicy: stringValue(json['collectionPolicy']),
+        environment: stringValue(json['environment']),
+        baseUrl: stringValue(json['baseUrl']),
+        currency: stringValue(json['currency']),
+        merchantName: stringValue(json['merchantName']),
+        consumerKeyConfigured: json['consumerKeyConfigured'] == true,
+        consumerSecretConfigured: json['consumerSecretConfigured'] == true,
+        ipnId: stringValue(json['ipnId']),
+        ipnUrl: stringValue(json['ipnUrl']),
+        callbackUrl: stringValue(json['callbackUrl']),
+        merchantKycStatus: stringValue(json['merchantKycStatus']).isEmpty
+            ? 'not_submitted'
+            : stringValue(json['merchantKycStatus']),
+        merchantKycReference: stringValue(json['merchantKycReference']),
+        merchantKycNote: stringValue(json['merchantKycNote']),
+        merchantKycReviewedAt: DateTime.tryParse(
+          stringValue(json['merchantKycReviewedAt']),
+        ),
+        merchantKycApproved: json['merchantKycApproved'] == true,
+        enabled: json['enabled'] == true,
+        ready: json['ready'] == true,
+        missingSettings: (json['missingSettings'] as List? ?? const [])
+            .map((item) => '$item')
+            .toList(),
       );
 }
 
@@ -1296,4 +1389,284 @@ class PageResult<T> {
   final int page;
   final int totalPages;
   final int total;
+}
+
+class SaccoKycSummary {
+  const SaccoKycSummary({
+    required this.tenantId,
+    required this.saccoCode,
+    required this.name,
+    required this.lifecycleStatus,
+    required this.registrationNo,
+    required this.district,
+    required this.country,
+    required this.kycStatus,
+    required this.officialsAssigned,
+    required this.officialsRequired,
+    required this.leadersWithContact,
+    required this.registrationCertificatePresent,
+    required this.bylawsPresent,
+    required this.bankAccountPresent,
+    required this.bankConfirmationDocumentPresent,
+    required this.bankAccountInGroupName,
+    required this.totalMembers,
+    required this.verifiedMembers,
+    required this.pendingMembers,
+    required this.rejectedMembers,
+    required this.expiredMembers,
+    required this.missingGroupEvidence,
+  });
+
+  final String tenantId;
+  final String saccoCode;
+  final String name;
+  final String lifecycleStatus;
+  final String registrationNo;
+  final String district;
+  final String country;
+  final String kycStatus;
+  final int officialsAssigned;
+  final int officialsRequired;
+  final int leadersWithContact;
+  final bool registrationCertificatePresent;
+  final bool bylawsPresent;
+  final bool bankAccountPresent;
+  final bool bankConfirmationDocumentPresent;
+  final bool bankAccountInGroupName;
+  final int totalMembers;
+  final int verifiedMembers;
+  final int pendingMembers;
+  final int rejectedMembers;
+  final int expiredMembers;
+  final List<String> missingGroupEvidence;
+
+  factory SaccoKycSummary.fromJson(Map<String, dynamic> json) =>
+      SaccoKycSummary(
+        tenantId: stringValue(json['tenantId']),
+        saccoCode: stringValue(json['saccoCode']),
+        name: stringValue(json['name']),
+        lifecycleStatus: stringValue(json['lifecycleStatus']),
+        registrationNo: stringValue(json['registrationNo']),
+        district: stringValue(json['district']),
+        country: stringValue(json['country']),
+        kycStatus: stringValue(json['kycStatus']),
+        officialsAssigned: numberValue(json['officialsAssigned']).toInt(),
+        officialsRequired: numberValue(json['officialsRequired']).toInt(),
+        leadersWithContact: numberValue(
+          json['leadersWithContact'] ?? json['officialsAssigned'],
+        ).toInt(),
+        registrationCertificatePresent:
+            json['registrationCertificatePresent'] == true,
+        bylawsPresent: json['bylawsPresent'] == true,
+        bankAccountPresent: json['bankAccountPresent'] == true,
+        bankConfirmationDocumentPresent:
+            json['bankConfirmationDocumentPresent'] == true,
+        bankAccountInGroupName: json['bankAccountInGroupName'] == true,
+        totalMembers: numberValue(json['totalMembers']).toInt(),
+        verifiedMembers: numberValue(json['verifiedMembers']).toInt(),
+        pendingMembers: numberValue(json['pendingMembers']).toInt(),
+        rejectedMembers: numberValue(json['rejectedMembers']).toInt(),
+        expiredMembers: numberValue(json['expiredMembers']).toInt(),
+        missingGroupEvidence:
+            (json['missingGroupEvidence'] as List? ?? const [])
+                .map(stringValue)
+                .toList(),
+      );
+}
+
+class TenantKycDocumentItem {
+  const TenantKycDocumentItem({
+    required this.id,
+    required this.tenantId,
+    required this.documentType,
+    required this.originalName,
+    required this.contentType,
+    required this.verificationStatus,
+    required this.reviewReason,
+    required this.expired,
+  });
+
+  final String id;
+  final String tenantId;
+  final String documentType;
+  final String originalName;
+  final String contentType;
+  final String verificationStatus;
+  final String reviewReason;
+  final bool expired;
+
+  factory TenantKycDocumentItem.fromJson(Map<String, dynamic> json) =>
+      TenantKycDocumentItem(
+        id: stringValue(json['id']),
+        tenantId: stringValue(json['tenantId']),
+        documentType: stringValue(json['documentType']),
+        originalName: stringValue(json['originalName']),
+        contentType: stringValue(json['contentType']),
+        verificationStatus: stringValue(json['verificationStatus']),
+        reviewReason: stringValue(json['reviewReason']),
+        expired: json['expired'] == true,
+      );
+}
+
+class PlatformMemberKycItem {
+  const PlatformMemberKycItem({
+    required this.memberId,
+    required this.membershipNo,
+    required this.fullName,
+    required this.memberType,
+    required this.memberStatus,
+    required this.kycStatus,
+    required this.namePresent,
+    required this.identityDocumentPresent,
+    required this.phonePresent,
+    required this.emailPresent,
+    required this.contactPresent,
+    required this.missingEvidence,
+    required this.reviewedAt,
+    required this.reviewDueAt,
+    required this.joiningDate,
+  });
+
+  final String memberId;
+  final String membershipNo;
+  final String fullName;
+  final String memberType;
+  final String memberStatus;
+  final String kycStatus;
+  final bool namePresent;
+  final bool identityDocumentPresent;
+  final bool phonePresent;
+  final bool emailPresent;
+  final bool contactPresent;
+  final List<String> missingEvidence;
+  final DateTime? reviewedAt;
+  final DateTime? reviewDueAt;
+  final DateTime? joiningDate;
+
+  factory PlatformMemberKycItem.fromJson(
+    Map<String, dynamic> json,
+  ) => PlatformMemberKycItem(
+    memberId: stringValue(json['memberId'] ?? json['id']),
+    membershipNo: stringValue(json['membershipNo']),
+    fullName: stringValue(json['fullName']),
+    memberType: stringValue(json['memberType']),
+    memberStatus: stringValue(json['memberStatus'] ?? json['status']),
+    kycStatus: stringValue(json['kycStatus']),
+    namePresent:
+        json['namePresent'] == true || stringValue(json['fullName']).isNotEmpty,
+    identityDocumentPresent:
+        json['identityDocumentPresent'] == true ||
+        stringValue(json['nationalId']).isNotEmpty,
+    phonePresent:
+        json['phonePresent'] == true || stringValue(json['phone']).isNotEmpty,
+    emailPresent:
+        json['emailPresent'] == true || stringValue(json['email']).isNotEmpty,
+    contactPresent:
+        json['contactPresent'] == true ||
+        stringValue(json['phone']).isNotEmpty ||
+        stringValue(json['email']).isNotEmpty,
+    missingEvidence: json['missingEvidence'] is List
+        ? (json['missingEvidence'] as List).map(stringValue).toList()
+        : <String>[
+            if (stringValue(json['fullName']).isEmpty) 'Name',
+            if (stringValue(json['nationalId']).isEmpty)
+              'National ID or passport',
+            if (stringValue(json['phone']).isEmpty &&
+                stringValue(json['email']).isEmpty)
+              'Telephone or email',
+          ],
+    reviewedAt: DateTime.tryParse(stringValue(json['reviewedAt'])),
+    reviewDueAt: DateTime.tryParse(stringValue(json['reviewDueAt'])),
+    joiningDate: DateTime.tryParse(stringValue(json['joiningDate'])),
+  );
+}
+
+class PlatformRevenueReport {
+  const PlatformRevenueReport({
+    required this.from,
+    required this.to,
+    required this.total,
+    required this.lines,
+  });
+
+  final String from;
+  final String to;
+  final num total;
+  final List<PlatformRevenueLine> lines;
+
+  factory PlatformRevenueReport.fromJson(Map<String, dynamic> json) =>
+      PlatformRevenueReport(
+        from: stringValue(json['from']),
+        to: stringValue(json['to']),
+        total: numberValue(json['total']),
+        lines: (json['lines'] as List? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(PlatformRevenueLine.fromJson)
+            .toList(),
+      );
+}
+
+class PlatformRevenueLine {
+  const PlatformRevenueLine({
+    required this.tenantId,
+    required this.tenantName,
+    required this.revenueSource,
+    required this.paymentMode,
+    required this.paymentLine,
+    required this.depositCount,
+    required this.amount,
+  });
+
+  final String tenantId;
+  final String tenantName;
+  final String revenueSource;
+  final String paymentMode;
+  final String paymentLine;
+  final int depositCount;
+  final num amount;
+
+  factory PlatformRevenueLine.fromJson(Map<String, dynamic> json) =>
+      PlatformRevenueLine(
+        tenantId: stringValue(json['tenantId']),
+        tenantName: stringValue(json['tenantName']),
+        revenueSource: stringValue(json['revenueSource']),
+        paymentMode: stringValue(json['paymentMode']),
+        paymentLine: stringValue(json['paymentLine']),
+        depositCount: numberValue(json['depositCount']).toInt(),
+        amount: numberValue(json['amount']),
+      );
+}
+
+class PlatformFundDepositLine {
+  const PlatformFundDepositLine({
+    required this.tenantId,
+    required this.tenantName,
+    required this.fundName,
+    required this.productName,
+    required this.paymentMode,
+    required this.paymentLine,
+    required this.depositCount,
+    required this.amount,
+  });
+
+  final String tenantId;
+  final String tenantName;
+  final String fundName;
+  final String productName;
+  final String paymentMode;
+  final String paymentLine;
+  final int depositCount;
+  final num amount;
+
+  factory PlatformFundDepositLine.fromJson(Map<String, dynamic> json) =>
+      PlatformFundDepositLine(
+        tenantId: stringValue(json['tenantId']),
+        tenantName: stringValue(json['tenantName']),
+        fundName: stringValue(json['fundName']),
+        productName: stringValue(json['productName']),
+        paymentMode: stringValue(json['paymentMode']),
+        paymentLine: stringValue(json['paymentLine']),
+        depositCount: numberValue(json['depositCount']).toInt(),
+        amount: numberValue(json['amount']),
+      );
 }

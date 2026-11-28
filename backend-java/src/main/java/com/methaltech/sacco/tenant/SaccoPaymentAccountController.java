@@ -4,12 +4,17 @@ import com.methaltech.sacco.api.ApiErrorResponse;
 import com.methaltech.sacco.api.ApiResponse;
 import com.methaltech.sacco.identity.AuditService;
 import com.methaltech.sacco.identity.AuthService;
+import com.methaltech.sacco.member.DocumentStorageObject;
+import com.methaltech.sacco.member.DocumentStorageException;
+import com.methaltech.sacco.member.DocumentStorageService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -21,6 +26,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 /**
  * Management of payment/collection accounts. SACCO staff manage their own collection accounts;
@@ -39,16 +45,19 @@ class SaccoPaymentAccountController {
     private final TenantRepository tenantRepository;
     private final AuthService authService;
     private final AuditService auditService;
+    private final DocumentStorageService documentStorageService;
 
     SaccoPaymentAccountController(
             SaccoPaymentAccountRepository accountRepository,
             TenantRepository tenantRepository,
             AuthService authService,
-            AuditService auditService) {
+            AuditService auditService,
+            DocumentStorageService documentStorageService) {
         this.accountRepository = accountRepository;
         this.tenantRepository = tenantRepository;
         this.authService = authService;
         this.auditService = auditService;
+        this.documentStorageService = documentStorageService;
     }
 
     @GetMapping
@@ -170,6 +179,123 @@ class SaccoPaymentAccountController {
         return ResponseEntity.noContent().build();
     }
 
+    @PostMapping(path = "/{accountId}/bank-document", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    ResponseEntity<?> submitBankDocument(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @RequestParam(name = "tenantId", required = false) String requestedTenantId,
+            @PathVariable String accountId,
+            @RequestParam("file") MultipartFile file,
+            HttpServletRequest request) {
+        AuthService.CurrentSession currentSession = authService.currentSession(authorization);
+        if (currentSession == null) return authService.authRequired();
+        if (!authService.hasPermission(currentSession.user(), "tenants:manage")) {
+            return authService.permissionRequired("tenants:manage");
+        }
+        String tenantId = resolveTenant(currentSession, requestedTenantId);
+        if (tenantId == null) return tenantRequired();
+        SaccoPaymentAccount account = accountRepository.findByIdAndTenantId(accountId, tenantId).orElse(null);
+        if (account == null) return notFound("PAYMENT_ACCOUNT_NOT_FOUND", "Collection account not found for this SACCO.");
+        if (!account.isBank()) return badRequest("BANK_ACCOUNT_REQUIRED", "Bank evidence can only be submitted for a bank account.");
+        ResponseEntity<?> invalid = validateBankDocument(file);
+        if (invalid != null) return invalid;
+        try {
+            String storageKey = documentStorageService.storeTenantEvidence(
+                    tenantId,
+                    "bank-account",
+                    accountId,
+                    file.getOriginalFilename(),
+                    file.getContentType(),
+                    file.getBytes());
+            account.submitBankDocument(storageKey, safeFilename(file.getOriginalFilename()), currentSession.user().getId());
+            SaccoPaymentAccount saved = accountRepository.save(account);
+            auditService.record(tenantId, currentSession.user(),
+                    "Submitted bank account evidence for proprietor review",
+                    "sacco_payment_account", accountId, request.getRemoteAddr());
+            return ResponseEntity.ok(ApiResponse.of(SaccoPaymentAccountResponse.from(saved)));
+        } catch (java.io.IOException exception) {
+            return badRequest("BANK_DOCUMENT_UNREADABLE", "The bank document could not be read.");
+        } catch (DocumentStorageException exception) {
+            return badRequest("BANK_DOCUMENT_REJECTED", exception.getMessage());
+        }
+    }
+
+    @GetMapping("/{accountId}/bank-document")
+    ResponseEntity<?> bankDocument(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @RequestParam(name = "tenantId", required = false) String requestedTenantId,
+            @PathVariable String accountId) {
+        AuthService.CurrentSession currentSession = authService.currentSession(authorization);
+        if (currentSession == null) return authService.authRequired();
+        if (!authService.hasPermission(currentSession.user(), "tenants:view")) {
+            return authService.permissionRequired("tenants:view");
+        }
+        String tenantId = resolveTenant(currentSession, requestedTenantId);
+        if (tenantId == null) return tenantRequired();
+        SaccoPaymentAccount account = accountRepository.findByIdAndTenantId(accountId, tenantId).orElse(null);
+        if (account == null) return notFound("PAYMENT_ACCOUNT_NOT_FOUND", "Collection account not found for this SACCO.");
+        if (account.getBankDocumentStorageKey() == null || account.getBankDocumentStorageKey().isBlank()) {
+            return notFound("BANK_DOCUMENT_NOT_FOUND", "No bank evidence document has been submitted.");
+        }
+        DocumentStorageObject document = documentStorageService.read(account.getBankDocumentStorageKey());
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(document.contentType()))
+                .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + safeFilename(account.getBankDocumentOriginalName()) + "\"")
+                .body(document.content());
+    }
+
+    @PatchMapping("/{accountId}/verification")
+    ResponseEntity<?> reviewBankAccount(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @RequestParam(name = "tenantId") String tenantId,
+            @PathVariable String accountId,
+            @RequestBody BankVerificationRequest body,
+            HttpServletRequest request) {
+        AuthService.CurrentSession currentSession = authService.currentSession(authorization);
+        if (currentSession == null) return authService.authRequired();
+        if (!authService.isPlatform(currentSession.user())
+                || !authService.hasPermission(currentSession.user(), "tenants:manage")) {
+            return authService.permissionRequired("tenants:manage");
+        }
+        SaccoPaymentAccount account = accountRepository.findByIdAndTenantId(accountId, tenantId).orElse(null);
+        if (account == null) return notFound("PAYMENT_ACCOUNT_NOT_FOUND", "Collection account not found for this SACCO.");
+        if (!account.isBank()) return badRequest("BANK_ACCOUNT_REQUIRED", "Only bank accounts require proprietor confirmation.");
+        if (account.getBankDocumentStorageKey() == null || account.getBankDocumentStorageKey().isBlank()) {
+            return conflict("BANK_DOCUMENT_REQUIRED", "The SACCO must submit a bank document before review.");
+        }
+        if (account.wasSubmittedBy(currentSession.user().getId())) {
+            return conflict("MAKER_CHECKER_REQUIRED", "The user who submitted bank evidence cannot review it.");
+        }
+        String status = body.status() == null ? "" : body.status().trim().toLowerCase();
+        if (!Set.of("confirmed", "rejected").contains(status)) {
+            return badRequest("INVALID_BANK_VERIFICATION", "Status must be confirmed or rejected.");
+        }
+        String reason = body.reason() == null ? "" : body.reason().trim();
+        if ("rejected".equals(status) && reason.isBlank()) {
+            return badRequest("BANK_REJECTION_REASON_REQUIRED", "A rejection reason is required.");
+        }
+        account.reviewBankDocument(status, reason, currentSession.user().getId());
+        SaccoPaymentAccount saved = accountRepository.save(account);
+        auditService.record(tenantId, currentSession.user(),
+                "Bank account evidence " + status + (reason.isBlank() ? "" : ": " + reason),
+                "sacco_payment_account", accountId, request.getRemoteAddr());
+        return ResponseEntity.ok(ApiResponse.of(SaccoPaymentAccountResponse.from(saved)));
+    }
+
+    private ResponseEntity<?> validateBankDocument(MultipartFile file) {
+        if (file == null || file.isEmpty()) return badRequest("BANK_DOCUMENT_REQUIRED", "Select a bank document.");
+        if (file.getSize() > 10L * 1024L * 1024L) return badRequest("BANK_DOCUMENT_TOO_LARGE", "Bank documents must not exceed 10 MB.");
+        String contentType = file.getContentType() == null ? "" : file.getContentType().toLowerCase();
+        if (!Set.of("application/pdf", "image/jpeg", "image/png", "image/webp").contains(contentType)) {
+            return badRequest("INVALID_BANK_DOCUMENT", "Upload a PDF, JPEG, PNG, or WebP bank document.");
+        }
+        return null;
+    }
+
+    private static String safeFilename(String value) {
+        String filename = value == null ? "bank-document" : value.replaceAll("[\\r\\n\\\"]", "").trim();
+        return filename.isBlank() ? "bank-document" : filename;
+    }
+
     private ResponseEntity<?> validate(Tenant tenant, String channel, PaymentAccountRequest body) {
         if (!CHANNELS.contains(channel)) {
             return badRequest("INVALID_COLLECTION_CHANNEL", "Channel must be 'mobile_money' or 'bank'.");
@@ -246,5 +372,8 @@ class SaccoPaymentAccountController {
             String swiftCode,
             String instructions,
             Boolean active) {
+    }
+
+    record BankVerificationRequest(String status, String reason) {
     }
 }

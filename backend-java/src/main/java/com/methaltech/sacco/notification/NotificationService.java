@@ -22,6 +22,8 @@ public class NotificationService {
     private final TenantMoneyFormatter moneyFormatter;
     private final StaffNotificationRecipientService staffNotificationRecipientService;
     private final NotificationChannelPreferenceService channelPreferenceService;
+    private final MemberSmsWalletService memberSmsWalletService;
+    private final SmsWalletService smsWalletService;
     private final List<NotificationProvider> providers;
     private final StaffPushNotifier staffPushNotifier;
 
@@ -40,6 +42,36 @@ public class NotificationService {
                 resourceType,
                 resourceId));
         createDeliveries(notification, member, title, message);
+        return notification;
+    }
+
+    public Notification notifyFundDepositPosted(
+            Member member,
+            String fundType,
+            BigDecimal amount,
+            String paymentMode,
+            String resourceType,
+            String resourceId) {
+        String saccoName = tenantService.findById(member.getTenantId())
+                .map(TenantResponse::name)
+                .filter(name -> !name.isBlank())
+                .orElse("Your SACCO");
+        String title = "Fund deposit received";
+        String message = "SACCO: " + saccoName
+                + ". Member: " + safe(member.getFullName())
+                + ". Fund: " + fundLabel(fundType)
+                + ". Amount: " + formattedAmount(member.getTenantId(), amount)
+                + ". Payment mode: " + paymentModeLabel(paymentMode) + ".";
+        Notification notification = notificationRepository.save(new Notification(
+                "notification_" + UUID.randomUUID(),
+                member.getTenantId(),
+                member.getId(),
+                "fund_deposit_received",
+                title,
+                message,
+                resourceType,
+                resourceId));
+        createFundDepositDeliveries(notification, member, title, message);
         return notification;
     }
 
@@ -108,6 +140,36 @@ public class NotificationService {
                 "loan",
                 loanId));
         createDeliveries(notification, applicant, title, message);
+        return notification;
+    }
+
+    public Notification notifyLoanArrears(
+            Member member,
+            String loanId,
+            BigDecimal arrearsAmount,
+            boolean guarantor,
+            String periodKey) {
+        String deduplicationKey = "loan-arrears:" + loanId + ":" + member.getId() + ":" + periodKey;
+        if (notificationRepository.existsByDeduplicationKey(deduplicationKey)) return null;
+        String title = guarantor ? "Guaranteed loan in arrears" : "Loan repayment overdue";
+        String message = guarantor
+                ? "A loan you guaranteed has overdue installments totaling "
+                        + formattedAmount(member.getTenantId(), arrearsAmount) + "."
+                : "Your loan has overdue installments totaling "
+                        + formattedAmount(member.getTenantId(), arrearsAmount)
+                        + ". Please contact your SACCO or make a repayment.";
+        Notification notification = new Notification(
+                "notification_" + UUID.randomUUID(),
+                member.getTenantId(),
+                member.getId(),
+                "loan_arrears",
+                title,
+                message,
+                "loan",
+                loanId);
+        notification.assignDeduplicationKey(deduplicationKey);
+        notification = notificationRepository.save(notification);
+        createDeliveries(notification, member, title, message);
         return notification;
     }
 
@@ -426,14 +488,45 @@ public class NotificationService {
                 .toList();
     }
 
+    public List<Notification> notifyEmailBroadcast(String tenantId, List<Member> recipients, String title, String message) {
+        NotificationProvider emailProvider = providers.stream()
+                .filter(provider -> "email".equals(provider.channel()))
+                .findFirst()
+                .orElse(null);
+        if (emailProvider == null) {
+            throw new NotificationProviderException("Email provider is not configured.");
+        }
+        return recipients.stream()
+                .filter(member -> "active".equalsIgnoreCase(member.getStatus()))
+                .filter(member -> emailProvider.enabledFor(member))
+                .map(member -> {
+                    String deliveryMessage = title + ": " + message;
+                    Notification notification = notificationRepository.save(new Notification(
+                            "notification_" + UUID.randomUUID(),
+                            tenantId,
+                            member.getId(),
+                            "sacco_email_broadcast",
+                            title,
+                            message,
+                            "sacco_email",
+                            null));
+                    NotificationSendResult result = send(emailProvider, member, title, deliveryMessage);
+                    createDelivery(notification, member, emailProvider.channel(), emailProvider.providerId(),
+                            emailProvider.recipient(member), result, deliveryMessage);
+                    return notification;
+                })
+                .toList();
+    }
+
     /**
      * Notifies the SACCO's elected leadership that the platform subscription is approaching expiry.
      * Delivery records include in-app plus configured SMS/email attempts so chairperson, secretary and
      * treasurer all receive the renewal warning before operations are affected.
      */
     public List<Notification> notifySubscriptionExpiring(String tenantId, java.time.LocalDate expiry) {
-        String title = "Subscription renewal due";
-        String message = "Your SACCO subscription expires on " + expiry + ". Renew to avoid service interruption.";
+        String saccoName = saccoName(tenantId);
+        String title = saccoName + " subscription renewal due";
+        String message = saccoName + " subscription expires on " + expiry + ". Renew to avoid service interruption.";
         return staffNotificationRecipientService.saccoSubscriptionLeadershipRecipients(tenantId).stream()
                 .map(recipient -> {
                     Notification notification = notificationRepository.save(new Notification(
@@ -446,7 +539,7 @@ public class NotificationService {
                             message,
                             "subscription",
                             tenantId));
-                    createStaffDeliveries(notification, recipient, title, message);
+                    createPlatformFundedSubscriptionDeliveries(notification, recipient, title, message);
                     return notification;
                 })
                 .toList();
@@ -454,8 +547,9 @@ public class NotificationService {
 
     /** Escalated dunning reminder once a SACCO subscription has lapsed (in the grace window before suspension). */
     public List<Notification> notifySubscriptionOverdue(String tenantId, java.time.LocalDate expiry) {
-        String title = "Subscription overdue - renew now";
-        String message = "Your SACCO subscription lapsed on " + expiry + ". Renew now to avoid suspension of write access.";
+        String saccoName = saccoName(tenantId);
+        String title = saccoName + " subscription overdue";
+        String message = saccoName + " subscription lapsed on " + expiry + ". Renew now to avoid suspension of write access.";
         return staffNotificationRecipientService.saccoSubscriptionLeadershipRecipients(tenantId).stream()
                 .map(recipient -> {
                     Notification notification = notificationRepository.save(new Notification(
@@ -468,7 +562,7 @@ public class NotificationService {
                             message,
                             "subscription",
                             tenantId));
-                    createStaffDeliveries(notification, recipient, title, message);
+                    createPlatformFundedSubscriptionDeliveries(notification, recipient, title, message);
                     return notification;
                 })
                 .toList();
@@ -514,6 +608,59 @@ public class NotificationService {
                 message,
                 resourceType,
                 resourceId));
+        deliveryRepository.save(new NotificationDelivery(
+                "delivery_" + UUID.randomUUID(),
+                tenantId,
+                notification.getId(),
+                null,
+                userId,
+                "in_app",
+                "tereka_online",
+                recipient == null || recipient.isBlank() ? userId : recipient,
+                message));
+        return notification;
+    }
+
+    public Notification notifyStaffWorkflowAlert(
+            String tenantId,
+            String userId,
+            String recipient,
+            String eventType,
+            String title,
+            String message,
+            String resourceType,
+            String resourceId) {
+        return notifyStaffWorkflowAlert(tenantId, userId, recipient, eventType, title, message,
+                resourceType, resourceId, null);
+    }
+
+    public Notification notifyStaffWorkflowAlert(
+            String tenantId,
+            String userId,
+            String recipient,
+            String eventType,
+            String title,
+            String message,
+            String resourceType,
+            String resourceId,
+            String deduplicationKey) {
+        if (deduplicationKey != null && notificationRepository.existsByDeduplicationKey(deduplicationKey)) {
+            return null;
+        }
+        Notification notification = notificationRepository.save(new Notification(
+                "notification_" + UUID.randomUUID(),
+                tenantId,
+                null,
+                userId,
+                eventType,
+                title,
+                message,
+                resourceType,
+                resourceId));
+        if (deduplicationKey != null) {
+            notification.assignDeduplicationKey(deduplicationKey);
+            notification = notificationRepository.save(notification);
+        }
         deliveryRepository.save(new NotificationDelivery(
                 "delivery_" + UUID.randomUUID(),
                 tenantId,
@@ -686,6 +833,95 @@ public class NotificationService {
                 });
     }
 
+    private void createFundDepositDeliveries(
+            Notification notification, Member member, String title, String message) {
+        java.util.Set<String> channels = channelPreferenceService.memberDepositChannels(
+                member.getTenantId(), member.getId());
+        for (String channel : channels) {
+            providers.stream()
+                    .filter(provider -> channel.equals(provider.channel()))
+                    .filter(provider -> provider.enabledFor(member))
+                    .findFirst()
+                    .ifPresent(provider -> {
+                        String deliveryMessage = "email".equals(channel) ? title + ": " + message : message;
+                        NotificationSendResult result = "sms".equals(channel)
+                                ? sendCreditedFundDepositSms(notification, member, provider, title, deliveryMessage)
+                                : send(provider, member, title, deliveryMessage);
+                        createDelivery(
+                                notification,
+                                member,
+                                channel,
+                                provider.providerId(),
+                                provider.recipient(member),
+                                result,
+                                deliveryMessage);
+                    });
+        }
+    }
+
+    private NotificationSendResult sendCreditedFundDepositSms(
+            Notification notification,
+            Member member,
+            NotificationProvider provider,
+            String title,
+            String message) {
+        int credits = SmsMessageSegments.count(message);
+        if (credits <= 0) return NotificationSendResult.failed("SMS message is empty.");
+        int balance = memberSmsWalletService.balance(member.getTenantId(), member.getId());
+        if (balance < credits) {
+            return NotificationSendResult.failed(
+                    "Insufficient member SMS credits. Required " + credits + ", available " + balance + ".");
+        }
+        String reference = notification.getId();
+        try {
+            memberSmsWalletService.debit(
+                    member.getTenantId(),
+                    member.getId(),
+                    credits,
+                    reference,
+                    "Fund deposit SMS notification");
+            NotificationSendResult result = send(provider, member, title, message);
+            if (!"sent".equalsIgnoreCase(result.status())) {
+                memberSmsWalletService.refund(
+                        member.getTenantId(),
+                        member.getId(),
+                        credits,
+                        reference,
+                        "Refund for failed fund deposit SMS notification");
+            }
+            return result;
+        } catch (RuntimeException exception) {
+            return NotificationSendResult.failed(exception.getMessage());
+        }
+    }
+
+    private String fundLabel(String fundType) {
+        if (fundType == null || fundType.isBlank()) return "Fund deposit";
+        return switch (fundType.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "savings_deposit" -> "Savings";
+            case "share_purchase" -> "Shares";
+            case "welfare_contribution" -> "Welfare";
+            default -> {
+                String value = fundType.trim().replaceAll("(?i)_contribution$", "").replace('_', ' ');
+                yield value.isBlank()
+                        ? "Fund deposit"
+                        : Character.toUpperCase(value.charAt(0)) + value.substring(1);
+            }
+        };
+    }
+
+    private String paymentModeLabel(String paymentMode) {
+        if (paymentMode == null || paymentMode.isBlank()) return "Unknown";
+        String normalized = paymentMode.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("cash".equals(normalized)) return "Cash";
+        if (normalized.contains("mobile") || normalized.contains("mtn")
+                || normalized.contains("airtel") || normalized.contains("mpesa")) {
+            return "Mobile money";
+        }
+        String value = normalized.replace('_', ' ');
+        return Character.toUpperCase(value.charAt(0)) + value.substring(1);
+    }
+
     private NotificationSendResult send(NotificationProvider provider, Member member, String title, String message) {
         try {
             return provider.send(member, title, message);
@@ -765,6 +1001,77 @@ public class NotificationService {
                             result,
                             deliveryMessage));
                 });
+    }
+
+    private void createPlatformFundedSubscriptionDeliveries(
+            Notification notification,
+            com.methaltech.sacco.identity.StaffNotificationRecipient recipient,
+            String title,
+            String message) {
+        deliveryRepository.save(new NotificationDelivery(
+                "delivery_" + UUID.randomUUID(),
+                notification.getTenantId(),
+                notification.getId(),
+                null,
+                recipient.userId(),
+                "in_app",
+                "tereka_online",
+                recipient.userId(),
+                message));
+
+        providers.stream()
+                .filter(provider -> "email".equals(provider.channel()) || "sms".equals(provider.channel()))
+                .filter(provider -> channelPreferenceService.saccoChannelEnabled(notification.getTenantId(), provider.channel()))
+                .filter(provider -> {
+                    String target = "email".equals(provider.channel()) ? recipient.email() : recipient.phone();
+                    return provider.enabledForRecipient(target);
+                })
+                .forEach(provider -> {
+                    String target = "email".equals(provider.channel()) ? recipient.email() : recipient.phone();
+                    String deliveryMessage = "email".equals(provider.channel()) ? title + ": " + message : message;
+                    NotificationSendResult result;
+                    String smsReference = "subscription-reminder:" + notification.getId() + ":" + recipient.userId();
+                    int smsUnits = "sms".equals(provider.channel()) ? SmsMessageSegments.count(deliveryMessage) : 0;
+                    if (smsUnits > 0) {
+                        try {
+                            smsWalletService.debit(
+                                    "tenant_platform",
+                                    smsUnits,
+                                    smsReference,
+                                    "Proprietor-funded SACCO subscription expiry notification");
+                            result = sendTo(provider, target, title, deliveryMessage);
+                            if (!"sent".equalsIgnoreCase(result.status())) {
+                                smsWalletService.refund(
+                                        "tenant_platform",
+                                        smsUnits,
+                                        smsReference,
+                                        "Refund failed SACCO subscription expiry notification");
+                            }
+                        } catch (RuntimeException exception) {
+                            result = NotificationSendResult.failed(exception.getMessage());
+                        }
+                    } else {
+                        result = sendTo(provider, target, title, deliveryMessage);
+                    }
+                    deliveryRepository.save(new NotificationDelivery(
+                            "delivery_" + UUID.randomUUID(),
+                            notification.getTenantId(),
+                            notification.getId(),
+                            null,
+                            recipient.userId(),
+                            provider.channel(),
+                            provider.providerId(),
+                            target,
+                            result,
+                            deliveryMessage));
+                });
+    }
+
+    private String saccoName(String tenantId) {
+        return tenantService.findById(tenantId)
+                .map(TenantResponse::name)
+                .filter(name -> name != null && !name.isBlank())
+                .orElse("Your SACCO");
     }
 
     private void createDelivery(Notification notification, Member member, String channel, String providerId, String recipient, NotificationSendResult result, String message) {

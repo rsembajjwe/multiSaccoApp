@@ -30,6 +30,10 @@ class SaccoSmsBroadcastService {
     }
 
     SendResult send(String tenantId, List<String> memberIds, String mode, String title, String body) {
+        return send(tenantId, memberIds, mode, title, body, false);
+    }
+
+    SendResult send(String tenantId, List<String> memberIds, String mode, String title, String body, boolean emailEnabled) {
         Preview preview = preview(tenantId, memberIds, mode, body);
         if (preview.recipients().isEmpty()) {
             throw new IllegalArgumentException("No members with phone numbers were found.");
@@ -54,16 +58,32 @@ class SaccoSmsBroadcastService {
         if (consumed < preview.requiredCredits()) {
             smsWalletService.refund(tenantId, preview.requiredCredits() - consumed, reference, "Unused SACCO SMS credits");
         }
-        return new SendResult(sent, consumed, smsWalletService.balance(tenantId));
+        int emailRecipients = 0;
+        if (emailEnabled) {
+            List<Member> emailAudience = audience(tenantId, memberIds).stream()
+                    .filter(member -> "active".equalsIgnoreCase(member.getStatus()))
+                    .filter(member -> member.getEmail() != null && !member.getEmail().isBlank())
+                    .toList();
+            Map<String, String> emailMessages = messages(tenantId, emailAudience, mode, body);
+            for (Member recipient : emailAudience) {
+                emailRecipients += notificationService.notifyEmailBroadcast(
+                        tenantId, List.of(recipient), title, emailMessages.get(recipient.getId())).size();
+            }
+        }
+        return new SendResult(sent, consumed, smsWalletService.balance(tenantId), emailRecipients);
     }
 
-    private List<Member> recipients(String tenantId, List<String> memberIds) {
+    private List<Member> audience(String tenantId, List<String> memberIds) {
         List<Member> candidates = memberIds == null || memberIds.isEmpty()
                 ? memberRepository.findByTenantIdOrderByMembershipNoAsc(tenantId)
                 : memberRepository.findAllById(memberIds).stream()
                         .filter(member -> tenantId.equals(member.getTenantId()))
                         .toList();
-        return candidates.stream()
+        return candidates;
+    }
+
+    private List<Member> recipients(String tenantId, List<String> memberIds) {
+        return audience(tenantId, memberIds).stream()
                 .filter(member -> member.getPhone() != null && !member.getPhone().isBlank())
                 .toList();
     }
@@ -91,6 +111,9 @@ class SaccoSmsBroadcastService {
     record Preview(List<Member> recipients, Map<String, String> messages, int requiredCredits, int availableCredits) {
     }
 
-    record SendResult(int recipients, int creditsUsed, int smsBalance) {
+    record SendResult(int recipients, int creditsUsed, int smsBalance, int emailRecipients) {
+        SendResult(int recipients, int creditsUsed, int smsBalance) {
+            this(recipients, creditsUsed, smsBalance, 0);
+        }
     }
 }

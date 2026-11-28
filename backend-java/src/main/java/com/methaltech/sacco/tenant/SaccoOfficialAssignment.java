@@ -17,6 +17,7 @@ import java.time.Instant;
 public class SaccoOfficialAssignment {
 
     public static final String CHAIRPERSON = "chairperson";
+    public static final String VICE_CHAIRPERSON = "vice-chairperson";
     public static final String SECRETARY = "secretary";
     public static final String TREASURER = "treasurer";
 

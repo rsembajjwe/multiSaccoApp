@@ -14,14 +14,43 @@ The login screen includes demo account buttons for development/demo testing. The
 Staff users see only records for their SACCO unless they are platform administrators.
 Platform administrators can also be limited by assigned platform roles and permissions.
 
+Member and staff lifecycle changes are deliberate actions:
+
+- Editing a member profile cannot activate, suspend, or deactivate the membership.
+- Use the separate member status action to confirm and audit a membership status change.
+- Linking a staff account never changes membership status automatically.
+- Activate the membership first before linking or activating its staff account.
+- Deployments and application restarts do not change live membership, staff, or fund records.
+
+## Complimentary Access
+
+In the proprietor app, open **Billing** to grant temporary free access. This action requires the
+`subscriptions:manage` permission.
+
+- On a SACCO subscription card, select **Free month** to add 30 days or **Custom extension** to add 1-365 days.
+- Under **Complimentary member access**, select the SACCO and an active member, then enter 1-365 days.
+- Enter a reason for every grant. The system records the operator, reason, grant time, and resulting expiry in the audit trail.
+- A member grant does not mark the UGX 5,000 annual subscription as paid and does not create revenue.
+- Member access cannot continue beyond the SACCO's own active subscription expiry.
+- Suspended, inactive, and exited members are excluded from the member selector.
+
 ## Member Management
 
 Use **Members** to register and maintain member records.
 
-- Create a member with branch, membership number, contact details, KYC status, and opening balances.
+- Create a member with branch, membership number, contact details, and identity number. New members enter `pending_verification`.
 - Update member status when a member is approved, suspended, activated, or exited.
-- Add member documents for KYC and supporting files.
-- Add next-of-kin contacts and beneficiaries during onboarding.
+- Member identity-document upload is optional. Retain a copy only where the SACCO's lawful policy requires it; if a file is uploaded, resolve its review before approving KYC.
+- A pending membership becomes active automatically when final KYC verification succeeds. Suspended, exited, or otherwise restricted memberships are never reactivated automatically.
+- Have a different authorised user inspect the original identity document and complete every manual verification check: consent, member presence (in person or live video), original document inspection, matching identity details, and photo match. Never ask for or record a PIN, fingerprint, or other biometric.
+- Complete the member-level KYC decision only after independently reviewing the verified evidence. Rejections and expiries require reasons.
+- Under SACCO setup, upload both the registration certificate and SACCO bylaws. Each document requires independent Proprietor verification; a local-authority letter is supporting evidence only and cannot replace either mandatory document.
+- Registration-certificate uploads require the certificate number, issuing authority, and issue date. PDF, JPEG, PNG, and WebP evidence is supported. Staff can preview submitted evidence before review.
+- Uploading a replacement certificate or bylaws supersedes every earlier version immediately. The SACCO remains unready until the Proprietor verifies the replacement. Expired evidence never satisfies activation readiness, and the submitting staff user receives a deduplicated reminder before dated evidence expires.
+- Under SACCO setup, post the bank account held in the group's name and upload a bank statement, account confirmation letter, or equivalent bank-issued image. The account remains pending until the Proprietor confirms it; rejected evidence must be corrected and resubmitted.
+- The Organization KYC screen displays one readiness checklist covering organization documents, required officials and their KYC, and bank-confirmation requirements. Submitters receive an in-app notification when evidence is verified or rejected.
+- Add one or more next-of-kin contacts during onboarding and identify the primary emergency contact.
+- Add beneficiaries with percentage allocations. The Staff app shows the allocated and remaining percentages and prevents the combined allocation from exceeding 100%.
 - Download the member import template before preparing bulk uploads.
 
 Member balances are updated by posted financial transactions and loan repayments, not by editing the member record directly.
@@ -35,9 +64,14 @@ Supported transaction types include:
 - Savings deposits.
 - Share purchases.
 - Welfare contributions.
+- Contributions to any other active SACCO fund configured under Fund Types.
 - Withdrawals.
 
-New transactions are submitted as `pending_approval`. They do not change balances until approved by an authorized checker.
+Only the Treasurer can post SACCO funds. In the Staff app, open **Transactions**, choose **New > Financial contribution**, select the member and contribution fund, enter the cash amount and narration, then confirm the posting. The member's fund balance and the Treasurer's cash book update atomically, and the app displays a receipt that can be copied for the member.
+
+Use the **Contributions** transaction filter to review savings, shares, welfare, and custom-fund contributions together. Mobile-money contribution capture remains disabled until provider configuration is completed.
+
+Cash contributions post immediately under the Treasurer's authority. Non-cash transactions that use maker-checker remain `pending_approval` and do not change balances until approved by an authorized checker.
 
 ## Approvals
 
@@ -51,7 +85,7 @@ Use **Approvals** to review pending financial postings.
 
 Posted transactions can produce receipt details for member confirmation.
 
-Member statements show posted movements with running savings, shares, and welfare balances. Use the CSV export text when a member needs a portable copy.
+Member statements show posted movements with running savings, shares, and welfare balances. Portable member reports are generated as formatted A4 PDF files.
 
 If a posted transaction is wrong, create a reversal. A reversal creates a new posted correcting entry and references the original transaction. The original transaction remains in the audit trail.
 
@@ -68,7 +102,46 @@ Use **Loans** to submit, review, approve, disburse, and repay member loans.
 
 The backend rejects overpayments, duplicate repayment references, and disbursements before approval.
 
+Before approval, a Loans Officer records a credit appraisal with the recommended amount, term, and affordability notes. The same officer cannot approve that loan. Approval enforces the SACCO's configured DSR limit and single, dual, or committee signature threshold. Configure these controls under **SACCO setup > Loan credit policy**.
+
 ## Reports
+
+In the Staff app dashboard, expand **Oversight** and open **Reports**. The
+**Reports** tab provides the SACCO summary with **Export A4 PDF** and **Export
+Excel (.xlsx)** actions. Generated files open in the device share/save sheet.
+Use **Regulatory** or **Open regulatory report** for the supervisory snapshot.
+The **Fund deposits by payment mode** section groups every posted, non-reversed
+deposit by fund source and product, then by Cash, Mobile Money, Bank, or Payroll.
+Mobile Money is split further into the provider line, including MTN and Airtel.
+The same breakdown is included in the A4 PDF and Excel summary exports.
+
+In the Proprietor app, open **Business reports > Deposits**. **Platform revenue
+deposits** separates Subscription and SMS revenue by payment mode and provider.
+**SACCO fund deposits** shows the corresponding fund/product collection split
+for every SACCO. Subscription expiry SMS notifications name the affected SACCO
+and consume SMS units from the proprietor platform wallet; failed sends are
+refunded to that wallet.
+The **Fund deposits by payment mode** section groups every posted, non-reversed
+deposit by fund source and product, then by Cash, Mobile Money, Bank, or Payroll.
+Mobile Money is split further into the provider line, including MTN and Airtel.
+The same breakdown is included in the A4 PDF and Excel summary exports.
+
+In the Proprietor app, open **Business reports > Deposits**. **Platform revenue
+deposits** separates Subscription and SMS revenue by payment mode and provider.
+**SACCO fund deposits** shows the corresponding fund/product collection split
+for every SACCO. Subscription expiry SMS notifications name the affected SACCO
+and consume SMS units from the proprietor platform wallet; failed sends are
+refunded to that wallet.
+
+For member-specific reports, open **Members**, select the member, and choose
+**Member reports**. Authorized staff can export:
+
+- A member summary showing total savings, every fund-type balance, outstanding
+  loan balance, guaranteed-loan liabilities, and total exposure.
+- A selected-month savings report showing opening balance, deposits,
+  withdrawals, closing balance, and each savings transaction.
+- Detailed loan payment history showing every loan and chronological repayment
+  transactions with references, channels, amounts, and statuses.
 
 Use **Reports** for:
 
@@ -84,11 +157,35 @@ Use **Reports** for:
 - Mobile-money callbacks.
 - Notification deliveries.
 
+### Reconcile statement activity
+
+1. Open **Payments > Reconciliation**. Staff with view access can review coverage, matches, and exceptions.
+2. A Treasurer uses **Import line** to record the exact statement reference, signed amount, channel, date, and description. Positive amounts are receipts; negative amounts are withdrawals or charges.
+3. In **Exceptions**, use **Attribute account** to confirm the suggested SACCO collection account or select another active SACCO bank account.
+4. Refresh the report. The system matches only when tenant, cash account, reference, and signed amount agree; unresolved statement and ledger lines remain visible.
+5. Do not force or delete mismatches. Correct the source evidence or post an auditable reversal or correction. Closed accounting periods and duplicate references are rejected by the backend.
+
 Closed accounting periods block ordinary postings, loan disbursements, repayments, expenses, assets, and statement imports for the closed date range.
+
+### Accounting operations
+
+From **Reports**, open **Accounting operations** to create and close monthly periods, register and value fixed assets, and run controlled CSV migration imports. Import Commit remains unavailable until the unchanged CSV passes a backend dry run.
+
+Fixed-asset lifecycle actions require a reason, effective date, and retry-safe idempotency key. Actions cannot be future-dated, backdated before purchase, inserted before a later lifecycle event, or posted into a closed period. Disposal proceeds require the receiving channel. Revalued and impaired assets continue prospective depreciation, and disposal journals derecognize gross cost, accumulated depreciation, impairment, and remaining revaluation reserve without deleting the asset history.
+
+## Subscription and SMS Web Portal
+
+Open `https://globalntereka.com/portal` to manage digital subscriptions and SMS credits.
+
+- **Proprietor:** sign in with platform credentials to review SACCO subscriptions, collect subscription balances and purchase SACCO or member SMS credits.
+- **SACCO:** sign in with the SACCO code and an authorized staff account to renew platform access, add paid member capacity and purchase SMS credits.
+- **Member:** sign in with the SACCO code and member credentials to purchase annual member access or personal SMS credits for yourself or another active member.
+- Pesapal checkout opens in a separate browser tab. Return to the portal and select **Refresh** after payment.
+- Mobile applications are consumption-only for these digital purchases: they display subscription and wallet status but do not initiate checkout.
 
 ## Member Portal
 
-Members can log in with their membership number, phone, or email. Seeded demo member accounts are disabled outside the development/demo profile; live members must use credentials issued during onboarding or password reset.
+Members can log in with their membership number, phone, or email. Any staff member whose member profile is linked to an active staff account may use the same staff email or phone and completed staff password in the Member app. Linking or activating an active staff account automatically activates the linked membership; suspend the staff account before suspending or deactivating that membership. Access remains tenant-scoped and is unavailable until the staff first-login password change is complete; MFA-protected staff credentials require a separate member password. Seeded demo member accounts are disabled outside the development/demo profile; live members must use credentials issued during onboarding or password reset.
 
 Members can:
 

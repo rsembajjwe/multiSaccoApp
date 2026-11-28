@@ -19,6 +19,10 @@ public record MemberSubscriptionResponse(
         LocalDate expiry,
         String lifecycleState,
         Long daysToExpiry,
+        LocalDate complimentaryAccessUntil,
+        String complimentaryReason,
+        String complimentaryGrantedBy,
+        Instant complimentaryGrantedAt,
         Instant createdAt,
         Instant updatedAt) {
 
@@ -44,6 +48,10 @@ public record MemberSubscriptionResponse(
                 expiry,
                 lifecycleState(subscription.getStatus(), daysToExpiry),
                 daysToExpiry,
+                subscription.getComplimentaryAccessUntil(),
+                subscription.getComplimentaryReason(),
+                subscription.getComplimentaryGrantedBy(),
+                subscription.getComplimentaryGrantedAt(),
                 subscription.getCreatedAt(),
                 subscription.getUpdatedAt());
     }

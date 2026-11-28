@@ -9,14 +9,17 @@ import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 @Component
 @ConditionalOnProperty(name = "sacco.reseed.two-saccos.enabled", havingValue = "true")
 class TwoSaccoReseedRunner implements ApplicationRunner {
 
     private static final Logger log = LoggerFactory.getLogger(TwoSaccoReseedRunner.class);
+    static final String REQUIRED_CONFIRMATION = "PURGE_ALL_BUT_TWO_SACCOS";
     private static final String EVENT_ID = "retain_two_community_groups_2026_v3";
     private static final String AZ_NAME = "A-Z Community Group";
     private static final String MUTWE_NAME = "Mutwe Community Group";
@@ -25,20 +28,28 @@ class TwoSaccoReseedRunner implements ApplicationRunner {
     private final TenantPurgeService tenantPurgeService;
     private final UserRepository userRepository;
     private final StaffOnboardingService onboardingService;
+    private final String confirmation;
 
     TwoSaccoReseedRunner(
             JdbcTemplate jdbcTemplate,
             TenantPurgeService tenantPurgeService,
             UserRepository userRepository,
-            StaffOnboardingService onboardingService) {
+            StaffOnboardingService onboardingService,
+            @Value("${sacco.reseed.two-saccos.confirmation:}") String confirmation) {
         this.jdbcTemplate = jdbcTemplate;
         this.tenantPurgeService = tenantPurgeService;
         this.userRepository = userRepository;
         this.onboardingService = onboardingService;
+        this.confirmation = confirmation;
     }
 
     @Override
+    @Transactional
     public void run(ApplicationArguments args) {
+        if (!REQUIRED_CONFIRMATION.equals(confirmation)) {
+            throw new IllegalStateException(
+                    "Two-SACCO reseed requires the exact operator confirmation " + REQUIRED_CONFIRMATION + ".");
+        }
         Integer pending = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM system_reseed_events WHERE id = ? AND status <> 'complete'",
                 Integer.class,

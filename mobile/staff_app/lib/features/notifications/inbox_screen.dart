@@ -108,21 +108,18 @@ class _NotificationTile extends ConsumerWidget {
                           ? Fmt.label(notification.eventType)
                           : notification.title,
                       style: TextStyle(
-                        fontWeight:
-                            unread ? FontWeight.w700 : FontWeight.w600,
+                        fontWeight: unread ? FontWeight.w700 : FontWeight.w600,
                         fontSize: 14.5,
                       ),
                     ),
                     if (notification.body.isNotEmpty) ...[
                       const SizedBox(height: 3),
                       Text(notification.body,
-                          style:
-                              const TextStyle(fontSize: 13, height: 1.3)),
+                          style: const TextStyle(fontSize: 13, height: 1.3)),
                     ],
                     const SizedBox(height: 6),
                     Text(Fmt.dateTime(notification.createdAt),
-                        style:
-                            TextStyle(fontSize: 11, color: scheme.outline)),
+                        style: TextStyle(fontSize: 11, color: scheme.outline)),
                   ],
                 ),
               ),

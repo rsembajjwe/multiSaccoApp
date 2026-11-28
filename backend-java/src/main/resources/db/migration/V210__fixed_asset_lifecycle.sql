@@ -1,0 +1,5 @@
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS current_value_override NUMERIC(19,2);
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS last_maintenance_at DATE;
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS maintenance_notes TEXT;
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS disposed_at DATE;
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS disposal_proceeds NUMERIC(19,2);

@@ -38,8 +38,9 @@ class OperationsController {
             @RequestParam(name = "tenantId", required = false) String requestedTenantId) {
         AuthService.CurrentSession currentSession = authService.currentSession(authorization);
         if (currentSession == null) return authService.authRequired();
-        if (!authService.hasPermission(currentSession.user(), "operations:view")) {
-            return authService.permissionRequired("operations:view");
+        if (!authService.hasPermission(currentSession.user(), "operations:view")
+                && !authService.hasPermission(currentSession.user(), "reports:view")) {
+            return authService.permissionRequired("operations:view or reports:view");
         }
 
         String tenantId = tenantScope(currentSession, requestedTenantId);
@@ -72,10 +73,13 @@ class OperationsController {
                 : 0L);
 
         java.util.Map<String, Object> financials = new java.util.LinkedHashMap<>();
-        financials.put("totalSavings", sum("SELECT COALESCE(SUM(savings_balance), 0) FROM members", tenantId));
-        financials.put("totalShares", sum("SELECT COALESCE(SUM(shares_balance), 0) FROM members", tenantId));
-        financials.put("totalWelfare", sum("SELECT COALESCE(SUM(welfare_balance), 0) FROM members", tenantId));
-        financials.put("memberFunds", memberFunds(tenantId));
+        List<Map<String, Object>> memberFunds = memberFunds(tenantId);
+        financials.put("totalSavings", fundBalance(memberFunds, "savings"));
+        financials.put("totalShares", fundBalance(memberFunds, "shares"));
+        financials.put("totalWelfare", fundBalance(memberFunds, "welfare"));
+        financials.put("cashOnHand", sum("SELECT COALESCE(SUM(CASE WHEN direction = 'in' THEN amount ELSE -amount END), 0) FROM treasury_cash_entries", tenantId));
+        financials.put("memberFunds", memberFunds);
+        financials.put("loanTaken", sum("SELECT COALESCE(SUM(amount), 0) FROM loans WHERE status NOT IN ('closed', 'rejected')", tenantId));
         financials.put("loanPortfolio", sum("SELECT COALESCE(SUM(balance), 0) FROM loans WHERE status NOT IN ('closed', 'rejected')", tenantId));
         if (!platformWide && tenantId != null) {
             financials.put("smsBalance", smsWalletService.balance(tenantId));
@@ -146,11 +150,14 @@ class OperationsController {
     private List<Map<String, Object>> memberFunds(String tenantId) {
         String sql = """
                 SELECT ft.code, ft.name, ft.basis, ft.is_system,
-                       COALESCE(SUM(mfb.balance), 0) AS balance
+                       COALESCE(SUM(CASE ft.code
+                           WHEN 'savings' THEN member.savings_balance
+                           WHEN 'shares' THEN member.shares_balance
+                           WHEN 'welfare' THEN member.welfare_balance
+                           ELSE 0
+                       END), 0) AS balance
                 FROM sacco_fund_types ft
-                LEFT JOIN member_fund_balances mfb
-                  ON mfb.tenant_id = ft.tenant_id
-                 AND mfb.fund_code = ft.code
+                LEFT JOIN members member ON member.tenant_id = ft.tenant_id
                 WHERE ft.active = TRUE
                 """;
         if (tenantId != null) {
@@ -170,6 +177,14 @@ class OperationsController {
             fund.put("balance", rs.getBigDecimal("balance"));
             return fund;
         });
+    }
+
+    private java.math.BigDecimal fundBalance(List<Map<String, Object>> funds, String code) {
+        return funds.stream()
+                .filter(fund -> code.equals(fund.get("code")))
+                .map(fund -> (java.math.BigDecimal) fund.get("balance"))
+                .findFirst()
+                .orElse(java.math.BigDecimal.ZERO);
     }
 
     private String tenantScope(AuthService.CurrentSession currentSession, String requestedTenantId) {

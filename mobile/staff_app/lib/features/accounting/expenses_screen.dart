@@ -272,8 +272,8 @@ class _ExpenseSheetState extends ConsumerState<_ExpenseSheet> {
                 },
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(
-                    labelText: 'Amount', prefixText: 'UGX '),
+                decoration: InputDecoration(
+                    labelText: 'Amount', prefixText: '${Fmt.currency} '),
                 validator: (v) {
                   final n = num.tryParse((v ?? '').trim().replaceAll(',', ''));
                   return n == null || n <= 0 ? 'Enter a valid amount.' : null;

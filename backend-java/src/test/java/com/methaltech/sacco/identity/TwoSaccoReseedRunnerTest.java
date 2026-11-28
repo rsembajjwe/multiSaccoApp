@@ -41,7 +41,8 @@ class TwoSaccoReseedRunnerTest {
         when(onboardingService.reissueTemporaryPassword(any(User.class), eq("email")))
                 .thenAnswer(invocation -> invocation.getArgument(0));
 
-        new TwoSaccoReseedRunner(jdbcTemplate, purgeService, userRepository, onboardingService).run(null);
+        new TwoSaccoReseedRunner(jdbcTemplate, purgeService, userRepository, onboardingService,
+                TwoSaccoReseedRunner.REQUIRED_CONFIRMATION).run(null);
 
         verify(purgeService).purgeTenantsForReseed(List.of("tenant_old"));
         verify(onboardingService, times(7)).reissueTemporaryPassword(any(User.class), eq("email"));
@@ -59,7 +60,8 @@ class TwoSaccoReseedRunnerTest {
         StaffOnboardingService onboardingService = mock(StaffOnboardingService.class);
         when(jdbcTemplate.queryForObject(anyString(), eq(Integer.class), any())).thenReturn(0);
 
-        new TwoSaccoReseedRunner(jdbcTemplate, purgeService, userRepository, onboardingService).run(null);
+        new TwoSaccoReseedRunner(jdbcTemplate, purgeService, userRepository, onboardingService,
+                TwoSaccoReseedRunner.REQUIRED_CONFIRMATION).run(null);
 
         verify(purgeService, never()).purgeTenants(any());
         verify(onboardingService, never()).reissueTemporaryPassword(any(), anyString());
@@ -81,12 +83,28 @@ class TwoSaccoReseedRunnerTest {
                 .thenReturn(List.of("tenant_old"));
 
         assertThrows(IllegalStateException.class,
-                () -> new TwoSaccoReseedRunner(jdbcTemplate, purgeService, userRepository, onboardingService).run(null));
+                () -> new TwoSaccoReseedRunner(jdbcTemplate, purgeService, userRepository, onboardingService,
+                        TwoSaccoReseedRunner.REQUIRED_CONFIRMATION).run(null));
 
         verify(jdbcTemplate).update(
                 contains("status = 'failed'"),
                 eq("Could not purge all non-retained SACCOs."),
                 eq("retain_two_community_groups_2026_v3"));
+        verify(onboardingService, never()).reissueTemporaryPassword(any(), anyString());
+    }
+
+    @Test
+    void refusesToReadOrMutateDataWithoutExactOperatorConfirmation() {
+        JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
+        TenantPurgeService purgeService = mock(TenantPurgeService.class);
+        UserRepository userRepository = mock(UserRepository.class);
+        StaffOnboardingService onboardingService = mock(StaffOnboardingService.class);
+
+        assertThrows(IllegalStateException.class,
+                () -> new TwoSaccoReseedRunner(
+                        jdbcTemplate, purgeService, userRepository, onboardingService, "").run(null));
+
+        verify(purgeService, never()).purgeTenantsForReseed(any());
         verify(onboardingService, never()).reissueTemporaryPassword(any(), anyString());
     }
 

@@ -3,12 +3,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../providers.dart';
 
-import '../complaints/complaints_screen.dart';
 import '../dashboard/dashboard_screen.dart';
 import '../loans/loans_screen.dart';
 import '../messages/messages_screen.dart';
 import '../payments/payments_screen.dart';
 import '../profile/profile_screen.dart';
+import '../reports/reports_screen.dart';
 
 /// Tabbed shell that ties the member features together. Each tab keeps its own
 /// AppBar; an IndexedStack preserves each tab's scroll/state as you switch.
@@ -27,7 +27,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     LoansScreen(),
     PaymentsScreen(),
     MessagesScreen(),
-    ComplaintsScreen(),
+    ReportsScreen(),
     ProfileScreen(),
   ];
 
@@ -65,9 +65,9 @@ class _HomeShellState extends ConsumerState<HomeShell> {
               ),
               label: 'Inbox'),
           const NavigationDestination(
-              icon: Icon(Icons.report_gmailerrorred_outlined),
-              selectedIcon: Icon(Icons.report),
-              label: 'Complaints'),
+              icon: Icon(Icons.insights_outlined),
+              selectedIcon: Icon(Icons.insights),
+              label: 'Reports'),
           const NavigationDestination(
               icon: Icon(Icons.person_outline),
               selectedIcon: Icon(Icons.person),

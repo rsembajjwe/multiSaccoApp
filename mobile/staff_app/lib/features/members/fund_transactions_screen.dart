@@ -155,9 +155,8 @@ class _LineTile extends StatelessWidget {
     final credit = movement >= 0;
     final moveColor =
         credit ? const Color(0xFF15803D) : const Color(0xFFB91C1C);
-    final title = line.narration.isNotEmpty
-        ? line.narration
-        : Fmt.label(line.type);
+    final title =
+        line.narration.isNotEmpty ? line.narration : Fmt.label(line.type);
     return Card(
       margin: EdgeInsets.zero,
       child: Padding(
@@ -170,10 +169,8 @@ class _LineTile extends StatelessWidget {
                 color: moveColor.withValues(alpha: 0.13),
                 borderRadius: BorderRadius.circular(10),
               ),
-              child: Icon(
-                  credit ? Icons.south_west : Icons.north_east,
-                  color: moveColor,
-                  size: 18),
+              child: Icon(credit ? Icons.south_west : Icons.north_east,
+                  color: moveColor, size: 18),
             ),
             const SizedBox(width: 12),
             Expanded(

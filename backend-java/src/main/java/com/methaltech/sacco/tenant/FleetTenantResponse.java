@@ -62,7 +62,7 @@ record FleetTenantResponse(
         BigDecimal amount = subscription == null || subscription.getAmount() == null ? BigDecimal.ZERO : subscription.getAmount();
         BigDecimal paid = subscription == null || subscription.getPaid() == null ? BigDecimal.ZERO : subscription.getPaid();
         List<String> setupMissing = setupMissing(tenant, subscription, profile, assignedOffices);
-        int onboarding = Math.round(((8 - setupMissing.size()) * 100f) / 8);
+        int onboarding = Math.round(((9 - setupMissing.size()) * 100f) / 9);
         return new FleetTenantResponse(
                 tenant.getId(), tenant.getAbbreviation(), tenant.getName(), tenant.getStatus(),
                 tenant.getDistrict(), tenant.getCountry(), tenant.getPackageId(),
@@ -90,6 +90,7 @@ record FleetTenantResponse(
             missing.add("Active subscription or trial");
         }
         if (!assignedOffices.contains(SaccoOfficialAssignment.CHAIRPERSON)) missing.add("Chairperson assignment");
+        if (!assignedOffices.contains(SaccoOfficialAssignment.VICE_CHAIRPERSON)) missing.add("Vice Chairperson assignment");
         if (!assignedOffices.contains(SaccoOfficialAssignment.TREASURER)) missing.add("Treasurer assignment");
         if (!assignedOffices.contains(SaccoOfficialAssignment.SECRETARY)) missing.add("Secretary assignment");
         if (!"active".equals(tenant.getStatus())) missing.add("Active SACCO lifecycle");

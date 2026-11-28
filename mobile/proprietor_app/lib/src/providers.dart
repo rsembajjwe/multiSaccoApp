@@ -23,6 +23,12 @@ final platformRepositoryProvider = Provider(
 final fleetSummaryProvider = FutureProvider.autoDispose(
   (ref) => ref.watch(platformRepositoryProvider).summary(),
 );
+final platformRevenueDepositsProvider = FutureProvider.autoDispose(
+  (ref) => ref.watch(platformRepositoryProvider).revenueDeposits(),
+);
+final platformFundDepositsProvider = FutureProvider.autoDispose(
+  (ref) => ref.watch(platformRepositoryProvider).saccoFundDeposits(),
+);
 final fleetProvider = FutureProvider.autoDispose
     .family<PageResult<TenantFleetItem>, String>(
       (ref, search) =>
@@ -51,6 +57,28 @@ final smsSalesProvider = FutureProvider.autoDispose(
 final smsInventoryProvider = FutureProvider.autoDispose(
   (ref) => ref.watch(platformRepositoryProvider).smsInventory(),
 );
+final proprietorWalletSettingsProvider = FutureProvider.autoDispose(
+  (ref) => ref.watch(platformRepositoryProvider).proprietorWalletSettings(),
+);
+final platformKycSaccosProvider = FutureProvider.autoDispose(
+  (ref) => ref.watch(platformRepositoryProvider).platformKycSaccos(),
+);
+final tenantKycDocumentsProvider = FutureProvider.autoDispose
+    .family<List<TenantKycDocumentItem>, String>(
+      (ref, tenantId) =>
+          ref.watch(platformRepositoryProvider).tenantKycDocuments(tenantId),
+    );
+typedef PlatformKycMemberQuery = ({String tenantId, String search, int page});
+final platformKycMembersProvider = FutureProvider.autoDispose
+    .family<PageResult<PlatformMemberKycItem>, PlatformKycMemberQuery>(
+      (ref, query) => ref
+          .watch(platformRepositoryProvider)
+          .platformKycMembers(
+            tenantId: query.tenantId,
+            search: query.search,
+            page: query.page,
+          ),
+    );
 final smsBroadcastTenantsProvider = FutureProvider.autoDispose(
   (ref) => ref.watch(platformRepositoryProvider).tenants(),
 );

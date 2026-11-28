@@ -170,6 +170,20 @@ class UserControllerTest {
                 new UserController.UpdateUserStatusRequest(" SUSPENDED "), request).getStatusCode());
         assertEquals("suspended", target.getStatus());
 
+        Member suspendedMember = mock(Member.class);
+        when(suspendedMember.getStatus()).thenReturn("suspended");
+        when(memberRepository.findFirstByTenantIdAndLinkedUserId("tenant_one", "target"))
+                .thenReturn(Optional.of(suspendedMember));
+        assertError(controller.updateUserStatus("Bearer admin", "target",
+                new UserController.UpdateUserStatusRequest("active"), request),
+                HttpStatus.CONFLICT, "ACTIVE_MEMBERSHIP_REQUIRED");
+        assertEquals("suspended", target.getStatus());
+
+        when(suspendedMember.getStatus()).thenReturn("active");
+        assertEquals(HttpStatus.OK, controller.updateUserStatus("Bearer admin", "target",
+                new UserController.UpdateUserStatusRequest("active"), request).getStatusCode());
+        assertEquals("active", target.getStatus());
+
         assertEquals(HttpStatus.OK, controller.deleteUser("Bearer admin", "target", request).getStatusCode());
         assertEquals("deleted", target.getStatus());
     }
@@ -276,6 +290,7 @@ class UserControllerTest {
         when(member.getPhone()).thenReturn("+256700000001");
         when(member.getFullName()).thenReturn("Official Member");
         when(member.getMembershipNo()).thenReturn("TEN-001");
+        when(member.getStatus()).thenReturn("active");
         when(memberRepository.findById("member_one")).thenReturn(Optional.of(member));
         UserController.OfficialStaffAccessRequest body =
                 new UserController.OfficialStaffAccessRequest("member_one", "chairman");

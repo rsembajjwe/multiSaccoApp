@@ -208,7 +208,7 @@ class UserController {
         Member member = memberRepository.findById(body.memberId().trim()).orElse(null);
         if (office == null || member == null) {
             return ResponseEntity.badRequest()
-                    .body(ApiErrorResponse.of(400, "INVALID_OFFICIAL_MEMBER", "Select an assigned chairperson, secretary, or treasurer member."));
+                    .body(ApiErrorResponse.of(400, "INVALID_OFFICIAL_MEMBER", "Select an assigned chairperson, vice chairperson, secretary, or treasurer member."));
         }
         SaccoOfficialAssignment assignment = officialAssignmentRepository
                 .findByTenantIdAndOffice(member.getTenantId(), office)
@@ -221,6 +221,11 @@ class UserController {
         if (member.getEmail() == null || member.getEmail().isBlank()) {
             return ResponseEntity.badRequest()
                     .body(ApiErrorResponse.of(400, "OFFICIAL_EMAIL_REQUIRED", "Add an email address to the member before granting staff access."));
+        }
+        if (!"active".equals(member.getStatus())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiErrorResponse.of(409, "ACTIVE_MEMBERSHIP_REQUIRED",
+                            "Activate the membership explicitly before granting staff access."));
         }
         User user = member.getLinkedUserId() == null ? null : userRepository.findById(member.getLinkedUserId()).orElse(null);
         if (user == null) {
@@ -277,7 +282,7 @@ class UserController {
         Member member = memberRepository.findById(body.memberId().trim()).orElse(null);
         if (office == null || member == null) {
             return ResponseEntity.badRequest()
-                    .body(ApiErrorResponse.of(400, "INVALID_OFFICIAL_MEMBER", "Select a chairperson, secretary, or treasurer."));
+                    .body(ApiErrorResponse.of(400, "INVALID_OFFICIAL_MEMBER", "Select a chairperson, vice chairperson, secretary, or treasurer."));
         }
         SaccoOfficialAssignment assignment = officialAssignmentRepository
                 .findByTenantIdAndOffice(member.getTenantId(), office)
@@ -404,6 +409,16 @@ class UserController {
                     .body(ApiErrorResponse.of(400, "CANNOT_DISABLE_SELF", "You cannot disable your own active administrator account."));
         }
 
+        if ("active".equals(status)) {
+            Member linkedMember = memberRepository
+                    .findFirstByTenantIdAndLinkedUserId(targetUser.getTenantId(), targetUser.getId())
+                    .orElse(null);
+            if (linkedMember != null && !"active".equals(linkedMember.getStatus())) {
+                return ResponseEntity.status(HttpStatus.CONFLICT)
+                        .body(ApiErrorResponse.of(409, "ACTIVE_MEMBERSHIP_REQUIRED",
+                                "Activate the linked membership explicitly before activating this staff account."));
+            }
+        }
         targetUser.changeStatus(status);
         User savedUser = userRepository.save(targetUser);
         auditService.record(
@@ -801,16 +816,13 @@ class UserController {
     }
 
     private ResponseEntity<ApiErrorResponse> requireSaccoAdministratorForUserManagement(AuthService.CurrentSession currentSession) {
-        // The Chairperson is the SACCO administrator, so the Chairperson role (and the merged
-        // "SACCO Administrator / Chairperson" name) can manage staff alongside a legacy SACCO Administrator.
+        // The Chairperson is the SACCO tenant administrator.
         if (authService.isPlatform(currentSession.user())
-                || hasRole(currentSession.user(), "SACCO Administrator")
-                || hasRole(currentSession.user(), "Chairperson")
-                || hasRole(currentSession.user(), "SACCO Administrator / Chairperson")) {
+                || hasRole(currentSession.user(), "Chairperson")) {
             return null;
         }
         return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                .body(ApiErrorResponse.of(403, "SACCO_ADMIN_REQUIRED", "Only the SACCO Administrator (Chairperson) can manage SACCO staff access."));
+                .body(ApiErrorResponse.of(403, "SACCO_ADMIN_REQUIRED", "Only the Chairperson can manage SACCO staff access."));
     }
 
     private long activeSessionCount(String userId, Instant now) {
@@ -894,9 +906,14 @@ class UserController {
     }
 
     private String normalizeOfficialOffice(String office) {
-        String normalized = office == null ? "" : office.trim().toLowerCase();
+        String normalized = office == null ? "" : office.trim().toLowerCase().replace('_', '-');
         if ("chairman".equals(normalized)) return SaccoOfficialAssignment.CHAIRPERSON;
-        if (Set.of(SaccoOfficialAssignment.CHAIRPERSON, SaccoOfficialAssignment.SECRETARY, SaccoOfficialAssignment.TREASURER).contains(normalized)) return normalized;
+        if (Set.of("vice-chairman", "vice-chair").contains(normalized)) return SaccoOfficialAssignment.VICE_CHAIRPERSON;
+        if (Set.of(
+                SaccoOfficialAssignment.CHAIRPERSON,
+                SaccoOfficialAssignment.VICE_CHAIRPERSON,
+                SaccoOfficialAssignment.SECRETARY,
+                SaccoOfficialAssignment.TREASURER).contains(normalized)) return normalized;
         return null;
     }
 

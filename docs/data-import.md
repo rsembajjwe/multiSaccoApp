@@ -1,5 +1,11 @@
 # Pilot Data Import
 
+## Staff app workflow
+
+Open **Reports -> Accounting operations -> Imports**. Choose the import type, select a UTF-8 CSV or Excel workbook (maximum 5 MB), and select the worksheet when the workbook contains more than one populated sheet. Run **Validate** before **Commit**. Commit remains disabled until the exact current data has passed a backend dry run; any edit invalidates that validation.
+
+The Staff app exposes member, member metadata/KYC, opening balance, savings deposit, loan book, and historical loan repayment imports according to the signed-in user's permissions. Imports remain tenant-scoped and backend validation is authoritative.
+
 Phase 2 starts with member onboarding and opening balance imports for pilot SACCO setup. The goal is to let staff validate spreadsheet data before saving it, with no manual database edits.
 
 ## Excel Workbook Templates
@@ -19,6 +25,10 @@ Each workbook has:
 - `Guidance` sheet with the most important validation rules.
 
 The backend import APIs still accept JSON rows parsed from CSV. These workbooks are preparation aids for SACCO staff who prefer Excel before pasting/exporting CSV into the platform.
+
+## Bank statement reconciliation import
+
+Staff with `accounting:post` can open **Reconciliation** and select **Import file**. CSV and Excel files support `externalReference` (or `reference`), `amount`, `statementDate` (or `date`), `description`, and `channel`. Channel defaults to `bank`; date defaults to the import date. Amounts must be signed and non-zero. The app confirms the selected worksheet and row count before sending a maximum of 2,000 lines to the all-or-nothing batch endpoint.
 
 Regenerate and verify the workbooks with:
 

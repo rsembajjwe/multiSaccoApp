@@ -5,8 +5,8 @@ import 'package:intl/intl.dart';
 
 import '../../providers.dart';
 import '../../core/widgets/skeleton.dart';
-import '../../domain/models.dart';
 import '../payments/payments_screen.dart';
+import '../reports/reports_screen.dart';
 import '../transactions/transactions_screen.dart';
 import '../governance/meetings_screen.dart';
 
@@ -329,12 +329,18 @@ class _QuickActions extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
       child: Row(
         children: [
-          _action(context, Icons.add_circle_outline, 'Deposit',
-              () => openPaymentSheet(context,
-                  initialPurpose: PaymentPurpose.savings)),
-          _action(context, Icons.account_balance_outlined, 'Pay loan',
-              () => openPaymentSheet(context,
-                  initialPurpose: PaymentPurpose.loanRepayment)),
+          _action(
+              context,
+              Icons.history_outlined,
+              'Payments',
+              () => Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => const PaymentsScreen()))),
+          _action(
+              context,
+              Icons.insights_outlined,
+              'Reports',
+              () => Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => const ReportsScreen()))),
           _action(
               context,
               Icons.receipt_long_outlined,

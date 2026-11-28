@@ -21,8 +21,7 @@ class FinanceSourcesScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final async = ref.watch(fundingSourcesProvider);
     return Scaffold(
-      appBar:
-          embedded ? null : AppBar(title: const Text('Finance sources')),
+      appBar: embedded ? null : AppBar(title: const Text('Finance sources')),
       floatingActionButton: canManage
           ? FloatingActionButton.extended(
               icon: const Icon(Icons.add),
@@ -231,8 +230,7 @@ class _FinanceSourceSheetState extends ConsumerState<_FinanceSourceSheet> {
                 for (final e in _sourceTypes)
                   DropdownMenuItem(value: e.key, child: Text(e.value)),
               ],
-              onChanged:
-                  _busy ? null : (v) => setState(() => _sourceType = v!),
+              onChanged: _busy ? null : (v) => setState(() => _sourceType = v!),
             ),
             const SizedBox(height: 10),
             TextFormField(
@@ -240,8 +238,8 @@ class _FinanceSourceSheetState extends ConsumerState<_FinanceSourceSheet> {
               keyboardType:
                   const TextInputType.numberWithOptions(decimal: true),
               textInputAction: TextInputAction.next,
-              decoration: const InputDecoration(
-                  labelText: 'Amount', prefixText: 'UGX '),
+              decoration: InputDecoration(
+                  labelText: 'Amount', prefixText: '${Fmt.currency} '),
               validator: (v) {
                 final n = num.tryParse((v ?? '').trim().replaceAll(',', ''));
                 if (n == null || n <= 0) return 'Enter a valid amount.';
@@ -259,8 +257,8 @@ class _FinanceSourceSheetState extends ConsumerState<_FinanceSourceSheet> {
             TextFormField(
               controller: _reference,
               textInputAction: TextInputAction.next,
-              decoration: const InputDecoration(
-                  labelText: 'Reference (optional)'),
+              decoration:
+                  const InputDecoration(labelText: 'Reference (optional)'),
             ),
             const SizedBox(height: 10),
             InkWell(
@@ -272,9 +270,7 @@ class _FinanceSourceSheetState extends ConsumerState<_FinanceSourceSheet> {
                   suffixIcon: Icon(Icons.calendar_today_outlined, size: 18),
                 ),
                 child: Text(
-                  _dateReceived == null
-                      ? 'Not set'
-                      : Fmt.date(_dateReceived),
+                  _dateReceived == null ? 'Not set' : Fmt.date(_dateReceived),
                 ),
               ),
             ),

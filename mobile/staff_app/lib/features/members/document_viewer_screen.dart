@@ -6,6 +6,7 @@ import 'package:pdfx/pdfx.dart';
 
 import '../../core/format.dart';
 import '../../core/widgets/error_retry.dart';
+import '../../domain/models.dart';
 import '../../providers.dart';
 
 /// Views a member KYC document. Images render inline (pinch to zoom) and
@@ -36,30 +37,102 @@ class DocumentViewerScreen extends ConsumerWidget {
           detail: '$e',
           onRetry: () => ref.invalidate(memberDocumentContentProvider(key)),
         ),
-        data: (doc) {
-          if (doc.isImage) {
-            return InteractiveViewer(
-              minScale: 0.5,
-              maxScale: 5,
-              child: Center(
-                child: Image.memory(
-                  Uint8List.fromList(doc.bytes),
-                  fit: BoxFit.contain,
-                  errorBuilder: (_, __, ___) => const _Notice(
-                      icon: Icons.broken_image_outlined,
-                      text: 'This image could not be displayed.'),
-                ),
-              ),
-            );
-          }
-          if (doc.isPdf) {
-            return _PdfView(bytes: Uint8List.fromList(doc.bytes));
-          }
-          return const _Notice(
-              icon: Icons.description_outlined,
-              text: 'This document type can\'t be previewed in-app.');
-        },
+        data: (doc) => DocumentBytesView(document: doc),
       ),
+    );
+  }
+}
+
+class OrganizationKycDocumentViewerScreen extends ConsumerWidget {
+  const OrganizationKycDocumentViewerScreen({
+    super.key,
+    required this.documentId,
+    required this.title,
+  });
+
+  final String documentId;
+  final String title;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final async = ref.watch(organizationKycDocumentContentProvider(documentId));
+    return Scaffold(
+      appBar: AppBar(title: Text(title)),
+      backgroundColor: Colors.black,
+      body: async.when(
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (error, _) => ErrorRetry(
+          message: 'Could not load this organization document.',
+          detail: '$error',
+          onRetry: () => ref.invalidate(
+            organizationKycDocumentContentProvider(documentId),
+          ),
+        ),
+        data: (document) => DocumentBytesView(document: document),
+      ),
+    );
+  }
+}
+
+class BankKycDocumentViewerScreen extends ConsumerWidget {
+  const BankKycDocumentViewerScreen({
+    super.key,
+    required this.accountId,
+    required this.title,
+  });
+
+  final String accountId;
+  final String title;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final async = ref.watch(bankKycDocumentContentProvider(accountId));
+    return Scaffold(
+      appBar: AppBar(title: Text(title)),
+      backgroundColor: Colors.black,
+      body: async.when(
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (error, _) => ErrorRetry(
+          message: 'Could not load this bank document.',
+          detail: '$error',
+          onRetry: () =>
+              ref.invalidate(bankKycDocumentContentProvider(accountId)),
+        ),
+        data: (document) => DocumentBytesView(document: document),
+      ),
+    );
+  }
+}
+
+class DocumentBytesView extends StatelessWidget {
+  const DocumentBytesView({super.key, required this.document});
+
+  final DocumentBytes document;
+
+  @override
+  Widget build(BuildContext context) {
+    if (document.isImage) {
+      return InteractiveViewer(
+        minScale: 0.5,
+        maxScale: 5,
+        child: Center(
+          child: Image.memory(
+            Uint8List.fromList(document.bytes),
+            fit: BoxFit.contain,
+            errorBuilder: (_, __, ___) => const _Notice(
+              icon: Icons.broken_image_outlined,
+              text: 'This image could not be displayed.',
+            ),
+          ),
+        ),
+      );
+    }
+    if (document.isPdf) {
+      return _PdfView(bytes: Uint8List.fromList(document.bytes));
+    }
+    return const _Notice(
+      icon: Icons.description_outlined,
+      text: 'This document type can\'t be previewed in-app.',
     );
   }
 }

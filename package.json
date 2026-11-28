@@ -23,6 +23,7 @@
     "test:ui:unit": "node scripts/test-frontend-helpers.mjs",
     "test:frontend": "vitest run --config vitest.config.mjs",
     "test:member-portal": "node scripts/test-member-portal-enterprise.mjs",
+    "test:billing-portal": "node scripts/test-billing-portal.mjs",
     "java:test": "cd backend-java && mvnw.cmd test",
     "java:start": "cd backend-java && mvnw.cmd spring-boot:run",
     "deploy:backend": "docker compose up --build",
@@ -72,7 +73,10 @@
     "accessibility:audit-check": "node scripts/check-accessibility-audit-readiness.mjs",
     "provider:sandbox-check": "node scripts/check-provider-sandbox-readiness.mjs",
     "operations:hosted-check": "node scripts/check-hosted-operations-evidence.mjs",
-    "pilot:launch-check": "node scripts/check-pilot-launch-decision.mjs"
+    "pilot:launch-check": "node scripts/check-pilot-launch-decision.mjs",
+    "production:controls-check": "node scripts/check-production-release-controls.mjs",
+    "backup:script-test": "sh scripts/test-production-backup.sh",
+    "backup:offsite-test": "sh scripts/test-offsite-backup.sh"
   },
   "devDependencies": {
     "@types/jsdom": "^30.0.0",

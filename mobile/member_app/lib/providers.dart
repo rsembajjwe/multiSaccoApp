@@ -29,8 +29,8 @@ final memberRepositoryProvider = Provider<MemberRepository>(
   ),
 );
 
-final loanRepositoryProvider =
-    Provider<LoanRepository>((ref) => LoanRepository(ref.watch(apiClientProvider)));
+final loanRepositoryProvider = Provider<LoanRepository>(
+    (ref) => LoanRepository(ref.watch(apiClientProvider)));
 
 final paymentRepositoryProvider = Provider<PaymentRepository>(
   (ref) => PaymentRepository(ref.watch(apiClientProvider)),
@@ -44,8 +44,8 @@ final meetingsProvider = FutureProvider<List<Meeting>>(
   (ref) => ref.watch(memberRepositoryProvider).meetings(),
 );
 
-final loansProvider =
-    FutureProvider<List<Loan>>((ref) => ref.watch(loanRepositoryProvider).loans());
+final loansProvider = FutureProvider<List<Loan>>(
+    (ref) => ref.watch(loanRepositoryProvider).loans());
 
 final paymentHistoryProvider = FutureProvider<List<MobileMoneyPayment>>(
   (ref) => ref.watch(paymentRepositoryProvider).history(),
@@ -83,6 +83,11 @@ final notificationChannelsProvider = FutureProvider<Map<String, bool>>(
   (ref) => ref.watch(profileRepositoryProvider).channels(),
 );
 
+final depositNotificationRouteProvider =
+    FutureProvider<DepositNotificationRoute>(
+  (ref) => ref.watch(profileRepositoryProvider).depositNotificationRoute(),
+);
+
 final membershipProvider = FutureProvider<MemberSubscription?>(
   (ref) => ref.watch(memberRepositoryProvider).membership(),
 );
@@ -107,12 +112,14 @@ final statementProvider = FutureProvider<List<StatementLine>>(
 final biometricServiceProvider =
     Provider<BiometricService>((ref) => BiometricService());
 
-final biometricSupportedProvider =
-    FutureProvider<bool>((ref) => ref.watch(biometricServiceProvider).isSupported());
+final biometricSupportedProvider = FutureProvider<bool>(
+    (ref) => ref.watch(biometricServiceProvider).isSupported());
 
-final biometricLockProvider =
-    FutureProvider<bool>((ref) => ref.watch(sessionStoreProvider).biometricLockEnabled());
+final biometricLockProvider = FutureProvider<bool>(
+    (ref) => ref.watch(sessionStoreProvider).biometricLockEnabled());
 
-final smsRepositoryProvider = Provider<SmsRepository>((ref) => SmsRepository(ref.watch(apiClientProvider)));
+final smsRepositoryProvider = Provider<SmsRepository>(
+    (ref) => SmsRepository(ref.watch(apiClientProvider)));
 
-final smsWalletProvider = FutureProvider<SmsWallet>((ref) => ref.watch(smsRepositoryProvider).wallet());
+final smsWalletProvider = FutureProvider<SmsWallet>(
+    (ref) => ref.watch(smsRepositoryProvider).wallet());

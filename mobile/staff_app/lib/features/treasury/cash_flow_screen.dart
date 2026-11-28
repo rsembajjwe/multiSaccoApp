@@ -27,9 +27,8 @@ class CashFlowScreen extends ConsumerWidget {
           onRetry: () => ref.invalidate(cashBookProvider),
         ),
         data: (book) {
-          num sumOf(bool Function(TreasuryCashEntry) test) => book.entries
-              .where(test)
-              .fold<num>(0, (s, e) => s + e.amount);
+          num sumOf(bool Function(TreasuryCashEntry) test) =>
+              book.entries.where(test).fold<num>(0, (s, e) => s + e.amount);
           final collected = sumOf((e) => e.purpose == 'collection');
           final withdrawn = sumOf((e) => e.purpose == 'bank_withdrawal');
           final banked = sumOf((e) => e.purpose == 'bank_deposit');
@@ -123,8 +122,7 @@ class CashFlowScreen extends ConsumerWidget {
                 const SizedBox(height: 12),
                 for (var i = 0; i < stages.length; i++) ...[
                   _StageTile(stage: stages[i]),
-                  if (i < stages.length - 1)
-                    const _Connector(),
+                  if (i < stages.length - 1) const _Connector(),
                 ],
               ],
             ),

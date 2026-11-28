@@ -35,6 +35,16 @@ public class MemberSmsWalletService {
 
     @Transactional
     public int creditFromPayment(String tenantId, String memberId, BigDecimal amount, String reference) {
+        return creditFromPayment(tenantId, memberId, amount, reference, "Member SMS credit purchase");
+    }
+
+    @Transactional
+    public int creditFromPayment(
+            String tenantId,
+            String memberId,
+            BigDecimal amount,
+            String reference,
+            String description) {
         BigDecimal rate = smsRate();
         if (rate.signum() <= 0) throw new IllegalStateException("SMS rate has not been configured by the platform.");
         int credits = Money.normalize(amount).divide(rate, 0, RoundingMode.FLOOR).intValue();
@@ -43,8 +53,18 @@ public class MemberSmsWalletService {
         jdbcTemplate.update(
                 "UPDATE member_sms_wallets SET balance = balance + ?, updated_at = CURRENT_TIMESTAMP WHERE member_id = ? AND tenant_id = ?",
                 credits, memberId, tenantId);
-        ledger(tenantId, memberId, "credit", credits, rate, amount, reference, "Member SMS credit purchase");
+        ledger(tenantId, memberId, "credit", credits, rate, amount, reference, description);
         return credits;
+    }
+
+    public boolean referenceExists(String tenantId, String memberId, String reference) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM member_sms_wallet_ledger WHERE tenant_id = ? AND member_id = ? AND reference = ?",
+                Integer.class,
+                tenantId,
+                memberId,
+                reference);
+        return count != null && count > 0;
     }
 
     @Transactional

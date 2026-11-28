@@ -5,6 +5,8 @@ import '../models.dart';
 import '../providers.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'platform_kyc_screen.dart';
+import 'advanced_reports_screen.dart';
 
 class DashboardScreen extends ConsumerWidget {
   const DashboardScreen({
@@ -35,15 +37,15 @@ class DashboardScreen extends ConsumerWidget {
           value: summary,
           onRetry: () => ref.invalidate(fleetSummaryProvider),
           builder: (data) => ListView(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
             children: [
               _Welcome(name: session.name),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
               GridView.count(
                 crossAxisCount: MediaQuery.sizeOf(context).width > 650 ? 4 : 2,
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
-                childAspectRatio: 1.12,
+                mainAxisExtent: 132,
                 mainAxisSpacing: 10,
                 crossAxisSpacing: 10,
                 children: [
@@ -72,10 +74,10 @@ class DashboardScreen extends ConsumerWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
               Card(
                 child: Padding(
-                  padding: const EdgeInsets.all(18),
+                  padding: const EdgeInsets.all(14),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -84,7 +86,7 @@ class DashboardScreen extends ConsumerWidget {
                         style: Theme.of(context).textTheme.titleMedium
                             ?.copyWith(fontWeight: FontWeight.w800),
                       ),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 8),
                       _PulseRow(
                         'Pending applications',
                         data.pending,
@@ -114,35 +116,64 @@ class DashboardScreen extends ConsumerWidget {
                   ),
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 18),
               Text(
-                'Quick actions',
-                style: Theme.of(
-                  context,
-                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+                'QUICK ACTIONS',
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.9,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
               const SizedBox(height: 8),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
+              Column(
                 children: [
                   if (session.can('tenants:manage'))
-                    ActionChip(
-                      avatar: const Icon(Icons.add_business, size: 18),
-                      label: const Text('Register SACCO'),
-                      onPressed: () => onNavigate(1),
+                    _QuickActionCard(
+                      icon: Icons.add_business_outlined,
+                      title: 'Register SACCO',
+                      subtitle: 'Create and configure a new SACCO account',
+                      onTap: () => onNavigate(1),
+                    ),
+                  if (session.can('tenants:view') &&
+                      session.can('members:view'))
+                    _QuickActionCard(
+                      icon: Icons.fact_check_outlined,
+                      title: 'SACCO & member KYC',
+                      subtitle:
+                          'Review groups, officials and member verification',
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const PlatformKycScreen(),
+                        ),
+                      ),
                     ),
                   if (session.can('subscriptions:view'))
-                    ActionChip(
-                      avatar: const Icon(Icons.receipt_long, size: 18),
-                      label: const Text('Open billing'),
-                      onPressed: () => onNavigate(2),
+                    _QuickActionCard(
+                      icon: Icons.receipt_long_outlined,
+                      title: 'Open billing',
+                      subtitle: 'Manage subscriptions and SMS purchases',
+                      onTap: () => onNavigate(2),
+                    ),
+                  if (session.can('reports:view'))
+                    _QuickActionCard(
+                      icon: Icons.insights_outlined,
+                      title: 'Business reports',
+                      subtitle: 'Revenue, collections and SACCO portfolio performance',
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => AdvancedReportsScreen(session: session),
+                        ),
+                      ),
                     ),
                   if (session.can('tenants:manage'))
-                    ActionChip(
-                      avatar: const Icon(Icons.approval, size: 18),
-                      label: const Text('Review approvals'),
-                      onPressed: () => onNavigate(3),
+                    _QuickActionCard(
+                      icon: Icons.approval_outlined,
+                      title: 'Review approvals',
+                      subtitle: 'Resolve pending platform requests',
+                      onTap: () => onNavigate(3),
                     ),
                 ],
               ),
@@ -161,7 +192,7 @@ class _Welcome extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(22),
+    padding: const EdgeInsets.all(16),
     decoration: BoxDecoration(
       gradient: const LinearGradient(
         colors: [ProprietorTheme.navy, Color(0xFF193A7A)],
@@ -171,11 +202,11 @@ class _Welcome extends StatelessWidget {
     child: Row(
       children: [
         const CircleAvatar(
-          radius: 26,
+          radius: 22,
           backgroundColor: ProprietorTheme.gold,
           child: Icon(Icons.admin_panel_settings, color: ProprietorTheme.navy),
         ),
-        const SizedBox(width: 14),
+        const SizedBox(width: 12),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -184,7 +215,7 @@ class _Welcome extends StatelessWidget {
                 'Welcome back, ${name.isEmpty ? 'Proprietor' : name}',
                 style: const TextStyle(
                   color: Colors.white,
-                  fontSize: 18,
+                  fontSize: 16,
                   fontWeight: FontWeight.w800,
                 ),
               ),
@@ -209,7 +240,7 @@ class _PulseRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 8),
+    padding: const EdgeInsets.symmetric(vertical: 6),
     child: Row(
       children: [
         Icon(icon, size: 20, color: ProprietorTheme.blue),
@@ -219,4 +250,76 @@ class _PulseRow extends StatelessWidget {
       ],
     ),
   );
+}
+
+class _QuickActionCard extends StatelessWidget {
+  const _QuickActionCard({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Card(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Row(
+              children: [
+                Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    color: scheme.primary.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(icon, color: scheme.primary, size: 21),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Icon(
+                  Icons.arrow_forward_ios_rounded,
+                  size: 14,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

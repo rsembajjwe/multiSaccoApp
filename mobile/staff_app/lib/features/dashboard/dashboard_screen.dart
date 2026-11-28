@@ -11,12 +11,14 @@ import '../governance/governance_screen.dart';
 import '../complaints/member_support_hub_screen.dart';
 import '../audit/audit_screen.dart';
 import '../oversight/oversight_hub_screen.dart';
-import '../funds/funds_hub_screen.dart';
+import '../accounting/expenses_screen.dart';
 import '../finance/payments_hub_screen.dart';
-import '../treasury/cash_hub_screen.dart';
+import '../savings/fund_savings_overview_screen.dart';
+import '../savings/savings_transfers_screen.dart';
 import '../loans/loans_screen.dart';
 import '../members/members_screen.dart';
 import '../notifications/inbox_screen.dart';
+import '../notifications/notifications_screen.dart';
 import '../search/global_search_screen.dart';
 import '../settings/settings_screen.dart';
 import '../subscription/subscriptions_hub_screen.dart';
@@ -49,8 +51,8 @@ const _sections = <_Section>[
       Color(0xFF0F766E),
       'Balances, statements & KYC',
       category: 'Members'),
-  _Section('Payments', Icons.account_balance_outlined, ['accounting:view'],
-      Color(0xFF0E7490), 'Mobile money, reconciliation & bank statement',
+  _Section('Match & reconcile', Icons.rule_outlined, ['accounting:view'],
+      Color(0xFF0E7490), 'Match and reconcile member payments',
       category: 'Finance'),
   _Section(
       'Loans',
@@ -59,20 +61,15 @@ const _sections = <_Section>[
       Color(0xFFB91C1C),
       'Loan book, schedules & payments',
       category: 'Loans'),
-  _Section(
-      'Funds & products',
-      Icons.account_balance_wallet_outlined,
-      ['fund-types:view'],
-      Color(0xFF0D9488),
-      'Fund types & savings/loan products',
+  _Section('Savings', Icons.savings_outlined, ['accounting:view'],
+      Color(0xFF0D9488), 'Savings balances by fund type and product',
       category: 'Finance'),
-  _Section(
-      'Cash & expenses',
-      Icons.local_atm_outlined,
-      ['accounting:view', 'savings-transfer:view'],
-      Color(0xFFB45309),
-      'Cash book, expenses, suppliers & transfers',
+  _Section('Expenses', Icons.receipt_long_outlined, ['accounting:view'],
+      Color(0xFFB45309), 'SACCO expenses and supporting records',
       category: 'Finance'),
+  _Section('Fund transfers', Icons.swap_horiz_outlined,
+      ['savings-transfer:view'], Color(0xFF7C3AED),
+      'Treasurer product-to-product transfers', category: 'Finance'),
   _Section(
       'Welfare',
       Icons.volunteer_activism_outlined,
@@ -85,7 +82,7 @@ const _sections = <_Section>[
       Icons.workspace_premium_outlined,
       [
         'subscriptions:view',
-        'notifications:manage',
+        'notifications:sms-manage',
         'member-subscription:view',
         'member-subscription:manage'
       ],
@@ -103,12 +100,15 @@ const _sections = <_Section>[
       Color(0xFF0891B2), 'Board & AGM meetings and resolutions',
       category: 'Members'),
   _Section(
-      'Oversight',
+      'Reports',
       Icons.insights_outlined,
       ['reports:view', 'audit:view', 'notifications:view'],
       Color(0xFF0369A1),
-      'Reports, audit log & notifications',
+      'SACCO reports, PDF/Excel exports, regulatory returns & audit',
       category: 'Oversight'),
+  _Section('SMS', Icons.sms_outlined, ['notifications:sms-manage'],
+      Color(0xFF7C3AED), 'Send bulk messages and manage scheduled SMS',
+      category: 'Member support'),
   _Section(
       'Users & Roles',
       Icons.manage_accounts_outlined,
@@ -178,15 +178,12 @@ class DashboardScreen extends ConsumerWidget {
             if (s.can('loans:view')) {
               ref.invalidate(loanPortfolioSummaryProvider);
             }
-            if (s.can('finance-source:view')) {
-              ref.invalidate(mobileMoneyPaymentRequestsProvider);
-            }
             if (s.can('accounting:view')) {
               ref.invalidate(reconciliationProvider);
             }
           },
           child: ListView(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
             children: [
               _Header(session: s),
               ValueListenableBuilder<OfflineReadState?>(
@@ -199,22 +196,19 @@ class DashboardScreen extends ConsumerWidget {
                       ),
               ),
               if (s.can('operations:view')) ...[
-                const SizedBox(height: 20),
-                Text('SACCO status',
-                    style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 12),
+                const SizedBox(height: 18),
+                const _SectionTitle('SACCO status'),
+                const SizedBox(height: 10),
                 const _StatusSummary(),
                 const SizedBox(height: 12),
                 _OperationsAlerts(canViewLoans: s.can('loans:view')),
               ],
-              if (s.can('finance-source:view')) const _MobileMoneyBalances(),
-              const SizedBox(height: 24),
-              Text('Operations',
-                  style: Theme.of(context).textTheme.titleMedium),
-              const SizedBox(height: 12),
+              const SizedBox(height: 20),
+              const _SectionTitle('Operations'),
+              const SizedBox(height: 8),
               _SectionGrid(session: s),
               if (s.can('audit:view')) ...[
-                const SizedBox(height: 24),
+                const SizedBox(height: 20),
                 Row(
                   children: [
                     Expanded(
@@ -258,7 +252,7 @@ class _Header extends StatelessWidget {
     final roles = session.roleNames;
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
@@ -269,25 +263,25 @@ class _Header extends StatelessWidget {
                 Colors.black.withValues(alpha: 0.28), scheme.primary),
           ],
         ),
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(20),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
-            width: 40,
-            height: 40,
-            padding: const EdgeInsets.all(6),
+            width: 38,
+            height: 38,
+            padding: const EdgeInsets.all(7),
             decoration: BoxDecoration(
               color: scheme.onPrimary.withValues(alpha: 0.18),
-              borderRadius: BorderRadius.circular(11),
+              borderRadius: BorderRadius.circular(12),
             ),
             child: Image.asset('assets/icon/splash_logo.png',
                 fit: BoxFit.contain,
                 errorBuilder: (_, __, ___) => Icon(Icons.account_balance,
                     color: scheme.onPrimary, size: 22)),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 11),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -296,13 +290,13 @@ class _Header extends StatelessWidget {
                 Text(_greeting(),
                     style: TextStyle(
                         color: scheme.onPrimary.withValues(alpha: 0.85),
-                        fontSize: 11.5)),
+                        fontSize: 11)),
                 Text(name,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                         color: scheme.onPrimary,
-                        fontSize: 17,
+                        fontSize: 16,
                         fontWeight: FontWeight.w800,
                         height: 1.15)),
                 if (session.saccoName.isNotEmpty)
@@ -311,14 +305,14 @@ class _Header extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                           color: scheme.onPrimary.withValues(alpha: 0.85),
-                          fontSize: 12)),
+                          fontSize: 11.5)),
                 if (roles.isNotEmpty) ...[
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 6),
                   Align(
                     alignment: Alignment.centerLeft,
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 5),
+                          horizontal: 9, vertical: 3),
                       decoration: BoxDecoration(
                         color: scheme.onPrimary.withValues(alpha: 0.16),
                         borderRadius: BorderRadius.circular(20),
@@ -330,7 +324,7 @@ class _Header extends StatelessWidget {
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style:
-                            TextStyle(color: scheme.onPrimary, fontSize: 11.5),
+                            TextStyle(color: scheme.onPrimary, fontSize: 10.5),
                       ),
                     ),
                   ),
@@ -384,7 +378,9 @@ class _SectionGrid extends StatelessWidget {
           data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
           child: ExpansionTile(
             initiallyExpanded: true,
-            tilePadding: const EdgeInsets.symmetric(horizontal: 4),
+            dense: true,
+            minTileHeight: 40,
+            tilePadding: const EdgeInsets.symmetric(horizontal: 2),
             childrenPadding: EdgeInsets.zero,
             title: Text(
               category.toUpperCase(),
@@ -396,7 +392,19 @@ class _SectionGrid extends StatelessWidget {
               ),
             ),
             children: [
-              for (final s in items) _DashTile(section: s, session: session),
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                padding: const EdgeInsets.only(bottom: 10),
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 1,
+                  mainAxisExtent: 78,
+                  mainAxisSpacing: 8,
+                ),
+                itemCount: items.length,
+                itemBuilder: (_, index) =>
+                    _DashTile(section: items[index], session: session),
+              ),
             ],
           ),
         ),
@@ -415,53 +423,81 @@ class _DashTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final s = section;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Card(
-        margin: EdgeInsets.zero,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(16),
-          onTap: () => Navigator.of(context)
-              .push(MaterialPageRoute(builder: (_) => _screenFor(s, session))),
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: s.color.withValues(alpha: 0.13),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Icon(s.icon, color: s.color, size: 22),
+    return Card(
+      margin: EdgeInsets.zero,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: () => Navigator.of(context)
+            .push(MaterialPageRoute(builder: (_) => _screenFor(s, session))),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: s.color.withValues(alpha: 0.13),
+                  borderRadius: BorderRadius.circular(12),
                 ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(s.label,
-                          style: Theme.of(context)
-                              .textTheme
-                              .titleMedium
-                              ?.copyWith(fontWeight: FontWeight.w700)),
-                      const SizedBox(height: 2),
-                      Text(s.description,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                              fontSize: 12, color: scheme.onSurfaceVariant)),
-                    ],
-                  ),
+                child: Icon(s.icon, color: s.color, size: 21),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      s.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.15,
+                          ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      s.description,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
                 ),
-                Icon(Icons.chevron_right, color: scheme.onSurfaceVariant),
-              ],
-            ),
+              ),
+              const SizedBox(width: 8),
+              Icon(
+                Icons.arrow_forward_ios_rounded,
+                size: 14,
+                color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+              ),
+            ],
           ),
         ),
       ),
     );
   }
+}
+
+class _SectionTitle extends StatelessWidget {
+  const _SectionTitle(this.label);
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Text(
+        label.toUpperCase(),
+        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.9,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+      );
 }
 
 Widget _screenFor(_Section s, StaffSession session) {
@@ -470,7 +506,7 @@ Widget _screenFor(_Section s, StaffSession session) {
       return const MembersScreen();
     case 'Loans':
       return const LoansScreen();
-    case 'Payments':
+    case 'Match & reconcile':
       return PaymentsHubScreen(canManage: session.can('accounting:post'));
     case 'Subscriptions':
       return SubscriptionsHubScreen(
@@ -481,36 +517,33 @@ Widget _screenFor(_Section s, StaffSession session) {
         canPromptMemberSubscriptions:
             session.can('member-subscription:manage') ||
                 session.can('member-subscription:prompt'),
-        canManageNotifications: session.can('notifications:manage'),
+        canManageNotifications: session.can('notifications:sms-manage'),
       );
     case 'Member support':
       return MemberSupportHubScreen(
           canManage: session.can('complaints:manage'));
-    case 'Oversight':
+    case 'Reports':
       return OversightHubScreen(
         canViewReports: session.can('reports:view'),
         canViewAudit: session.can('audit:view'),
         canViewNotifications: session.can('notifications:view'),
-        canManageNotifications: session.can('notifications:manage'),
+        canManageNotifications: session.can('notifications:sms-manage'),
       );
+    case 'SMS':
+      return const NotificationsScreen(canManage: true);
     case 'Welfare':
       return WelfareScreen(
         canManage: session.can('welfare:manage'),
         canApprove: session.can('welfare:approve'),
+        canPay: session.can('accounting:post'),
       );
-    case 'Funds & products':
-      return FundsHubScreen(
-        canViewFundTypes: session.can('fund-types:view'),
-        canManageFundTypes: session.can('fund-types:manage'),
-        canViewProducts: session.can('fund-types:view'),
-        canManageProducts: session.can('fund-types:manage'),
-      );
-    case 'Cash & expenses':
-      return CashHubScreen(
-        canViewCash: session.can('accounting:view'),
-        canManage: session.can('accounting:post'),
-        canViewTransfers: session.can('savings-transfer:view'),
-      );
+    case 'Savings':
+      return FundSavingsOverviewScreen(
+          canManage: session.can('accounting:post'));
+    case 'Expenses':
+      return ExpensesScreen(canManage: session.can('accounting:post'));
+    case 'Fund transfers':
+      return const SavingsTransfersScreen();
     case 'Users & Roles':
       return UsersScreen(
         canViewUsers: session.can('users:view'),
@@ -620,7 +653,9 @@ class _StatusSummary extends ConsumerWidget {
           for (final f in funds)
             _MoneyStripCard(f.name, Fmt.money(f.balance),
                 _fundIcon(f.code, f.basis), _fundColor(f.code, f.basis)),
-          _MoneyStripCard('Loans', Fmt.money(st.loanPortfolio),
+          _MoneyStripCard('Loans taken', Fmt.money(st.loanTaken),
+              Icons.account_balance_outlined, const Color(0xFFB91C1C)),
+          _MoneyStripCard('Loan balance', Fmt.money(st.loanPortfolio),
               Icons.account_balance_outlined, const Color(0xFFB91C1C)),
           _MoneyStripCard('SMS', '${st.smsBalance}', Icons.sms_outlined,
               const Color(0xFF0E7490)),
@@ -671,8 +706,6 @@ class _OperationsAlerts extends ConsumerWidget {
     final status = ref.watch(saccoStatusProvider).asData?.value;
     final subscriptions = ref.watch(subscriptionsProvider).asData?.value;
     final reconciliation = ref.watch(reconciliationProvider).asData?.value;
-    final mobileMoney =
-        ref.watch(mobileMoneyPaymentRequestsProvider).asData?.value;
     final portfolio = canViewLoans
         ? ref.watch(loanPortfolioSummaryProvider).asData?.value
         : null;
@@ -728,19 +761,6 @@ class _OperationsAlerts extends ConsumerWidget {
         title: 'Reconciliation exceptions',
         detail: '$exceptions unmatched statement or ledger line(s).',
         color: const Color(0xFFB91C1C),
-      ));
-    }
-
-    final pendingPrompts = mobileMoney
-            ?.where((r) => r.status.toLowerCase().contains('pending'))
-            .length ??
-        0;
-    if (pendingPrompts > 0) {
-      alerts.add(_AlertItem(
-        icon: Icons.phone_android_outlined,
-        title: 'Pending mobile-money prompts',
-        detail: '$pendingPrompts request(s) are awaiting member payment.',
-        color: const Color(0xFF0E7490),
       ));
     }
 
@@ -962,77 +982,6 @@ class _ComingSoon extends StatelessWidget {
               ),
             ],
           ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Compact MTN/Airtel float balances for leadership (treasurer, chairperson,
-/// admins) on the dashboard. Renders nothing when no provider is configured.
-class _MobileMoneyBalances extends ConsumerWidget {
-  const _MobileMoneyBalances();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final balances = ref.watch(mobileMoneyBalancesProvider).asData?.value ??
-        const <MobileMoneyBalance>[];
-    if (balances.isEmpty) return const SizedBox.shrink();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const SizedBox(height: 24),
-        Text('Mobile money balances',
-            style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 12),
-        for (final b in balances)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: _MmBalanceRow(balance: b),
-          ),
-      ],
-    );
-  }
-}
-
-class _MmBalanceRow extends StatelessWidget {
-  const _MmBalanceRow({required this.balance});
-  final MobileMoneyBalance balance;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final ok = balance.available && balance.balance != null;
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: scheme.primary.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(Icons.phone_android_outlined,
-                  color: scheme.primary, size: 18),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(balance.label,
-                  style: const TextStyle(fontWeight: FontWeight.w600)),
-            ),
-            const SizedBox(width: 8),
-            ok
-                ? Text(
-                    '${balance.currency ?? ''} ${Fmt.number(balance.balance)}'
-                        .trim(),
-                    style: const TextStyle(
-                        fontWeight: FontWeight.w800, fontSize: 14))
-                : Text('Unavailable',
-                    style: TextStyle(fontSize: 12, color: scheme.error)),
-          ],
         ),
       ),
     );

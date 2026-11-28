@@ -155,16 +155,14 @@ class _SupplierSheetState extends ConsumerState<_SupplierSheet> {
               controller: _phone,
               keyboardType: TextInputType.phone,
               textInputAction: TextInputAction.next,
-              decoration:
-                  const InputDecoration(labelText: 'Phone (optional)'),
+              decoration: const InputDecoration(labelText: 'Phone (optional)'),
             ),
             const SizedBox(height: 10),
             TextFormField(
               controller: _email,
               keyboardType: TextInputType.emailAddress,
               textInputAction: TextInputAction.next,
-              decoration:
-                  const InputDecoration(labelText: 'Email (optional)'),
+              decoration: const InputDecoration(labelText: 'Email (optional)'),
             ),
             const SizedBox(height: 10),
             TextFormField(

@@ -34,6 +34,7 @@ reports/tools/*
 .env
 .env.*
 deploy/hetzner.env
+deploy/offsite-backup.env
 deploy/secrets/
 .release/
 *.log

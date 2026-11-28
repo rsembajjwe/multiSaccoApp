@@ -298,6 +298,9 @@ class _RegistrationWizardState extends ConsumerState<RegistrationWizard> {
   final _adminName = TextEditingController();
   final _adminEmail = TextEditingController();
   final _adminPhone = TextEditingController();
+  final _viceChairpersonName = TextEditingController();
+  final _viceChairpersonEmail = TextEditingController();
+  final _viceChairpersonPhone = TextEditingController();
   final _treasurerName = TextEditingController();
   final _treasurerEmail = TextEditingController();
   final _treasurerPhone = TextEditingController();
@@ -305,6 +308,7 @@ class _RegistrationWizardState extends ConsumerState<RegistrationWizard> {
   final _secretaryEmail = TextEditingController();
   final _secretaryPhone = TextEditingController();
   String _delivery = 'email';
+  String _viceChairpersonDelivery = 'email';
   String _treasurerDelivery = 'email';
   String _secretaryDelivery = 'email';
   String _package = '';
@@ -321,6 +325,9 @@ class _RegistrationWizardState extends ConsumerState<RegistrationWizard> {
       _adminName,
       _adminEmail,
       _adminPhone,
+      _viceChairpersonName,
+      _viceChairpersonEmail,
+      _viceChairpersonPhone,
       _treasurerName,
       _treasurerEmail,
       _treasurerPhone,
@@ -391,6 +398,15 @@ class _RegistrationWizardState extends ConsumerState<RegistrationWizard> {
                   _adminPhone,
                   _delivery,
                   (value) => setState(() => _delivery = value),
+                ),
+                _officialSection(
+                  'Vice Chairperson',
+                  _viceChairpersonName,
+                  _viceChairpersonEmail,
+                  _viceChairpersonPhone,
+                  _viceChairpersonDelivery,
+                  (value) =>
+                      setState(() => _viceChairpersonDelivery = value),
                 ),
                 _officialSection(
                   'Treasurer',
@@ -491,6 +507,7 @@ class _RegistrationWizardState extends ConsumerState<RegistrationWizard> {
                     Text('${_registration.text} • ${_district.text}'),
                     const Divider(),
                     Text('Chairperson: ${_adminName.text}'),
+                    Text('Vice Chairperson: ${_viceChairpersonName.text}'),
                     Text('Treasurer: ${_treasurerName.text}'),
                     Text('Secretary: ${_secretaryName.text}'),
                     const Text(
@@ -589,6 +606,13 @@ class _RegistrationWizardState extends ConsumerState<RegistrationWizard> {
         _adminEmail,
         _adminPhone,
         _delivery,
+      ),
+      _officialPayload(
+        'vice-chairperson',
+        _viceChairpersonName,
+        _viceChairpersonEmail,
+        _viceChairpersonPhone,
+        _viceChairpersonDelivery,
       ),
       _officialPayload(
         'treasurer',

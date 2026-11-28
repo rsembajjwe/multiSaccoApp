@@ -128,11 +128,13 @@ Use the helper (rebuilds the bundle and the stack):
 ### One-time two-SACCO reseed
 
 To remove every SACCO except **A-Z Community Group** and **Mutwe Community Group**, first take a verified
-database backup. Set `SACCO_TWO_SACCO_RESEED_ENABLED=true` in `deploy/hetzner.env`, then run
+database backup. Set `SACCO_TWO_SACCO_RESEED_ENABLED=true` and
+`SACCO_TWO_SACCO_RESEED_CONFIRMATION=PURGE_ALL_BUT_TWO_SACCOS` in `deploy/hetzner.env`, then run
 `./deploy/redeploy.sh`. The backend purges all other tenant-owned rows atomically, normalizes the two retained
 groups and their branches/subscriptions, and emails fresh temporary passwords to all six officials. Confirm
 the backend log contains `Two-SACCO reseed completed`, then immediately set the variable back to `false` and
-redeploy. The database event prevents the same reseed version from running twice.
+redeploy. The database event prevents the same reseed version from running twice. Clear the confirmation
+and disable the reseed immediately after completion.
 or manually:
 ```bash
 git pull --ff-only

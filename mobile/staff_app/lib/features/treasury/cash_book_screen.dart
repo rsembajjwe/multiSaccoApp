@@ -43,8 +43,7 @@ class CashBookScreen extends ConsumerWidget {
                           leading: const Icon(Icons.groups_outlined),
                           title: const Text('Member collection'),
                           subtitle: const Text(
-                              'A member pays in - cash posts & adds to cash '
-                              'on hand, or send a mobile-money prompt'),
+                              'Record a cash payment received by the Treasurer'),
                           onTap: () => Navigator.pop(context, 'collection'),
                         ),
                         ListTile(
@@ -347,6 +346,8 @@ class _CashEntrySheetState extends ConsumerState<_CashEntrySheet> {
             memberId: wantsMember ? _member?.id : null,
           );
       ref.invalidate(cashBookProvider);
+      ref.invalidate(saccoStatusProvider);
+      ref.invalidate(reconciliationProvider);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Cash entry recorded.')),
@@ -412,8 +413,8 @@ class _CashEntrySheetState extends ConsumerState<_CashEntrySheet> {
                 },
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(
-                    labelText: 'Amount', prefixText: 'UGX '),
+                decoration: InputDecoration(
+                    labelText: 'Amount', prefixText: '${Fmt.currency} '),
                 validator: (v) {
                   final n = num.tryParse((v ?? '').trim().replaceAll(',', ''));
                   return n == null || n <= 0 ? 'Enter a valid amount.' : null;

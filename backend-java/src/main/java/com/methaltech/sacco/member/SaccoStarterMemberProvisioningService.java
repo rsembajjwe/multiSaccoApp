@@ -12,9 +12,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Provisions three starter members (and a main branch) for a freshly created SACCO so its SACCO officials
- * panel can be filled in immediately after creation. The members are active, verified, and ready to be
- * assigned to the chairperson/secretary/treasurer offices.
+ * Provisions four starter members (and a main branch) for a freshly created SACCO so its SACCO officials
+ * panel can be filled in immediately after creation. These demo-only synthetic members are active,
+ * verified, and ready to be
+ * assigned to the chairperson/vice-chairperson/secretary/treasurer offices.
  *
  * <p>This is a convenience for demo and testing environments. The caller gates it (behind demo logins) so a
  * real production SACCO is never populated with placeholder members. Lives in the member package to reach
@@ -23,7 +24,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class SaccoStarterMemberProvisioningService {
 
-    private static final List<String> STARTER_NAMES = List.of("Sarah Nakimuli", "Daniel Mugisha", "Grace Atim");
+    private static final List<String> STARTER_NAMES = List.of(
+            "Sarah Nakimuli", "Peter Ssemanda", "Daniel Mugisha", "Grace Atim");
     private static final String STARTER_PASSWORD = "Member@12345";
 
     private final MemberRepository memberRepository;
@@ -40,11 +42,11 @@ public class SaccoStarterMemberProvisioningService {
     }
 
     /**
-     * Create three starter members for the tenant. Idempotent-ish: membership numbers continue from the
+     * Create four starter members for the tenant. Idempotent-ish: membership numbers continue from the
      * highest used numeric suffix, and any number that already exists is skipped, so re-running never
      * duplicates even when prior memberships have gaps.
      *
-     * @return the members created (may be fewer than three if some numbers were already taken)
+     * @return the members created (may be fewer than four if some numbers were already taken)
      */
     @Transactional
     public List<Member> provisionStarterMembers(String tenantId, String saccoCode, String address, String createdByUserId) {

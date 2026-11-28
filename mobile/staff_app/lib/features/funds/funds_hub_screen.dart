@@ -3,8 +3,7 @@ import 'package:flutter/material.dart';
 import '../finance/financial_products_screen.dart';
 import 'fund_sources_screen.dart';
 
-/// One tabbed home for the SACCO's fund configuration: member Fund types and
-/// savings/loan Products. Only the tabs the signed-in user can view are shown.
+/// One tabbed home for fixed fund sources and their configurable products.
 class FundsHubScreen extends StatelessWidget {
   const FundsHubScreen({
     super.key,
@@ -24,8 +23,9 @@ class FundsHubScreen extends StatelessWidget {
     final tabs = <Tab>[];
     final views = <Widget>[];
     if (canViewFundTypes) {
-      tabs.add(const Tab(text: 'Fund types'));
-      views.add(FundSourcesScreen(canManage: canManageFundTypes, embedded: true));
+      tabs.add(const Tab(text: 'Fund sources'));
+      views.add(
+          FundSourcesScreen(canManage: canManageFundTypes, embedded: true));
     }
     if (canViewProducts) {
       tabs.add(const Tab(text: 'Products'));

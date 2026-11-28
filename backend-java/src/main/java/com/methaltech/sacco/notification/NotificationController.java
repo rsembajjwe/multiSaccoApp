@@ -501,9 +501,8 @@ class NotificationController {
             HttpServletRequest request) {
         AuthService.CurrentSession currentSession = authService.currentSession(authorization);
         if (currentSession == null) return authService.authRequired();
-        if (!authService.hasPermission(currentSession.user(), "notifications:manage")) {
-            return authService.permissionRequired("notifications:manage");
-        }
+        ResponseEntity<?> smsAuthorization = smsAuthorization(currentSession);
+        if (smsAuthorization != null) return smsAuthorization;
 
         String tenantId = tenantScope(currentSession, body == null ? null : body.tenantId());
         if (tenantId == null) {
@@ -530,9 +529,25 @@ class NotificationController {
                     .body(ApiErrorResponse.of(400, "INVALID_SMS_MODE", "SMS mode must be custom or account_status."));
         }
         try {
-            if (body.scheduledAt() != null && body.scheduledAt().isAfter(Instant.now().plusSeconds(30))) {
+            List<Instant> scheduledTimes = body.scheduledAtList() == null ? List.of() : body.scheduledAtList();
+            if (!scheduledTimes.isEmpty()) {
+                List<SaccoSmsSchedule> schedules = saccoSmsScheduleService.scheduleMany(
+                        tenantId, title, message, mode, memberIds, scheduledTimes,
+                        body.sendEmail(), currentSession.user().getId());
+                auditService.record(
+                        tenantId,
+                        currentSession.user(),
+                        "Scheduled message \"" + title + "\" for " + schedules.size() + " delivery time(s)",
+                        "sacco_sms_schedule",
+                        schedules.get(0).getId(),
+                        request.getRemoteAddr());
+                return ResponseEntity.accepted().body(ApiResponse.of(new SmsScheduleBatchResponse(
+                        schedules.size(), schedules.stream().map(SaccoSmsScheduleResponse::from).toList())));
+            }
+            if (body.scheduledAt() != null) {
                 SaccoSmsSchedule scheduled = saccoSmsScheduleService.schedule(
-                        tenantId, title, message, mode, memberIds, body.scheduledAt(), currentSession.user().getId());
+                        tenantId, title, message, mode, memberIds, body.scheduledAt(),
+                        body.sendEmail(), currentSession.user().getId());
                 auditService.record(
                         tenantId,
                         currentSession.user(),
@@ -543,7 +558,7 @@ class NotificationController {
                 return ResponseEntity.accepted().body(ApiResponse.of(SaccoSmsScheduleResponse.from(scheduled)));
             }
             SaccoSmsBroadcastService.SendResult result = saccoSmsBroadcastService.send(
-                    tenantId, memberIds, mode, title, message);
+                    tenantId, memberIds, mode, title, message, body.sendEmail());
             auditService.record(
                     tenantId,
                     currentSession.user(),
@@ -553,7 +568,10 @@ class NotificationController {
                     request.getRemoteAddr());
             return ResponseEntity.accepted()
                     .body(ApiResponse.of(new SmsBroadcastResponse(
-                            result.recipients(), 0, result.creditsUsed(), result.smsBalance())));
+                            result.recipients(), result.emailRecipients(), 0, result.creditsUsed(), result.smsBalance())));
+        } catch (SaccoSmsScheduleService.InvalidScheduleTimeException ex) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "INVALID_SMS_SCHEDULE_TIME", ex.getMessage()));
         } catch (IllegalArgumentException ex) {
             return ResponseEntity.badRequest()
                     .body(ApiErrorResponse.of(400, "NO_SMS_RECIPIENTS", ex.getMessage()));
@@ -568,9 +586,8 @@ class NotificationController {
             @RequestHeader(name = "Authorization", required = false) String authorization) {
         AuthService.CurrentSession currentSession = authService.currentSession(authorization);
         if (currentSession == null) return authService.authRequired();
-        if (!authService.hasPermission(currentSession.user(), "notifications:manage")) {
-            return authService.permissionRequired("notifications:manage");
-        }
+        ResponseEntity<?> smsAuthorization = smsAuthorization(currentSession);
+        if (smsAuthorization != null) return smsAuthorization;
         String tenantId = currentSession.user().getTenantId();
         return ResponseEntity.ok(ApiResponse.of(saccoSmsScheduleService.list(tenantId).stream()
                 .map(SaccoSmsScheduleResponse::from)
@@ -584,9 +601,8 @@ class NotificationController {
             HttpServletRequest request) {
         AuthService.CurrentSession currentSession = authService.currentSession(authorization);
         if (currentSession == null) return authService.authRequired();
-        if (!authService.hasPermission(currentSession.user(), "notifications:manage")) {
-            return authService.permissionRequired("notifications:manage");
-        }
+        ResponseEntity<?> smsAuthorization = smsAuthorization(currentSession);
+        if (smsAuthorization != null) return smsAuthorization;
         try {
             SaccoSmsSchedule schedule = saccoSmsScheduleService.cancel(currentSession.user().getTenantId(), scheduleId);
             auditService.record(schedule.getTenantId(), currentSession.user(), "Cancelled scheduled SMS " + schedule.getTitle(),
@@ -651,6 +667,16 @@ class NotificationController {
         return tenantId;
     }
 
+    private ResponseEntity<?> smsAuthorization(AuthService.CurrentSession currentSession) {
+        if (!authService.isSecretary(currentSession.user())) {
+            return authService.secretaryRequired();
+        }
+        if (!authService.hasPermission(currentSession.user(), "notifications:sms-manage")) {
+            return authService.permissionRequired("notifications:sms-manage");
+        }
+        return null;
+    }
+
     private static int countDeliveriesByStatus(List<NotificationDelivery> deliveries, String status) {
         return (int) deliveries.stream()
                 .filter(delivery -> delivery.getStatus() != null && delivery.getStatus().equalsIgnoreCase(status))
@@ -675,16 +701,26 @@ class NotificationController {
             String body,
             List<String> memberIds,
             String mode,
-            Instant scheduledAt) {
+            Instant scheduledAt,
+            List<Instant> scheduledAtList,
+            boolean sendEmail) {
+        BroadcastMessageRequest(String tenantId, String title, String body, List<String> memberIds,
+                String mode, Instant scheduledAt) {
+            this(tenantId, title, body, memberIds, mode, scheduledAt, List.of(), false);
+        }
+
         BroadcastMessageRequest(String tenantId, String title, String body, List<String> memberIds) {
-            this(tenantId, title, body, memberIds, "custom", null);
+            this(tenantId, title, body, memberIds, "custom", null, List.of(), false);
         }
     }
 
     record BroadcastMessageResponse(int recipients, String title) {
     }
 
-    record SmsBroadcastResponse(int recipients, int smsSegments, int smsCreditsUsed, int smsBalance) {
+    record SmsBroadcastResponse(int recipients, int emailRecipients, int smsSegments, int smsCreditsUsed, int smsBalance) {
+    }
+
+    record SmsScheduleBatchResponse(int scheduleCount, List<SaccoSmsScheduleResponse> schedules) {
     }
 
     record SaccoSmsScheduleResponse(
@@ -697,6 +733,8 @@ class NotificationController {
             int estimatedCredits,
             int recipients,
             int creditsUsed,
+            boolean emailEnabled,
+            int emailRecipients,
             String failureReason,
             Instant createdAt,
             Instant sentAt) {
@@ -704,7 +742,8 @@ class NotificationController {
             return new SaccoSmsScheduleResponse(
                     schedule.getId(), schedule.getTitle(), schedule.getBody(), schedule.getMessageMode(),
                     schedule.getScheduledAt(), schedule.getStatus(), schedule.getEstimatedCredits(),
-                    schedule.getRecipients(), schedule.getCreditsUsed(), schedule.getFailureReason(),
+                    schedule.getRecipients(), schedule.getCreditsUsed(), schedule.isEmailEnabled(),
+                    schedule.getEmailRecipients(), schedule.getFailureReason(),
                     schedule.getCreatedAt(), schedule.getSentAt());
         }
     }

@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -13,14 +14,22 @@ class LocalFilesystemDocumentStorageService implements DocumentStorageService {
 
     private final String provider;
     private final Path root;
+    private final DocumentMalwareScanner malwareScanner;
 
+    @Autowired
     LocalFilesystemDocumentStorageService(
             @Value("${sacco.document-storage.provider:demo_noop}") String provider,
-            @Value("${sacco.document-storage.local-root:}") String localRoot) {
+            @Value("${sacco.document-storage.local-root:}") String localRoot,
+            DocumentMalwareScanner malwareScanner) {
         this.provider = provider == null ? "demo_noop" : provider.trim().toLowerCase();
         this.root = localRoot == null || localRoot.isBlank()
                 ? null
                 : Path.of(localRoot).toAbsolutePath().normalize();
+        this.malwareScanner = malwareScanner;
+    }
+
+    LocalFilesystemDocumentStorageService(String provider, String localRoot) {
+        this(provider, localRoot, (filename, contentType, content) -> { });
     }
 
     @Override
@@ -28,6 +37,7 @@ class LocalFilesystemDocumentStorageService implements DocumentStorageService {
         if (root == null) {
             throw new DocumentStorageException("Document storage root is not configured.");
         }
+        malwareScanner.scan(originalFilename, contentType, content);
         String filename = safeFilename(originalFilename, documentType, contentType);
         String storageKey = String.join("/",
                 "tenants",
@@ -43,6 +53,36 @@ class LocalFilesystemDocumentStorageService implements DocumentStorageService {
             return storageKey;
         } catch (IOException ex) {
             throw new DocumentStorageException("Could not store member document.", ex);
+        }
+    }
+
+    @Override
+    public String storeTenantEvidence(
+            String tenantId,
+            String subjectType,
+            String subjectId,
+            String originalFilename,
+            String contentType,
+            byte[] content) {
+        if (root == null) {
+            throw new DocumentStorageException("Document storage root is not configured.");
+        }
+        malwareScanner.scan(originalFilename, contentType, content);
+        String filename = safeFilename(originalFilename, subjectType, contentType);
+        String storageKey = String.join("/",
+                "tenants",
+                safeSegment(tenantId),
+                "kyc",
+                safeSegment(subjectType),
+                safeSegment(subjectId),
+                UUID.randomUUID() + "-" + filename);
+        Path target = resolveInsideRoot(storageKey);
+        try {
+            Files.createDirectories(target.getParent());
+            Files.write(target, content);
+            return storageKey;
+        } catch (IOException ex) {
+            throw new DocumentStorageException("Could not store tenant KYC document.", ex);
         }
     }
 

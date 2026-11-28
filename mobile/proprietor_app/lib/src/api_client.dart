@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:dio/dio.dart';
 
 import 'config.dart';
@@ -83,8 +85,32 @@ class ApiClient {
     );
   }
 
+  Future<DocumentBytes> getBytes(String path) async {
+    final response = await _guard(
+      () => _dio.get<List<int>>(
+        path,
+        options: Options(responseType: ResponseType.bytes),
+      ),
+    );
+    return DocumentBytes(
+      Uint8List.fromList(response.data ?? const <int>[]),
+      response.headers.value('content-type') ?? 'application/octet-stream',
+    );
+  }
+
   Future<Map<String, dynamic>> post(String path, Map<String, dynamic> body) =>
       _mutate('POST', path, body);
+  Future<List<Map<String, dynamic>>> postList(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
+    final response = await _guard(() => _dio.post<dynamic>(path, data: body));
+    final data = response.data is Map ? response.data['data'] : response.data;
+    return data is List
+        ? data.whereType<Map<String, dynamic>>().toList()
+        : const [];
+  }
+
   Future<Map<String, dynamic>> patch(String path, Map<String, dynamic> body) =>
       _mutate('PATCH', path, body);
   Future<Map<String, dynamic>> put(String path, Map<String, dynamic> body) =>
@@ -132,6 +158,7 @@ class ApiClient {
             (error.response?.statusCode == 403
                 ? 'You do not have permission for this action.'
                 : 'Request failed (${error.response?.statusCode ?? 'network'}).'),
+        error.response?.statusCode,
       );
     }
   }
@@ -149,9 +176,16 @@ class ApiClient {
       const {'POST', 'PUT', 'PATCH', 'DELETE'}.contains(method.toUpperCase());
 }
 
+class DocumentBytes {
+  const DocumentBytes(this.bytes, this.contentType);
+  final Uint8List bytes;
+  final String contentType;
+}
+
 class ApiException implements Exception {
-  const ApiException(this.message);
+  const ApiException(this.message, [this.statusCode]);
   final String message;
+  final int? statusCode;
   @override
   String toString() => message;
 }

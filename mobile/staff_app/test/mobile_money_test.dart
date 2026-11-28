@@ -6,8 +6,8 @@ void main() {
     test('accepts local, international, and formatted Uganda numbers', () {
       expect(normalizeUgandanMobileNumber('0772 123 456'), '+256772123456');
       expect(normalizeUgandanMobileNumber('256772123456'), '+256772123456');
-      expect(normalizeUgandanMobileNumber('+256 (772) 123-456'),
-          '+256772123456');
+      expect(
+          normalizeUgandanMobileNumber('+256 (772) 123-456'), '+256772123456');
     });
 
     test('rejects incomplete and non-Ugandan numbers', () {

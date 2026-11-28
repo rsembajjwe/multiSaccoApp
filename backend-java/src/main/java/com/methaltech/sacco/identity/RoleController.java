@@ -89,6 +89,10 @@ class RoleController {
         if (tenantId == null) return tenantAccessDenied();
 
         String name = body.name().trim();
+        if (isRetiredAdministratorRoleName(name)) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "RETIRED_ROLE_NAME", "Chairperson is the SACCO administrator; the separate administrator role has been retired."));
+        }
         if (roleRepository.existsByTenantIdAndNameIgnoreCase(tenantId, name)) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiErrorResponse.of(409, "ROLE_EXISTS", "A role with that name already exists in this tenant."));
@@ -170,6 +174,10 @@ class RoleController {
         }
 
         String name = body.name().trim();
+        if (isRetiredAdministratorRoleName(name)) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "RETIRED_ROLE_NAME", "Chairperson is the SACCO administrator; the separate administrator role has been retired."));
+        }
         Role duplicate = roleRepository.findByTenantIdAndNameIgnoreCase(role.getTenantId(), name).orElse(null);
         if (duplicate != null && !duplicate.getId().equals(role.getId())) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
@@ -258,16 +266,13 @@ class RoleController {
     }
 
     private ResponseEntity<ApiErrorResponse> requireSaccoAdministratorForRoleManagement(AuthService.CurrentSession currentSession) {
-        // The Chairperson is the SACCO administrator, so the Chairperson role (and the merged
-        // "SACCO Administrator / Chairperson" name) can manage roles alongside a legacy SACCO Administrator.
+        // The Chairperson is the SACCO tenant administrator.
         if (authService.isPlatform(currentSession.user())
-                || hasRole(currentSession.user(), "SACCO Administrator")
-                || hasRole(currentSession.user(), "Chairperson")
-                || hasRole(currentSession.user(), "SACCO Administrator / Chairperson")) {
+                || hasRole(currentSession.user(), "Chairperson")) {
             return null;
         }
         return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                .body(ApiErrorResponse.of(403, "SACCO_ADMIN_REQUIRED", "Only the SACCO Administrator (Chairperson) can manage SACCO roles."));
+                .body(ApiErrorResponse.of(403, "SACCO_ADMIN_REQUIRED", "Only the Chairperson can manage SACCO roles."));
     }
 
     private boolean hasRole(User user, String roleName) {
@@ -277,6 +282,12 @@ class RoleController {
         if (roleIds.isEmpty()) return false;
         return roleRepository.findAllById(roleIds).stream()
                 .anyMatch(role -> role.getName().equalsIgnoreCase(roleName));
+    }
+
+    private boolean isRetiredAdministratorRoleName(String roleName) {
+        String normalized = roleName.trim().toLowerCase();
+        return normalized.equals("sacco administrator")
+                || normalized.equals("sacco administrator / chairperson");
     }
 
     record CreateRoleRequest(String tenantId, @NotBlank String name, List<String> permissionIds) {

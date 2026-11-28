@@ -37,6 +37,14 @@ Current state:
   when the member record is next saved.
 - Passwords and tokens are hashed.
 - Sensitive documents are referenced by storage key, not embedded in the database.
+- Member identity, SACCO organization, and bank-confirmation uploads are malware-scanned before any filesystem write. Production runs fail closed when the ClamAV scanner is unavailable or returns an indeterminate result; detected files are rejected and never stored.
+- New KYC evidence always enters `pending_verification`. The uploader cannot verify the same evidence, and the member registrar cannot make the final KYC decision.
+- Member KYC document upload is optional. Temporary manual identity verification is server-enforced whether or not a copy is retained: the checker must record member consent, in-person or live-video presence, inspection of the original document, matching identity details, and a photo match. The system does not request or store PINs, fingerprints, or other biometrics.
+- If identity evidence is uploaded for a member, every pending or rejected identity file must be resolved before final KYC approval; optional upload cannot be used to bypass an adverse document review.
+- SACCO registration remains a separate organization-KYC process. General SACCO activation requires four assigned officials; mobile-money payment activation additionally requires registration evidence, verified officials, and verified collection/bank details.
+- Final member approval requires an explicit independent-review attestation. Older verification records without these attestations are treated as pending until re-reviewed.
+- Individual verification requires a National ID or alternate identity number plus verified National ID evidence. Group, institutional, and corporate verification requires verified registration-certificate evidence.
+- Verified KYC records carry reviewer, decision time, reason, and next-review date. Changes to verified identity details reset KYC to `pending_verification`.
 - Expired sessions, MFA challenges, and password-reset records are purged by scheduled cleanup.
 - Members can update privacy preferences from the member portal.
 - The member record stores privacy notice acceptance, SMS consent, email consent, mobile-money

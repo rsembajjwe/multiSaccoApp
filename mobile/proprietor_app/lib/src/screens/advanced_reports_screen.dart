@@ -55,13 +55,14 @@ class _AdvancedReportsScreenState extends ConsumerState<AdvancedReportsScreen> {
 
   @override
   Widget build(BuildContext context) => DefaultTabController(
-    length: 3,
+    length: 4,
     child: Scaffold(
       appBar: AppBar(
         title: const Text('Business reports'),
         bottom: const TabBar(
           tabs: [
             Tab(text: 'Portfolio'),
+            Tab(text: 'Deposits'),
             Tab(text: 'Forecast'),
             Tab(text: 'Saved views'),
           ],
@@ -70,6 +71,7 @@ class _AdvancedReportsScreenState extends ConsumerState<AdvancedReportsScreen> {
       body: TabBarView(
         children: [
           _portfolioTab(),
+          const _DepositsTab(),
           _ForecastTab(session: widget.session),
           _savedViewsTab(),
         ],
@@ -386,6 +388,193 @@ class _AdvancedReportsScreenState extends ConsumerState<AdvancedReportsScreen> {
       ).showSnackBar(SnackBar(content: Text('CSV saved to ${file.path}')));
     }
   }
+}
+
+class _DepositsTab extends ConsumerWidget {
+  const _DepositsTab();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final revenue = ref.watch(platformRevenueDepositsProvider);
+    final funds = ref.watch(platformFundDepositsProvider);
+    return RefreshIndicator(
+      onRefresh: () async {
+        ref.invalidate(platformRevenueDepositsProvider);
+        ref.invalidate(platformFundDepositsProvider);
+        await Future.wait([
+          ref.read(platformRevenueDepositsProvider.future),
+          ref.read(platformFundDepositsProvider.future),
+        ]);
+      },
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text(
+            'Platform revenue deposits',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
+          ),
+          const SizedBox(height: 8),
+          revenue.when(
+            loading: () => const Card(
+              child: Padding(
+                padding: EdgeInsets.all(20),
+                child: Center(child: CircularProgressIndicator()),
+              ),
+            ),
+            error: (error, _) => Card(
+              child: ListTile(
+                title: const Text('Could not load revenue deposits'),
+                subtitle: Text('$error'),
+              ),
+            ),
+            data: (report) => Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('${report.from} to ${report.to}'),
+                    const SizedBox(height: 8),
+                    for (final line in report.lines)
+                      _DepositRow(
+                        label:
+                            '${label(line.revenueSource)} / ${label(line.paymentMode)}${line.paymentLine == line.paymentMode ? '' : ' / ${label(line.paymentLine)}'}',
+                        detail: '${line.tenantName} · ${line.depositCount}',
+                        amount: line.amount,
+                      ),
+                    const Divider(),
+                    _DepositRow(
+                      label: 'Total platform deposits',
+                      detail: 'Subscriptions and SMS',
+                      amount: report.total,
+                      emphasize: true,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+          const Text(
+            'SACCO fund deposits',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
+          ),
+          const SizedBox(height: 8),
+          funds.when(
+            loading: () => const Card(
+              child: Padding(
+                padding: EdgeInsets.all(20),
+                child: Center(child: CircularProgressIndicator()),
+              ),
+            ),
+            error: (error, _) => Card(
+              child: ListTile(
+                title: const Text('Could not load SACCO fund deposits'),
+                subtitle: Text('$error'),
+              ),
+            ),
+            data: (lines) {
+              if (lines.isEmpty) {
+                return const Card(
+                  child: Padding(
+                    padding: EdgeInsets.all(16),
+                    child: Text(
+                      'No posted SACCO fund deposits in this period.',
+                    ),
+                  ),
+                );
+              }
+              final grouped = <String, List<PlatformFundDepositLine>>{};
+              for (final line in lines) {
+                grouped.putIfAbsent(line.tenantName, () => []).add(line);
+              }
+              return Column(
+                children: [
+                  for (final entry in grouped.entries)
+                    Card(
+                      child: ExpansionTile(
+                        title: Text(
+                          entry.key,
+                          style: const TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                        subtitle: Text(
+                          money(
+                            entry.value.fold<num>(
+                              0,
+                              (sum, line) => sum + line.amount,
+                            ),
+                          ),
+                        ),
+                        childrenPadding: const EdgeInsets.fromLTRB(
+                          16,
+                          0,
+                          16,
+                          12,
+                        ),
+                        children: [
+                          for (final line in entry.value)
+                            _DepositRow(
+                              label: '${line.fundName} / ${line.productName}',
+                              detail:
+                                  '${label(line.paymentMode)}${line.paymentLine == line.paymentMode ? '' : ' / ${label(line.paymentLine)}'} · ${line.depositCount}',
+                              amount: line.amount,
+                            ),
+                        ],
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DepositRow extends StatelessWidget {
+  const _DepositRow({
+    required this.label,
+    required this.detail,
+    required this.amount,
+    this.emphasize = false,
+  });
+
+  final String label;
+  final String detail;
+  final num amount;
+  final bool emphasize;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 6),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: TextStyle(
+                  fontWeight: emphasize ? FontWeight.w900 : FontWeight.w700,
+                ),
+              ),
+              Text(detail, style: Theme.of(context).textTheme.bodySmall),
+            ],
+          ),
+        ),
+        const SizedBox(width: 12),
+        Text(
+          money(amount),
+          style: TextStyle(
+            fontWeight: emphasize ? FontWeight.w900 : FontWeight.w700,
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 class _ForecastTab extends ConsumerWidget {

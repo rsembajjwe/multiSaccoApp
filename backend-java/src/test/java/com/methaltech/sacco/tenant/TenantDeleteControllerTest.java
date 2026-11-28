@@ -26,7 +26,11 @@ import tools.jackson.databind.ObjectMapper;
  * permission guards. Confirms the V137/V138 {@code tenants:delete} grant reaches the platform administrator.
  */
 @AutoConfigureMockMvc
-@SpringBootTest(properties = { "sacco.rate-limit.enabled=false", "sacco.tenant-purge.enabled=true" })
+@SpringBootTest(properties = {
+        "sacco.rate-limit.enabled=false",
+        "sacco.tenant-purge.enabled=true",
+        "sacco.integrations.mobile-money.payments-enabled=true"
+})
 class TenantDeleteControllerTest extends PostgresIntegrationTest {
 
     @Autowired
@@ -198,9 +202,10 @@ class TenantDeleteControllerTest extends PostgresIntegrationTest {
         String tenantCode = tenant.path("abbreviation").asString();
         String branchId = createBranch(token, tenantId);
         String chair = createMember(token, tenantId, branchId, tenantCode + "-9001", "Chair Person");
-        String secretary = createMember(token, tenantId, branchId, tenantCode + "-9002", "Secretary Person");
-        String treasurer = createMember(token, tenantId, branchId, tenantCode + "-9003", "Treasurer Person");
-        String replacementSecretary = createMember(token, tenantId, branchId, tenantCode + "-9004", "Replacement Secretary");
+        String viceChair = createMember(token, tenantId, branchId, tenantCode + "-9002", "Vice Chair Person");
+        String secretary = createMember(token, tenantId, branchId, tenantCode + "-9003", "Secretary Person");
+        String treasurer = createMember(token, tenantId, branchId, tenantCode + "-9004", "Treasurer Person");
+        String replacementSecretary = createMember(token, tenantId, branchId, tenantCode + "-9005", "Replacement Secretary");
 
         mockMvc.perform(patch("/api/v1/tenants/" + tenantId + "/status")
                         .header("Authorization", "Bearer " + token)
@@ -248,6 +253,7 @@ class TenantDeleteControllerTest extends PostgresIntegrationTest {
                 .andExpect(jsonPath("$.error.code", is("OFFICIAL_ALREADY_ASSIGNED")));
 
         assignOfficial(token, tenantId, "secretary", secretary).andExpect(status().isOk());
+        assignOfficial(token, tenantId, "vice-chairperson", viceChair).andExpect(status().isOk());
         assignOfficial(token, tenantId, "treasurer", treasurer).andExpect(status().isOk());
         assignOfficial(token, tenantId, "secretary", replacementSecretary)
                 .andExpect(status().isOk())
@@ -270,6 +276,66 @@ class TenantDeleteControllerTest extends PostgresIntegrationTest {
                                 """.formatted(tenantCode)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.rowsRemoved", greaterThanOrEqualTo(1)));
+    }
+
+    @Test
+    void platformAdminCanRecoverAStafflessSaccoByOnboardingAllOfficials() throws Exception {
+        String token = platformToken();
+        JsonNode tenant = createThrowawaySacco(token, "Staffless Recovery SACCO");
+        String tenantId = tenant.path("id").asString();
+        String tenantCode = tenant.path("abbreviation").asString();
+        long suffix = Math.abs(System.nanoTime() % 1_000_000);
+        String requestBody = """
+                {
+                  "officials": [
+                    {"office":"chairperson","fullName":"Recovery Chair","email":"recovery-chair-%1$d@example.local","phone":"+256710%1$06d","deliveryChannel":"email"},
+                    {"office":"vice-chairperson","fullName":"Recovery Vice Chair","email":"recovery-vice-%1$d@example.local","phone":"+256711%1$06d","deliveryChannel":"email"},
+                    {"office":"treasurer","fullName":"Recovery Treasurer","email":"recovery-treasurer-%1$d@example.local","phone":"+256712%1$06d","deliveryChannel":"email"},
+                    {"office":"secretary","fullName":"Recovery Secretary","email":"recovery-secretary-%1$d@example.local","phone":"+256713%1$06d","deliveryChannel":"email"}
+                  ]
+                }
+                """.formatted(suffix);
+
+        mockMvc.perform(post("/api/v1/tenants/" + tenantId + "/officials/onboard")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType("application/json")
+                        .content(requestBody))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.length()", is(4)))
+                .andExpect(jsonPath("$.data[*].staffAccessGranted", hasItem(true)));
+
+        mockMvc.perform(patch("/api/v1/tenants/" + tenantId + "/status")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType("application/json")
+                        .content("{ \"status\": \"active\" }"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status", is("active")));
+
+        mockMvc.perform(patch("/api/v1/tenants/" + tenantId + "/collection-mode")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType("application/json")
+                        .content("{ \"allowedCollectionMode\": \"BOTH\" }"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(patch("/api/v1/tenants/" + tenantId + "/collection-settings")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType("application/json")
+                        .content("{ \"mobileMoneyActive\": true, \"bankActive\": false }"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code", is("MOBILE_MONEY_KYC_REQUIRED")));
+
+        mockMvc.perform(post("/api/v1/tenants/" + tenantId + "/officials/onboard")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType("application/json")
+                        .content(requestBody))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code", is("SACCO_OFFICIALS_ALREADY_STARTED")));
+
+        mockMvc.perform(delete("/api/v1/tenants/" + tenantId)
+                        .header("Authorization", "Bearer " + token)
+                        .contentType("application/json")
+                        .content("{ \"confirmCode\": \"" + tenantCode + "\" }"))
+                .andExpect(status().isOk());
     }
 
     private org.springframework.test.web.servlet.ResultActions assignOfficial(

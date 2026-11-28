@@ -127,12 +127,10 @@ class _EventTile extends StatelessWidget {
                   Text(Fmt.label(event.action),
                       style: const TextStyle(fontWeight: FontWeight.w700)),
                   const SizedBox(height: 2),
-                  Text(
-                      event.actorName.isEmpty ? 'System' : event.actorName,
+                  Text(event.actorName.isEmpty ? 'System' : event.actorName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          fontSize: 12, color: scheme.onSurface)),
+                      style: TextStyle(fontSize: 12, color: scheme.onSurface)),
                   if (resource.isNotEmpty) ...[
                     const SizedBox(height: 2),
                     Text(resource,

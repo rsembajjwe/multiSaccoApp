@@ -5,6 +5,10 @@ savings/shares/welfare/loan balances, see transaction history, repay loans and
 pay subscription dues by mobile money, deposit to funds, raise complaints,
 manage their profile, and receive in-app notices.
 
+Members choose Email, SMS, or Both for fund-deposit notifications from Profile.
+SMS routes require a phone number and personal SMS credits; each delivered SMS
+debits the exact message-segment credits used.
+
 ## Stack
 Flutter · Riverpod (state) · Dio (HTTP + auth interceptor) · go_router
 (navigation + auth redirect) · flutter_secure_storage (Keychain/Keystore) ·
@@ -86,6 +90,10 @@ flutter run --release --dart-define=SACCO_ENV=prod
 # Or create an installable Android package:
 flutter build apk --release --dart-define=SACCO_ENV=prod
 ```
+
+Release builds require `TEREKA_MEMBER_UPLOAD_STORE_FILE`, `TEREKA_MEMBER_UPLOAD_STORE_PASSWORD`,
+`TEREKA_MEMBER_UPLOAD_KEY_ALIAS`, and `TEREKA_MEMBER_UPLOAD_KEY_PASSWORD`. Missing values fail the
+build; debug-key fallback is prohibited.
 
 The production endpoint uses HTTPS, so the phone can connect over mobile data or
 Wi-Fi without being on the development computer's network.

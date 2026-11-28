@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
 class ErrorRetry extends StatelessWidget {
   const ErrorRetry(
@@ -19,7 +20,7 @@ class ErrorRetry extends StatelessWidget {
             Icon(Icons.error_outline, size: 40, color: scheme.error),
             const SizedBox(height: 12),
             Text(message, textAlign: TextAlign.center),
-            if (detail != null && detail!.isNotEmpty) ...[
+            if (kDebugMode && detail != null && detail!.isNotEmpty) ...[
               const SizedBox(height: 6),
               Text(detail!,
                   textAlign: TextAlign.center,

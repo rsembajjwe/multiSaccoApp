@@ -9,6 +9,8 @@ import com.methaltech.sacco.branch.Branch;
 import com.methaltech.sacco.branch.BranchRepository;
 import com.methaltech.sacco.tenant.CollectionMode;
 import com.methaltech.sacco.tenant.SaccoSettingsService;
+import com.methaltech.sacco.tenant.SaccoOfficialAssignment;
+import com.methaltech.sacco.tenant.SaccoOfficialAssignmentRepository;
 import com.methaltech.sacco.tenant.TenantResponse;
 import com.methaltech.sacco.tenant.TenantService;
 import com.methaltech.sacco.accounting.AccountingPeriodService;
@@ -40,8 +42,8 @@ import java.util.UUID;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
-import org.springframework.http.HttpStatus;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -69,13 +71,6 @@ class LoanController {
     private static final Set<String> OPEN_LOAN_STATUSES = Set.of("active", "overdue");
     private static final Set<String> GUARANTEE_INACTIVE_STATUSES = Set.of("rejected", "released", "cancelled");
 
-    /** Loans up to this amount need a single approval. */
-    @Value("${sacco.loans.approval.single-max:2000000}")
-    private BigDecimal approvalSingleMax;
-
-    /** Loans above single-max and up to this amount need two distinct approvers. Above it, a committee resolution reference is required. */
-    @Value("${sacco.loans.approval.dual-max:10000000}")
-    private BigDecimal approvalDualMax;
     private static final List<String> LOAN_IMPORT_HEADERS = List.of(
             "membershipNo",
             "product",
@@ -112,6 +107,9 @@ class LoanController {
     private final SaccoSettingsService saccoSettingsService;
     private final NotificationService notificationService;
     private final TreasuryCashPostingService treasuryCashPostingService;
+    private final SaccoOfficialAssignmentRepository officialAssignmentRepository;
+    private final LoanPayoutRequestRepository payoutRepository;
+    private final boolean externalLoanPayoutsEnabled;
 
     LoanController(
             LoanRepository loanRepository,
@@ -128,7 +126,10 @@ class LoanController {
             TenantService tenantService,
             SaccoSettingsService saccoSettingsService,
             NotificationService notificationService,
-            TreasuryCashPostingService treasuryCashPostingService) {
+            TreasuryCashPostingService treasuryCashPostingService,
+            SaccoOfficialAssignmentRepository officialAssignmentRepository,
+            LoanPayoutRequestRepository payoutRepository,
+            @Value("${sacco.loan-payouts.external-enabled:false}") boolean externalLoanPayoutsEnabled) {
         this.loanRepository = loanRepository;
         this.guarantorRepository = guarantorRepository;
         this.repaymentRepository = repaymentRepository;
@@ -144,6 +145,9 @@ class LoanController {
         this.saccoSettingsService = saccoSettingsService;
         this.notificationService = notificationService;
         this.treasuryCashPostingService = treasuryCashPostingService;
+        this.officialAssignmentRepository = officialAssignmentRepository;
+        this.payoutRepository = payoutRepository;
+        this.externalLoanPayoutsEnabled = externalLoanPayoutsEnabled;
     }
 
     @GetMapping
@@ -277,8 +281,9 @@ class LoanController {
             HttpServletRequest request) {
         AuthService.CurrentSession currentSession = authService.currentSession(authorization);
         if (currentSession == null) return authService.authRequired();
-        if (!authService.hasPermission(currentSession.user(), "loans:create")) {
-            return authService.permissionRequired("loans:create");
+        if (!authService.hasPermission(currentSession.user(), "loans:create")
+                && !authService.hasPermission(currentSession.user(), "loans:approve")) {
+            return authService.permissionRequired("loans:create or loans:approve");
         }
 
         String tenantId = tenantScope(currentSession, body.tenantId());
@@ -428,7 +433,7 @@ class LoanController {
                             "Remove guarantors that are not needed to cover the remaining loan shortfall."));
         }
 
-        Loan loan = loanRepository.save(Loan.submitted(
+        Loan loan = Loan.submitted(
                 "loan_" + UUID.randomUUID(),
                 tenantId,
                 member.getId(),
@@ -440,7 +445,9 @@ class LoanController {
                 body.repaymentMonths(),
                 body.purpose() == null ? "" : body.purpose().trim(),
                 "staff",
-                null));
+                null);
+        loan.applyInterestMethod(saccoSettingsService.loanCreditPolicyForTenant(tenantId).interestMethod());
+        loan = loanRepository.save(loan);
         loan.recordApplicationEvidence(
                 applicationSource,
                 signedFormReference,
@@ -495,8 +502,9 @@ class LoanController {
             @RequestParam(name = "tenantId", required = false) String requestedTenantId) {
         AuthService.CurrentSession currentSession = authService.currentSession(authorization);
         if (currentSession == null) return authService.authRequired();
-        if (!authService.hasPermission(currentSession.user(), "loans:create")) {
-            return authService.permissionRequired("loans:create");
+        if (!authService.hasPermission(currentSession.user(), "loans:create")
+                && !authService.hasPermission(currentSession.user(), "loans:approve")) {
+            return authService.permissionRequired("loans:create or loans:approve");
         }
 
         String tenantId = tenantScope(currentSession, requestedTenantId);
@@ -752,9 +760,6 @@ class LoanController {
             HttpServletRequest request) {
         AuthService.CurrentSession currentSession = authService.currentSession(authorization);
         if (currentSession == null) return authService.authRequired();
-        if (!authService.hasPermission(currentSession.user(), "loans:approve")) {
-            return authService.permissionRequired("loans:approve");
-        }
 
         String status = body.status().trim();
         if (!DECISION_STATUSES.contains(status)) {
@@ -763,7 +768,15 @@ class LoanController {
         }
 
         return loanRepository.findById(loanId)
-                .<ResponseEntity<?>>map(loan -> decideLoan(loan, status, body.reason(), body.resolutionReference(), body, currentSession, request))
+                .<ResponseEntity<?>>map(loan -> {
+                    if (isSelfDecision(currentSession, loan.getMemberId())) {
+                        return conflictOfInterest("decide");
+                    }
+                    if (!canDecideLoan(currentSession, loan)) {
+                        return authService.permissionRequired("loans:approve");
+                    }
+                    return decideLoan(loan, status, body.reason(), body.resolutionReference(), body, currentSession, request);
+                })
                 .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
                         .body(ApiErrorResponse.of(404, "LOAN_NOT_FOUND", "Loan not found.")));
     }
@@ -1032,6 +1045,7 @@ class LoanController {
     ResponseEntity<?> disburseLoan(
             @RequestHeader(name = "Authorization", required = false) String authorization,
             @PathVariable String loanId,
+            @RequestBody(required = false) DisbursementRequest body,
             HttpServletRequest request) {
         AuthService.CurrentSession currentSession = authService.currentSession(authorization);
         if (currentSession == null) return authService.authRequired();
@@ -1051,6 +1065,33 @@ class LoanController {
 
                     // Maker: first officer initiates the payout; the money does not move yet.
                     if (loan.getDisbursementInitiatedByUserId() == null) {
+                        String channel = body == null || body.channel() == null || body.channel().isBlank()
+                                ? "cash" : body.channel().trim().toLowerCase(Locale.ROOT);
+                        if (!Set.of("cash", "bank", "mobile_money").contains(channel)) {
+                            return ResponseEntity.badRequest().body(ApiErrorResponse.of(400, "INVALID_PAYOUT_CHANNEL",
+                                    "Payout channel must be cash, bank or mobile_money."));
+                        }
+                        if (!"cash".equals(channel) && !externalLoanPayoutsEnabled) {
+                            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(ApiErrorResponse.of(503,
+                                    "EXTERNAL_LOAN_PAYOUTS_DISABLED",
+                                    "Bank and mobile money loan payouts remain disabled until a certified provider is configured."));
+                        }
+                        String destination = body == null || body.destinationReference() == null
+                                ? "" : body.destinationReference().trim();
+                        if (!"cash".equals(channel) && destination.isBlank()) {
+                            return ResponseEntity.badRequest().body(ApiErrorResponse.of(400, "PAYOUT_DESTINATION_REQUIRED",
+                                    "Enter the verified bank or mobile money destination reference."));
+                        }
+                        String idempotencyKey = body == null || body.idempotencyKey() == null || body.idempotencyKey().isBlank()
+                                ? "loan-payout-" + loan.getId() : body.idempotencyKey().trim();
+                        if (payoutRepository.existsByTenantIdAndIdempotencyKey(loan.getTenantId(), idempotencyKey)) {
+                            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(409,
+                                    "DUPLICATE_PAYOUT_REQUEST", "This payout request has already been initiated."));
+                        }
+                        payoutRepository.save(new LoanPayoutRequest(
+                                "loan_payout_" + UUID.randomUUID(), loan.getTenantId(), loan.getId(), loan.getAmount(),
+                                channel, destination, idempotencyKey, actorId));
+                        loan.setDisbursementChannel(channel);
                         loan.initiateDisbursement(actorId);
                         Loan initiated = loanRepository.save(loan);
                         auditService.record(
@@ -1069,6 +1110,19 @@ class LoanController {
                                         "Disbursement was initiated by you; a second, different officer must confirm it."));
                     }
 
+                    LoanPayoutRequest payout = payoutRepository.findByLoanId(loan.getId()).orElse(null);
+                    if (payout == null) {
+                        return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(409,
+                                "PAYOUT_REQUEST_MISSING", "The maker payout record is missing; cancel and re-initiate disbursement."));
+                    }
+                    String providerReference = body == null || body.providerReference() == null
+                            ? "" : body.providerReference().trim();
+                    if (!"cash".equals(payout.getChannel()) && providerReference.isBlank()) {
+                        return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(409,
+                                "PROVIDER_CONFIRMATION_REQUIRED",
+                                "A verified provider transaction reference is required before external payout confirmation."));
+                    }
+
                     Instant postingDate = Instant.now();
                     if (periodService.isClosed(loan.getTenantId(), postingDate)) {
                         return accountingPeriodClosed(postingDate);
@@ -1085,6 +1139,13 @@ class LoanController {
                         });
                     }
                     Loan saved = loanRepository.save(loan);
+                    payout.confirm(actorId, "cash".equals(payout.getChannel()) ? payout.getIdempotencyKey() : providerReference);
+                    payoutRepository.save(payout);
+                    if ("cash".equals(payout.getChannel())) {
+                        treasuryCashPostingService.recordLoanDisbursement(
+                                saved.getTenantId(), saved.getMemberId(), saved.getAmount(), payout.getIdempotencyKey(),
+                                currentSession.user(), request.getRemoteAddr());
+                    }
                     createRepaymentSchedule(saved);
                     auditService.record(
                             saved.getTenantId(),
@@ -1240,6 +1301,8 @@ class LoanController {
                     }
                     BigDecimal repaymentTotal = repaymentRepository.totalAmountByLoanId(loan.getId());
                     loan.topUp(amount, body.repaymentMonths(), interestRate, chargeFee, repaymentTotal);
+                    loan.applyInterestMethod(
+                            saccoSettingsService.loanCreditPolicyForTenant(loan.getTenantId()).interestMethod());
                     Loan saved = loanRepository.save(loan);
                     scheduleRepository.deleteByLoanId(saved.getId());
                     createRepaymentSchedule(saved);
@@ -1784,17 +1847,62 @@ class LoanController {
         if ("rejected".equals(status)) {
             return finaliseLoanDecision(loan, "rejected", reason, currentSession, request);
         }
+        LoanAppraisal appraisal = appraisalRepository.findFirstByLoanIdOrderByCreatedAtDesc(loan.getId()).orElse(null);
+        if (appraisal == null || !"recommended".equals(appraisal.getRecommendation())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiErrorResponse.of(409, "APPRAISAL_RECOMMENDATION_REQUIRED",
+                            "A loans officer must record a recommendation before this loan can be approved."));
+        }
+        if (currentSession.user().getId().equals(appraisal.getAppraisedByUserId())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiErrorResponse.of(409, "APPRAISER_CANNOT_APPROVE",
+                            "The officer who appraised this loan cannot approve it."));
+        }
+        SaccoSettingsService.LoanCreditPolicy creditPolicy =
+                saccoSettingsService.loanCreditPolicyForTenant(loan.getTenantId());
+        if (loan.getDsr() > creditPolicy.maxDsrPercent()) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiErrorResponse.of(409, "LOAN_DSR_EXCEEDED",
+                            "Loan DSR of " + loan.getDsr() + "% exceeds the SACCO limit of "
+                                    + creditPolicy.maxDsrPercent() + "%."));
+        }
         boolean paperApprovedByChairperson = Boolean.TRUE.equals(body.paperApprovedByChairperson());
+        boolean paperApprovedByViceChairperson = Boolean.TRUE.equals(body.paperApprovedByViceChairperson());
         boolean paperApprovedBySecretary = Boolean.TRUE.equals(body.paperApprovedBySecretary());
         boolean paperApprovedByTreasurer = Boolean.TRUE.equals(body.paperApprovedByTreasurer());
         boolean paperApprovedByCommittee = Boolean.TRUE.equals(body.paperApprovedByCommittee());
         boolean hasPaperApproval = paperApprovedByChairperson
+                || paperApprovedByViceChairperson
                 || paperApprovedBySecretary
                 || paperApprovedByTreasurer
                 || paperApprovedByCommittee;
         if (!hasPaperApproval) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiErrorResponse.of(409, "PAPER_APPROVAL_REQUIRED", "Tick the SACCO officers or committee members who signed the paper loan approval."));
+        }
+        if (isChairpersonLoan(loan) && !paperApprovedByViceChairperson) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiErrorResponse.of(409, "OFFICIAL_CONFLICT_APPROVAL_REQUIRED",
+                            "A chairperson loan requires signed approval from the Vice Chairperson."));
+        }
+        boolean finalChairApproval = isChairpersonLoan(loan)
+                ? paperApprovedByViceChairperson
+                : paperApprovedByChairperson;
+        if (!finalChairApproval) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiErrorResponse.of(409, "CHAIR_APPROVAL_REQUIRED",
+                            "The Chairperson, or Vice Chairperson for a Chairperson loan, must sign the approval."));
+        }
+        BigDecimal approvalAmount = LoanCoverage.requiredAmount(loan);
+        if (approvalAmount.compareTo(creditPolicy.singleApprovalMax()) > 0 && !paperApprovedByTreasurer) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiErrorResponse.of(409, "DUAL_APPROVAL_REQUIRED",
+                            "Loans above the SACCO single-approval threshold require Treasurer approval."));
+        }
+        if (approvalAmount.compareTo(creditPolicy.dualApprovalMax()) > 0 && !paperApprovedByCommittee) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiErrorResponse.of(409, "COMMITTEE_APPROVAL_REQUIRED",
+                            "Loans above the SACCO dual-approval threshold require committee approval."));
         }
         String paperReference = body.paperApprovalReference() == null ? "" : body.paperApprovalReference().trim();
         if (paperReference.isBlank()) {
@@ -1808,6 +1916,7 @@ class LoanController {
         }
         loan.recordPaperApproval(
                 paperApprovedByChairperson,
+                paperApprovedByViceChairperson,
                 paperApprovedBySecretary,
                 paperApprovedByTreasurer,
                 paperApprovedByCommittee,
@@ -1853,36 +1962,7 @@ class LoanController {
         }
 
         loan.applyResolutionReference(paperReference);
-        ResponseEntity<?> stagedApproval = maybeStageMultiOfficerApproval(loan, currentSession, request);
-        if (stagedApproval != null) return stagedApproval;
         return finaliseLoanDecision(loan, "approved", reason, currentSession, request);
-    }
-
-    private ResponseEntity<?> maybeStageMultiOfficerApproval(
-            Loan loan,
-            AuthService.CurrentSession currentSession,
-            HttpServletRequest request) {
-        if (loan.getAmount().compareTo(approvalSingleMax) <= 0 || loan.getAmount().compareTo(approvalDualMax) > 0) {
-            return null;
-        }
-        String actorId = currentSession.user().getId();
-        if (loan.getFirstApprovedByUserId() == null || loan.getFirstApprovedByUserId().isBlank()) {
-            loan.recordFirstApproval(actorId);
-            Loan saved = loanRepository.save(loan);
-            auditService.record(
-                    saved.getTenantId(),
-                    currentSession.user(),
-                    "Recorded first loan approval",
-                    "loan",
-                    saved.getId(),
-                    request.getRemoteAddr());
-            return ResponseEntity.ok(ApiResponse.of(loanResponse(saved)));
-        }
-        if (loan.getFirstApprovedByUserId().equals(actorId)) {
-            return ResponseEntity.status(HttpStatus.CONFLICT)
-                    .body(ApiErrorResponse.of(409, "SECOND_APPROVER_REQUIRED", "A different officer must complete this loan approval."));
-        }
-        return null;
     }
 
     private ResponseEntity<?> finaliseLoanDecision(
@@ -2373,6 +2453,31 @@ class LoanController {
                 .orElse(false);
     }
 
+    private boolean canDecideLoan(AuthService.CurrentSession session, Loan loan) {
+        if (isChairpersonLoan(loan)) {
+            return authService.hasPermission(session.user(), "loans:approve-official-conflict")
+                    && isAssignedOfficial(session, SaccoOfficialAssignment.VICE_CHAIRPERSON);
+        }
+        return authService.hasPermission(session.user(), "loans:approve")
+                && isAssignedOfficial(session, SaccoOfficialAssignment.CHAIRPERSON);
+    }
+
+    private boolean isChairpersonLoan(Loan loan) {
+        return officialAssignmentRepository
+                .findByTenantIdAndOffice(loan.getTenantId(), SaccoOfficialAssignment.CHAIRPERSON)
+                .map(assignment -> assignment.getMemberId().equals(loan.getMemberId()))
+                .orElse(false);
+    }
+
+    private boolean isAssignedOfficial(AuthService.CurrentSession session, String office) {
+        return memberRepository.findFirstByLinkedUserId(session.user().getId())
+                .flatMap(member -> officialAssignmentRepository.findByTenantIdAndMemberId(
+                        session.user().getTenantId(), member.getId()))
+                .map(SaccoOfficialAssignment::getOffice)
+                .filter(office::equals)
+                .isPresent();
+    }
+
     private ResponseEntity<?> conflictOfInterest(String action) {
         return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(ApiErrorResponse.of(409, "CONFLICT_OF_INTEREST",
@@ -2533,6 +2638,7 @@ class LoanController {
             String paperApprovalReference,
             String paperApprovalApprovers,
             @JsonProperty("paperApprovedByChairperson") Boolean paperApprovedByChairperson,
+            @JsonProperty("paperApprovedByViceChairperson") Boolean paperApprovedByViceChairperson,
             @JsonProperty("paperApprovedBySecretary") Boolean paperApprovedBySecretary,
             @JsonProperty("paperApprovedByTreasurer") Boolean paperApprovedByTreasurer,
             @JsonProperty("paperApprovedByCommittee") Boolean paperApprovedByCommittee) {
@@ -2557,6 +2663,13 @@ class LoanController {
     }
 
     record GuarantorSignatureRequest(String signatureReference) {
+    }
+
+    record DisbursementRequest(
+            String channel,
+            String destinationReference,
+            String idempotencyKey,
+            String providerReference) {
     }
 
     record CreateRepaymentRequest(

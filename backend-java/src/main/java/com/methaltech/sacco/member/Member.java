@@ -56,6 +56,45 @@ public class Member {
     @Column(name = "kyc_status")
     private String kycStatus;
 
+    @Column(name = "created_by_user_id")
+    private String createdByUserId;
+
+    @Column(name = "kyc_reviewed_by_user_id")
+    private String kycReviewedByUserId;
+
+    @Column(name = "kyc_reviewed_at")
+    private Instant kycReviewedAt;
+
+    @Column(name = "kyc_review_due_at")
+    private LocalDate kycReviewDueAt;
+
+    @Column(name = "kyc_decision_reason")
+    private String kycDecisionReason;
+
+    @Column(name = "kyc_evidence_backed")
+    private boolean kycEvidenceBacked;
+
+    @Column(name = "kyc_independent_review_confirmed")
+    private boolean kycIndependentReviewConfirmed;
+
+    @Column(name = "kyc_verification_method")
+    private String kycVerificationMethod;
+
+    @Column(name = "kyc_presence_method")
+    private String kycPresenceMethod;
+
+    @Column(name = "kyc_consent_confirmed")
+    private boolean kycConsentConfirmed;
+
+    @Column(name = "kyc_original_document_seen")
+    private boolean kycOriginalDocumentSeen;
+
+    @Column(name = "kyc_identity_details_match")
+    private boolean kycIdentityDetailsMatch;
+
+    @Column(name = "kyc_photo_match")
+    private boolean kycPhotoMatch;
+
     @Column(name = "joining_date")
     private LocalDate joiningDate;
 
@@ -140,6 +179,7 @@ public class Member {
         this.passwordSalt = passwordSalt;
         this.status = status;
         this.kycStatus = kycStatus;
+        this.kycEvidenceBacked = "verified".equals(kycStatus);
         this.joiningDate = joiningDate;
         this.smsConsent = false;
         this.emailConsent = false;
@@ -152,7 +192,7 @@ public class Member {
         this.updatedAt = this.createdAt;
     }
 
-    void updateStatus(String status) {
+    public void updateStatus(String status) {
         this.status = status;
         this.updatedAt = Instant.now();
     }
@@ -177,6 +217,69 @@ public class Member {
 
     void updateKycStatus(String kycStatus) {
         this.kycStatus = kycStatus;
+        this.kycEvidenceBacked = false;
+        this.kycIndependentReviewConfirmed = false;
+        this.kycVerificationMethod = null;
+        this.kycPresenceMethod = null;
+        this.kycConsentConfirmed = false;
+        this.kycOriginalDocumentSeen = false;
+        this.kycIdentityDetailsMatch = false;
+        this.kycPhotoMatch = false;
+        this.updatedAt = Instant.now();
+    }
+
+    void recordCreatedBy(String userId) {
+        this.createdByUserId = userId;
+    }
+
+    void recordKycDecision(
+            String kycStatus,
+            String reason,
+            LocalDate reviewDueAt,
+            String reviewedByUserId,
+            boolean independentReviewConfirmed,
+            String verificationMethod,
+            String presenceMethod,
+            boolean consentConfirmed,
+            boolean originalDocumentSeen,
+            boolean identityDetailsMatch,
+            boolean photoMatch) {
+        this.kycStatus = kycStatus;
+        this.kycDecisionReason = reason == null ? "" : reason.trim();
+        this.kycReviewDueAt = reviewDueAt;
+        this.kycReviewedByUserId = reviewedByUserId;
+        this.kycReviewedAt = Instant.now();
+        this.kycEvidenceBacked = true;
+        this.kycIndependentReviewConfirmed = "verified".equals(kycStatus) && independentReviewConfirmed;
+        this.kycVerificationMethod = "verified".equals(kycStatus) ? verificationMethod : null;
+        this.kycPresenceMethod = "verified".equals(kycStatus) ? presenceMethod : null;
+        this.kycConsentConfirmed = "verified".equals(kycStatus) && consentConfirmed;
+        this.kycOriginalDocumentSeen = "verified".equals(kycStatus) && originalDocumentSeen;
+        this.kycIdentityDetailsMatch = "verified".equals(kycStatus) && identityDetailsMatch;
+        this.kycPhotoMatch = "verified".equals(kycStatus) && photoMatch;
+        if ("verified".equals(kycStatus) && "pending_approval".equals(this.status)) {
+            this.status = "active";
+        }
+        if (!"verified".equals(kycStatus) && "active".equals(this.status)) {
+            this.status = "suspended";
+        }
+        this.updatedAt = this.kycReviewedAt;
+    }
+
+    void resetKycForIdentityChange(String reason) {
+        this.kycStatus = "pending_verification";
+        this.kycDecisionReason = reason;
+        this.kycReviewDueAt = null;
+        this.kycReviewedByUserId = null;
+        this.kycReviewedAt = null;
+        this.kycEvidenceBacked = false;
+        this.kycIndependentReviewConfirmed = false;
+        this.kycVerificationMethod = null;
+        this.kycPresenceMethod = null;
+        this.kycConsentConfirmed = false;
+        this.kycOriginalDocumentSeen = false;
+        this.kycIdentityDetailsMatch = false;
+        this.kycPhotoMatch = false;
         this.updatedAt = Instant.now();
     }
 
@@ -189,7 +292,6 @@ public class Member {
             String address,
             String nationalId,
             String status,
-            String kycStatus,
             LocalDate joiningDate) {
         this.branchId = branchId;
         this.fullName = fullName;
@@ -199,7 +301,6 @@ public class Member {
         this.address = address;
         this.nationalId = nationalId;
         this.status = status;
-        this.kycStatus = kycStatus;
         this.joiningDate = joiningDate;
         this.updatedAt = Instant.now();
     }
@@ -361,7 +462,7 @@ public class Member {
         return fullName;
     }
 
-    String getMemberType() {
+    public String getMemberType() {
         return memberType;
     }
 
@@ -371,6 +472,10 @@ public class Member {
 
     public String getEmail() {
         return email;
+    }
+
+    public boolean hasIdentityEvidence() {
+        return nationalId != null && !nationalId.isBlank() || kycEvidenceBacked;
     }
 
     public String getAddress() {
@@ -393,11 +498,78 @@ public class Member {
         return status;
     }
 
-    String getKycStatus() {
-        return kycStatus;
+    public String getKycStatus() {
+        return "verified".equals(kycStatus)
+                && (!kycEvidenceBacked || !kycIndependentReviewConfirmed || !hasCompleteManualKycAttestation())
+                ? "pending_verification"
+                : kycStatus;
     }
 
-    LocalDate getJoiningDate() {
+    String getCreatedByUserId() {
+        return createdByUserId;
+    }
+
+    public String getKycReviewedByUserId() {
+        return kycReviewedByUserId;
+    }
+
+    public Instant getKycReviewedAt() {
+        return kycReviewedAt;
+    }
+
+    public LocalDate getKycReviewDueAt() {
+        return kycReviewDueAt;
+    }
+
+    public String getKycDecisionReason() {
+        return kycDecisionReason;
+    }
+
+    public boolean isKycIndependentReviewConfirmed() {
+        return kycIndependentReviewConfirmed;
+    }
+
+    public String getKycVerificationMethod() {
+        return kycVerificationMethod;
+    }
+
+    public String getKycPresenceMethod() {
+        return kycPresenceMethod;
+    }
+
+    public boolean isKycConsentConfirmed() {
+        return kycConsentConfirmed;
+    }
+
+    public boolean isKycOriginalDocumentSeen() {
+        return kycOriginalDocumentSeen;
+    }
+
+    public boolean isKycIdentityDetailsMatch() {
+        return kycIdentityDetailsMatch;
+    }
+
+    public boolean isKycPhotoMatch() {
+        return kycPhotoMatch;
+    }
+
+    public boolean hasCompleteManualKycAttestation() {
+        return "manual".equals(kycVerificationMethod)
+                && ("in_person".equals(kycPresenceMethod) || "video".equals(kycPresenceMethod))
+                && kycConsentConfirmed
+                && kycOriginalDocumentSeen
+                && kycIdentityDetailsMatch
+                && kycPhotoMatch;
+    }
+
+    public boolean hasCurrentVerifiedKyc(LocalDate onDate) {
+        return "verified".equals(getKycStatus())
+                && kycReviewDueAt != null
+                && onDate != null
+                && !kycReviewDueAt.isBefore(onDate);
+    }
+
+    public LocalDate getJoiningDate() {
         return joiningDate;
     }
 

@@ -52,6 +52,7 @@ class StaffOnboardingServiceTest {
                 eq("A-Z Community Group"),
                 eq("GREE"),
                 temporaryPassword.capture());
+        assertTrue(temporaryPassword.getValue().matches("\\d{6}"));
         assertTrue(passwordHasher.matches(
                 temporaryPassword.getValue(),
                 user.getPasswordSalt(),
@@ -102,6 +103,7 @@ class StaffOnboardingServiceTest {
         verify(notificationService).sendTemporaryPassword(
                 eq("sms"), eq("+256700000001"), eq("Treasurer"),
                 eq("A-Z Community Group"), eq("GREE"), temporaryPassword.capture());
+        assertTrue(temporaryPassword.getValue().matches("\\d{6}"));
         assertTrue(passwordHasher.matches(
                 temporaryPassword.getValue(), user.getPasswordSalt(), user.getPasswordHash()));
         assertEquals("sms", user.getOnboardingChannel());

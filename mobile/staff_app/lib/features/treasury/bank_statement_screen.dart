@@ -199,8 +199,8 @@ class _StatementRow extends StatelessWidget {
                     child: Text(desc,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                            fontSize: 11.5, color: scheme.onSurface)),
+                        style:
+                            TextStyle(fontSize: 11.5, color: scheme.onSurface)),
                   ),
                 if (hasRef)
                   Padding(
@@ -247,8 +247,8 @@ class _StatementRow extends StatelessWidget {
             child: Text(
               Fmt.money(row.balance),
               textAlign: TextAlign.right,
-              style: const TextStyle(
-                  fontSize: 12.5, fontWeight: FontWeight.w700),
+              style:
+                  const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
             ),
           ),
         ],
@@ -266,8 +266,7 @@ class _EmptyBank extends StatelessWidget {
       padding: const EdgeInsets.only(top: 40),
       child: Column(
         children: [
-          Icon(Icons.account_balance_outlined,
-              size: 44, color: scheme.outline),
+          Icon(Icons.account_balance_outlined, size: 44, color: scheme.outline),
           const SizedBox(height: 12),
           Text('No bank movements yet',
               style: TextStyle(

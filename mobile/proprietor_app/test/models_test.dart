@@ -53,6 +53,40 @@ void main() {
     expect(summary.renewalForecast.single.organizations, 2);
   });
 
+  test('deposit reports preserve revenue source, mode and provider line', () {
+    final revenue = PlatformRevenueReport.fromJson({
+      'from': '2026-11-01',
+      'to': '2026-11-30',
+      'total': 175000,
+      'lines': [
+        {
+          'tenantId': 'tenant_1',
+          'tenantName': 'A-Z Community Group',
+          'revenueSource': 'subscription',
+          'paymentMode': 'mobile_money',
+          'paymentLine': 'mtn',
+          'depositCount': 2,
+          'amount': 175000,
+        },
+      ],
+    });
+    final fund = PlatformFundDepositLine.fromJson({
+      'tenantId': 'tenant_1',
+      'tenantName': 'A-Z Community Group',
+      'fundName': 'Savings',
+      'productName': 'School Fees',
+      'paymentMode': 'mobile_money',
+      'paymentLine': 'airtel',
+      'depositCount': 3,
+      'amount': 90000,
+    });
+
+    expect(revenue.lines.single.revenueSource, 'subscription');
+    expect(revenue.lines.single.paymentLine, 'mtn');
+    expect(fund.productName, 'School Fees');
+    expect(fund.paymentLine, 'airtel');
+  });
+
   test('subscription balance never becomes negative', () {
     final subscription = PlatformSubscription.fromJson({
       'id': 'sub_1',
@@ -404,5 +438,37 @@ void main() {
     expect(inventory.totalCreditsOutstanding, 225);
     expect(inventory.reserveCredits, 459);
     expect(inventory.needsAttention, isFalse);
+  });
+
+  test('wallet settings default missing merchant KYC to not submitted', () {
+    final settings = ProprietorWalletSettings.fromJson(const {});
+
+    expect(settings.merchantKycStatus, 'not_submitted');
+    expect(settings.merchantKycApproved, isFalse);
+  });
+
+  test('platform KYC models map SACCO and member verification evidence', () {
+    final sacco = SaccoKycSummary.fromJson({
+      'tenantId': 'tenant_one',
+      'name': 'One SACCO',
+      'officialsAssigned': 4,
+      'officialsRequired': 4,
+      'totalMembers': 5,
+      'verifiedMembers': 3,
+      'pendingMembers': 2,
+      'missingGroupEvidence': ['Registration number'],
+    });
+    final member = PlatformMemberKycItem.fromJson({
+      'memberId': 'member_one',
+      'membershipNo': 'ONE-0001',
+      'fullName': 'Member One',
+      'kycStatus': 'verified',
+      'reviewedAt': '2026-11-21T08:00:00Z',
+    });
+
+    expect(sacco.totalMembers, 5);
+    expect(sacco.missingGroupEvidence.single, 'Registration number');
+    expect(member.kycStatus, 'verified');
+    expect(member.reviewedAt, isNotNull);
   });
 }

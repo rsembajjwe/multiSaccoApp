@@ -12,12 +12,6 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class StaffOnboardingService {
 
-    private static final char[] UPPER = "ABCDEFGHJKLMNPQRSTUVWXYZ".toCharArray();
-    private static final char[] LOWER = "abcdefghijkmnopqrstuvwxyz".toCharArray();
-    private static final char[] DIGITS = "23456789".toCharArray();
-    private static final char[] SYMBOLS = "!@#$%&*?".toCharArray();
-    private static final char[] ALL = (new String(UPPER) + new String(LOWER) + new String(DIGITS) + new String(SYMBOLS)).toCharArray();
-
     private final SecureRandom secureRandom = new SecureRandom();
     private final UserRepository userRepository;
     private final PasswordHasher passwordHasher;
@@ -92,21 +86,7 @@ public class StaffOnboardingService {
     }
 
     private String temporaryPassword() {
-        char[] password = new char[16];
-        password[0] = random(UPPER);
-        password[1] = random(LOWER);
-        password[2] = random(DIGITS);
-        password[3] = random(SYMBOLS);
-        for (int index = 4; index < password.length; index++) {
-            password[index] = random(ALL);
-        }
-        for (int index = password.length - 1; index > 0; index--) {
-            int swapIndex = secureRandom.nextInt(index + 1);
-            char value = password[index];
-            password[index] = password[swapIndex];
-            password[swapIndex] = value;
-        }
-        return new String(password);
+        return String.format("%06d", secureRandom.nextInt(1_000_000));
     }
 
     private void sendTemporaryPassword(User user, String channel, String recipient, String temporaryPassword) {
@@ -121,7 +101,4 @@ public class StaffOnboardingService {
                 temporaryPassword);
     }
 
-    private char random(char[] values) {
-        return values[secureRandom.nextInt(values.length)];
-    }
 }

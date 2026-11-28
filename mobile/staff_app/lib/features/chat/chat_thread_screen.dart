@@ -8,7 +8,8 @@ import '../../providers.dart';
 
 /// A single support conversation with a reply composer.
 class ChatThreadScreen extends ConsumerStatefulWidget {
-  const ChatThreadScreen({super.key, required this.thread, required this.canReply});
+  const ChatThreadScreen(
+      {super.key, required this.thread, required this.canReply});
   final ChatThread thread;
   final bool canReply;
 
@@ -24,8 +25,8 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
   void initState() {
     super.initState();
     // Mark read on open (best-effort).
-    Future.microtask(
-        () => ref.read(adminRepositoryProvider).markThreadRead(widget.thread.id));
+    Future.microtask(() =>
+        ref.read(adminRepositoryProvider).markThreadRead(widget.thread.id));
   }
 
   @override
@@ -64,7 +65,10 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(widget.thread.subject.isEmpty ? 'Support' : widget.thread.subject,
+            Text(
+                widget.thread.subject.isEmpty
+                    ? 'Support'
+                    : widget.thread.subject,
                 style: const TextStyle(fontSize: 16)),
             if (widget.thread.memberName.isNotEmpty)
               Text(widget.thread.memberName,
@@ -123,8 +127,7 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
                           ? const SizedBox(
                               height: 18,
                               width: 18,
-                              child:
-                                  CircularProgressIndicator(strokeWidth: 2))
+                              child: CircularProgressIndicator(strokeWidth: 2))
                           : const Icon(Icons.send),
                     ),
                   ],
@@ -156,8 +159,8 @@ class _Bubble extends StatelessWidget {
       child: Container(
         margin: const EdgeInsets.only(bottom: 10),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        constraints: BoxConstraints(
-            maxWidth: MediaQuery.of(context).size.width * 0.78),
+        constraints:
+            BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
         decoration: BoxDecoration(
           color: staff ? scheme.primary : scheme.surfaceContainerHighest,
           borderRadius: BorderRadius.only(

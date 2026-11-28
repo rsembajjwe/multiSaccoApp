@@ -43,7 +43,10 @@ function classicScriptAssetBridge() {
         "favicon.svg",
         "manifest.webmanifest",
         "service-worker.js",
-        "styles.css"
+        "styles.css",
+        "portal/index.html",
+        "portal/portal.css",
+        "portal/portal.js"
       ]));
 
       const missing = assets.filter((asset) => !existsSync(path.join(root, asset)));
@@ -53,6 +56,7 @@ function classicScriptAssetBridge() {
 
       await mkdir(outputRoot, { recursive: true });
       for (const asset of assets) {
+        await mkdir(path.dirname(path.join(outputRoot, asset)), { recursive: true });
         await copyFile(path.join(root, asset), path.join(outputRoot, asset));
       }
 

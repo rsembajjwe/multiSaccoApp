@@ -19,11 +19,13 @@ class Fmt {
     _digits = d;
     _money = NumberFormat.currency(symbol: '$c ', decimalDigits: d);
   }
+
   static final NumberFormat _plain = NumberFormat.decimalPattern();
   static final DateFormat _date = DateFormat('d MMM yyyy');
   static final DateFormat _dateTime = DateFormat('d MMM yyyy, h:mm a');
 
   static String money(num? v) => _money.format(v ?? 0);
+  static String get currency => _currency;
   static String number(num? v) => _plain.format(v ?? 0);
 
   static String date(dynamic v) {

@@ -13,7 +13,7 @@ class ProfileScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final profile = ref.watch(profileProvider);
-    final channels = ref.watch(notificationChannelsProvider);
+    final depositRoute = ref.watch(depositNotificationRouteProvider);
     return Scaffold(
       appBar: AppBar(title: const Text('Profile')),
       body: profile.when(
@@ -93,33 +93,96 @@ class ProfileScreen extends ConsumerWidget {
               ),
             ),
             const SizedBox(height: 24),
-            Text('Notification channels',
+            Text('Fund deposit notifications',
                 style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 8),
-            channels.when(
+            depositRoute.when(
               loading: () => const Padding(
                 padding: EdgeInsets.all(16),
                 child: Center(child: CircularProgressIndicator()),
               ),
-              error: (e, _) => const ListTile(
-                title: Text('Notification settings unavailable'),
-              ),
-              data: (map) => Card(
-                child: Column(
-                  children: map.entries
-                      .map((e) => SwitchListTile(
-                            title: Text(_channelLabel(e.key)),
-                            value: e.value,
-                            onChanged: (val) async {
-                              await ref
-                                  .read(profileRepositoryProvider)
-                                  .setChannel(e.key, val);
-                              ref.invalidate(notificationChannelsProvider);
-                            },
-                          ))
-                      .toList(),
+              error: (e, _) => ListTile(
+                title: const Text('Notification settings unavailable'),
+                subtitle: const Text('Check your connection and retry.'),
+                trailing: IconButton(
+                  tooltip: 'Retry',
+                  icon: const Icon(Icons.refresh),
+                  onPressed: () =>
+                      ref.invalidate(depositNotificationRouteProvider),
                 ),
               ),
+              data: (settings) {
+                final smsEligible = settings.smsAvailable &&
+                    settings.smsCreditBalance > 0;
+                final bothEligible = settings.emailAvailable && smsEligible;
+                return Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SegmentedButton<String>(
+                          segments: [
+                            ButtonSegment(
+                              value: 'email',
+                              icon: const Icon(Icons.email_outlined),
+                              label: const Text('Email'),
+                              enabled: settings.emailAvailable,
+                            ),
+                            ButtonSegment(
+                              value: 'sms',
+                              icon: const Icon(Icons.sms_outlined),
+                              label: const Text('SMS'),
+                              enabled: smsEligible,
+                            ),
+                            ButtonSegment(
+                              value: 'both',
+                              icon: const Icon(Icons.mark_email_read_outlined),
+                              label: const Text('Both'),
+                              enabled: bothEligible,
+                            ),
+                          ],
+                          selected: {settings.mode},
+                          onSelectionChanged: (selection) async {
+                            try {
+                              await ref
+                                  .read(profileRepositoryProvider)
+                                  .setDepositNotificationRoute(
+                                      selection.single);
+                              ref.invalidate(
+                                  depositNotificationRouteProvider);
+                              ref.invalidate(smsWalletProvider);
+                            } catch (error) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text('$error')),
+                                );
+                              }
+                            }
+                          },
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          'SMS balance: ${settings.smsCreditBalance} credit(s). '
+                          'Each deposit SMS consumes the required message segment credits.',
+                        ),
+                        if (!settings.emailAvailable) ...[
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Add a valid email address to use Email or Both.',
+                          ),
+                        ],
+                        if (!smsEligible) ...[
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Add a phone number and buy personal SMS credits from the Tereka web portal to use SMS or Both.',
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                );
+              },
             ),
             if (ref.watch(biometricSupportedProvider).value ?? false) ...[
               const SizedBox(height: 24),
@@ -164,20 +227,6 @@ class ProfileScreen extends ConsumerWidget {
         subtitle: Text(value, style: Theme.of(context).textTheme.bodyLarge),
       );
 
-  String _channelLabel(String key) {
-    switch (key.toLowerCase()) {
-      case 'sms':
-        return 'SMS';
-      case 'email':
-        return 'Email';
-      case 'push':
-        return 'Push notifications';
-      case 'whatsapp':
-        return 'WhatsApp';
-      default:
-        return key;
-    }
-  }
 }
 
 

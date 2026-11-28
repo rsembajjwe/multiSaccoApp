@@ -6,6 +6,9 @@ import com.methaltech.sacco.identity.AuditService;
 import com.methaltech.sacco.identity.AuthService;
 import com.methaltech.sacco.notification.SmsWalletService;
 import com.methaltech.sacco.notification.SmsInventoryService;
+import com.methaltech.sacco.notification.MemberSmsWalletService;
+import com.methaltech.sacco.member.Member;
+import com.methaltech.sacco.member.MemberRepository;
 import com.methaltech.sacco.subscription.BillingResponses.BillingCatalogResponse;
 import com.methaltech.sacco.subscription.BillingResponses.TenantBillingItemResponse;
 import jakarta.servlet.http.HttpServletRequest;
@@ -40,7 +43,9 @@ class PlatformBillingController {
     private final AuthService authService;
     private final AuditService auditService;
     private final SmsWalletService smsWalletService;
+    private final MemberSmsWalletService memberSmsWalletService;
     private final SmsInventoryService smsInventoryService;
+    private final MemberRepository memberRepository;
 
     PlatformBillingController(
             BillingCatalogRepository catalogRepository,
@@ -49,14 +54,77 @@ class PlatformBillingController {
             AuthService authService,
             AuditService auditService,
             SmsWalletService smsWalletService,
-            SmsInventoryService smsInventoryService) {
+            MemberSmsWalletService memberSmsWalletService,
+            SmsInventoryService smsInventoryService,
+            MemberRepository memberRepository) {
         this.catalogRepository = catalogRepository;
         this.billingItemRepository = billingItemRepository;
         this.billingService = billingService;
         this.authService = authService;
         this.auditService = auditService;
         this.smsWalletService = smsWalletService;
+        this.memberSmsWalletService = memberSmsWalletService;
         this.smsInventoryService = smsInventoryService;
+        this.memberRepository = memberRepository;
+    }
+
+    @PostMapping("/member-sms-wallets/{tenantId}/{memberId}/cash-payments")
+    ResponseEntity<?> recordMemberSmsCashPayment(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @PathVariable String tenantId,
+            @PathVariable String memberId,
+            @Valid @RequestBody SmsCashPaymentRequest body,
+            HttpServletRequest request) {
+        ResponseEntity<?> guard = requirePlatform(authorization, "subscriptions:manage");
+        if (guard != null) return guard;
+        Member member = memberRepository.findById(memberId).orElse(null);
+        if (member == null || !tenantId.equals(member.getTenantId())) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(ApiErrorResponse.of(404, "MEMBER_NOT_FOUND", "Member not found for this SACCO."));
+        }
+        if (!"active".equalsIgnoreCase(member.getStatus())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiErrorResponse.of(409, "MEMBER_NOT_ACTIVE", "SMS credits can only be sold to active members."));
+        }
+        int smsCount = body.smsCount() == null ? 0 : body.smsCount();
+        if (smsCount <= 0) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "SMS_COUNT_REQUIRED", "Enter the number of SMS credits purchased."));
+        }
+        String reference = body.reference().trim();
+        if (memberSmsWalletService.referenceExists(tenantId, memberId, reference)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiErrorResponse.of(409, "SMS_PAYMENT_REFERENCE_EXISTS", "That member SMS cash-payment reference already exists."));
+        }
+        BigDecimal amount = memberSmsWalletService.amountFor(smsCount);
+        if (amount.signum() <= 0) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiErrorResponse.of(409, "SMS_RATE_NOT_CONFIGURED", "Set a positive SMS rate before recording purchases."));
+        }
+        int credited = memberSmsWalletService.creditFromPayment(
+                tenantId,
+                memberId,
+                amount,
+                reference,
+                "Cash SMS credit purchase for " + member.getFullName());
+        int balance = memberSmsWalletService.balance(tenantId, memberId);
+        auditService.record(
+                tenantId,
+                currentUser(authorization),
+                "Recorded member cash SMS purchase " + reference + " for " + credited + " credits",
+                "member_sms_wallet",
+                memberId,
+                request.getRemoteAddr());
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(
+                new MemberSmsCashPaymentResponse(
+                        tenantId,
+                        memberId,
+                        member.getFullName(),
+                        credited,
+                        memberSmsWalletService.smsRate(),
+                        amount,
+                        balance,
+                        reference)));
     }
 
     @GetMapping("/catalog")
@@ -281,6 +349,17 @@ class PlatformBillingController {
 
     record SmsCashPaymentResponse(
             String tenantId,
+            int smsCredits,
+            BigDecimal unitPrice,
+            BigDecimal amount,
+            int smsBalance,
+            String reference) {
+    }
+
+    record MemberSmsCashPaymentResponse(
+            String tenantId,
+            String memberId,
+            String memberName,
             int smsCredits,
             BigDecimal unitPrice,
             BigDecimal amount,

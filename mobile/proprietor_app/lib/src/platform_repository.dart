@@ -5,6 +5,243 @@ class PlatformRepository {
   const PlatformRepository(this._api);
   final ApiClient _api;
 
+  Future<PlatformRevenueReport> revenueDeposits() async =>
+      PlatformRevenueReport.fromJson(
+        await _api.get('/platform-reports/revenue-deposits'),
+      );
+
+  Future<List<PlatformFundDepositLine>> saccoFundDeposits() async =>
+      (await _api.getList(
+        '/platform-reports/sacco-fund-deposits',
+      )).map(PlatformFundDepositLine.fromJson).toList();
+
+  Future<List<SaccoKycSummary>> platformKycSaccos() async {
+    try {
+      return (await _api.getList(
+        '/platform-kyc/saccos',
+      )).map(SaccoKycSummary.fromJson).toList();
+    } on ApiException catch (error) {
+      if (!_endpointUnavailable(error)) rethrow;
+      return _legacyPlatformKycSaccos();
+    }
+  }
+
+  Future<PageResult<PlatformMemberKycItem>> platformKycMembers({
+    required String tenantId,
+    String search = '',
+    int page = 0,
+  }) async {
+    PageResult<Map<String, dynamic>> result;
+    try {
+      result = await _api.getPage(
+        '/platform-kyc/saccos/$tenantId/members',
+        page: page,
+        size: 30,
+        query: {'search': search.isEmpty ? null : search},
+      );
+    } on ApiException catch (error) {
+      if (!_endpointUnavailable(error)) rethrow;
+      result = await _api.getPage(
+        '/members',
+        page: page,
+        size: 30,
+        query: {'tenantId': tenantId, 'search': search.isEmpty ? null : search},
+      );
+    }
+    return PageResult(
+      result.items.map(PlatformMemberKycItem.fromJson).toList(),
+      result.page,
+      result.totalPages,
+      result.total,
+    );
+  }
+
+  Future<List<TenantKycDocumentItem>> tenantKycDocuments(
+    String tenantId,
+  ) async => (await _api.getList(
+    '/tenant-kyc-documents',
+    query: {'tenantId': tenantId},
+  )).map(TenantKycDocumentItem.fromJson).toList();
+
+  Future<TenantKycDocumentItem> reviewTenantKycDocument({
+    required String tenantId,
+    required String documentId,
+    required String status,
+    String reason = '',
+  }) async => TenantKycDocumentItem.fromJson(
+    await _api.patch(
+      '/tenant-kyc-documents/$documentId/verification?tenantId=$tenantId',
+      {'status': status, 'reason': reason.trim()},
+    ),
+  );
+
+  Future<DocumentBytes> tenantKycDocumentContent({
+    required String tenantId,
+    required String documentId,
+  }) => _api.getBytes(
+    '/tenant-kyc-documents/$documentId/content?tenantId=$tenantId',
+  );
+
+  bool _endpointUnavailable(ApiException error) =>
+      const {404, 405, 500}.contains(error.statusCode);
+
+  Future<List<SaccoKycSummary>> _legacyPlatformKycSaccos() async {
+    final fleet = await fleetReportRows();
+    final summaries = <SaccoKycSummary>[];
+    for (final tenant in fleet) {
+      summaries.add(await _legacySaccoKycSummary(tenant));
+    }
+    return summaries;
+  }
+
+  Future<SaccoKycSummary> _legacySaccoKycSummary(TenantFleetItem fleet) async {
+    final tenant = TenantLifecycleDetail.fromJson(
+      await _api.get('/tenants/${fleet.id}'),
+    );
+    final officials = (await _api.getList(
+      '/tenants/${fleet.id}/officials',
+    )).map(SaccoOfficialItem.fromJson).toList();
+    final bankAccounts =
+        (await _api.getList(
+          '/sacco-payment-accounts',
+          query: {'tenantId': fleet.id},
+        )).map(SaccoPaymentAccountItem.fromJson).where((account) {
+          return account.active && account.channel == 'bank';
+        }).toList();
+    final organizationDocuments = await _legacyOrganizationDocuments(fleet.id);
+    final members = await _allLegacyKycMembers(fleet.id);
+    final assignedOfficials = officials
+        .where(
+          (official) => official.validMember && official.memberId.isNotEmpty,
+        )
+        .toList();
+    final leadersWithContact = assignedOfficials
+        .where(
+          (official) => official.phone.isNotEmpty || official.email.isNotEmpty,
+        )
+        .length;
+    final confirmedBankAccounts = bankAccounts.where(
+      (account) =>
+          account.verificationStatus == 'confirmed' &&
+          account.bankDocumentPresent,
+    );
+    final registrationCertificatePresent = organizationDocuments.any(
+      (document) =>
+          document.documentType == 'registration_certificate' &&
+          document.verificationStatus == 'verified' &&
+          !document.expired,
+    );
+    final bylawsPresent = organizationDocuments.any(
+      (document) =>
+          document.documentType == 'bylaws' &&
+          document.verificationStatus == 'verified' &&
+          !document.expired,
+    );
+    final bankConfirmationDocumentPresent = confirmedBankAccounts.isNotEmpty;
+    final bankAccountInGroupName = confirmedBankAccounts.any(
+      (account) => _sameKycName(account.accountName, tenant.name),
+    );
+    final missing = <String>[
+      if (!registrationCertificatePresent) 'Verified registration certificate',
+      if (!bylawsPresent) 'Verified SACCO bylaws',
+      for (final office in const [
+        'chairperson',
+        'vice-chairperson',
+        'secretary',
+        'treasurer',
+      ])
+        if (!assignedOfficials.any((official) => official.office == office))
+          'Group leader: $office'
+        else if (!assignedOfficials.any(
+          (official) =>
+              official.office == office &&
+              (official.phone.isNotEmpty || official.email.isNotEmpty),
+        ))
+          'Leader contact: $office',
+      if (!bankConfirmationDocumentPresent)
+        'Confirmed bank confirmation document'
+      else if (!bankAccountInGroupName)
+        'Confirmed bank account in the SACCO name',
+      if (members.any((member) => member.missingEvidence.isNotEmpty))
+        'Member identity or contact evidence',
+    ];
+    int count(String status) =>
+        members.where((member) => member.kycStatus == status).length;
+    final verified = members
+        .where(
+          (member) =>
+              member.kycStatus == 'verified' && member.missingEvidence.isEmpty,
+        )
+        .length;
+    final rejected = count('rejected');
+    final expired = count('expired');
+    final pending = members.length - verified - rejected - expired;
+    final kycStatus = missing.isNotEmpty || rejected > 0 || expired > 0
+        ? 'attention_required'
+        : members.isEmpty || pending > 0
+        ? 'pending_review'
+        : 'verified';
+    return SaccoKycSummary(
+      tenantId: fleet.id,
+      saccoCode: fleet.code,
+      name: fleet.name,
+      lifecycleStatus: fleet.status,
+      registrationNo: tenant.registrationNo,
+      district: tenant.district,
+      country: tenant.country,
+      kycStatus: kycStatus,
+      officialsAssigned: assignedOfficials.length.clamp(0, 4),
+      officialsRequired: 4,
+      leadersWithContact: leadersWithContact.clamp(0, 4),
+      registrationCertificatePresent: registrationCertificatePresent,
+      bylawsPresent: bylawsPresent,
+      bankAccountPresent: bankAccounts.isNotEmpty,
+      bankConfirmationDocumentPresent: bankConfirmationDocumentPresent,
+      bankAccountInGroupName: bankAccountInGroupName,
+      totalMembers: members.length,
+      verifiedMembers: verified,
+      pendingMembers: pending,
+      rejectedMembers: rejected,
+      expiredMembers: expired,
+      missingGroupEvidence: missing,
+    );
+  }
+
+  Future<List<TenantKycDocumentItem>> _legacyOrganizationDocuments(
+    String tenantId,
+  ) async {
+    try {
+      return (await _api.getList(
+        '/tenant-kyc-documents',
+        query: {'tenantId': tenantId},
+      )).map(TenantKycDocumentItem.fromJson).toList();
+    } on ApiException catch (error) {
+      if (_endpointUnavailable(error)) return const [];
+      rethrow;
+    }
+  }
+
+  bool _sameKycName(String left, String right) =>
+      left.toLowerCase().replaceAll(RegExp('[^a-z0-9]'), '') ==
+      right.toLowerCase().replaceAll(RegExp('[^a-z0-9]'), '');
+
+  Future<List<PlatformMemberKycItem>> _allLegacyKycMembers(
+    String tenantId,
+  ) async {
+    Future<PageResult<Map<String, dynamic>>> load(int page) => _api.getPage(
+      '/members',
+      page: page,
+      size: 100,
+      query: {'tenantId': tenantId},
+    );
+    final first = await load(0);
+    final rows = [...first.items];
+    for (var page = 1; page < first.totalPages; page++) {
+      rows.addAll((await load(page)).items);
+    }
+    return rows.map(PlatformMemberKycItem.fromJson).toList();
+  }
+
   Future<FleetSummary> summary() async =>
       FleetSummary.fromJson(await _api.get('/tenants/fleet/summary'));
 
@@ -61,6 +298,13 @@ class PlatformRepository {
 
   Future<Map<String, dynamic>> createTenant(Map<String, dynamic> body) =>
       _api.post('/tenants', body);
+
+  Future<List<SaccoOfficialItem>> onboardTenantOfficials(
+    String tenantId,
+    List<Map<String, String>> officials,
+  ) async => (await _api.postList('/tenants/$tenantId/officials/onboard', {
+    'officials': officials,
+  })).map(SaccoOfficialItem.fromJson).toList();
 
   Future<void> ensureOfficialAssignments(
     String tenantId,
@@ -236,6 +480,18 @@ class PlatformRepository {
     );
   }
 
+  Future<void> reviewBankAccount({
+    required String tenantId,
+    required String accountId,
+    required String status,
+    required String reason,
+  }) async {
+    await _api.patch(
+      '/sacco-payment-accounts/$accountId/verification?tenantId=$tenantId',
+      {'status': status, 'reason': reason},
+    );
+  }
+
   Future<void> deleteTenant(String tenantId, String confirmCode) async {
     await _api.delete('/tenants/$tenantId', {'confirmCode': confirmCode});
   }
@@ -295,6 +551,24 @@ class PlatformRepository {
     });
   }
 
+  Future<List<MemberNameItem>> activeMemberNames(String tenantId) async =>
+      (await _api.getList(
+        '/members/names',
+        query: {'tenantId': tenantId, 'activeOnly': true},
+      )).map(MemberNameItem.fromJson).toList();
+
+  Future<void> recordMemberSmsCashPayment({
+    required String tenantId,
+    required String memberId,
+    required int smsCount,
+    required String reference,
+  }) async {
+    await _api.post(
+      '/platform-billing/member-sms-wallets/$tenantId/$memberId/cash-payments',
+      {'smsCount': smsCount, 'reference': reference},
+    );
+  }
+
   Future<List<SmsSaleItem>> smsSales() async => (await _api.getList(
     '/platform-billing/sms-sales',
     query: {'limit': 500},
@@ -304,6 +578,44 @@ class PlatformRepository {
       SmsInventorySummary.fromJson(
         await _api.get('/platform-billing/sms-inventory'),
       );
+
+  Future<ProprietorWalletSettings> proprietorWalletSettings() async =>
+      ProprietorWalletSettings.fromJson(
+        await _api.get('/platform-billing/proprietor-wallet/settings'),
+      );
+
+  Future<ProprietorWalletSettings> updateProprietorWalletSettings({
+    required String environment,
+    required String merchantName,
+    required String consumerKey,
+    required String consumerSecret,
+    required String ipnId,
+    required String ipnUrl,
+    required String callbackUrl,
+    required bool enabled,
+  }) async => ProprietorWalletSettings.fromJson(
+    await _api.put('/platform-billing/proprietor-wallet/settings', {
+      'environment': environment,
+      'merchantName': merchantName,
+      'consumerKey': consumerKey.isEmpty ? null : consumerKey,
+      'consumerSecret': consumerSecret.isEmpty ? null : consumerSecret,
+      'ipnId': ipnId,
+      'ipnUrl': ipnUrl,
+      'callbackUrl': callbackUrl,
+      'enabled': enabled,
+    }),
+  );
+
+  Future<ProprietorWalletSettings> updateProprietorMerchantKyc({
+    required String status,
+    required String reference,
+    required String note,
+  }) async => ProprietorWalletSettings.fromJson(
+    await _api.patch(
+      '/platform-billing/proprietor-wallet/settings/merchant-kyc',
+      {'status': status, 'reference': reference, 'note': note},
+    ),
+  );
 
   Future<SmsInventorySummary> updateSmsInventorySettings({
     required num providerUnitCost,
@@ -410,20 +722,6 @@ class PlatformRepository {
         '/subscription-payments',
       )).map(SubscriptionPaymentItem.fromJson).toList();
 
-  Future<void> recordPayment({
-    required String subscriptionId,
-    required num amount,
-    required String channel,
-    required String reference,
-  }) async {
-    await _api.post('/subscriptions/$subscriptionId/payments', {
-      'amount': amount,
-      'channel': channel,
-      'paymentMode': 'group',
-      'externalReference': reference,
-    });
-  }
-
   Future<void> extendTrial({
     required String subscriptionId,
     required int days,
@@ -433,6 +731,28 @@ class PlatformRepository {
       'days': days,
       'reason': reason,
     });
+  }
+
+  Future<void> grantSaccoComplimentaryAccess({
+    required String subscriptionId,
+    required int days,
+    required String reason,
+  }) async {
+    await _api.post(
+      '/platform-billing/complimentary-access/saccos/$subscriptionId',
+      {'days': days, 'reason': reason},
+    );
+  }
+
+  Future<void> grantMemberComplimentaryAccess({
+    required String memberId,
+    required int days,
+    required String reason,
+  }) async {
+    await _api.post(
+      '/platform-billing/complimentary-access/members/$memberId',
+      {'days': days, 'reason': reason},
+    );
   }
 
   Future<void> upgradeSubscription({

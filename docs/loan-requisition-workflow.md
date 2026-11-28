@@ -16,11 +16,15 @@ Done:
 - Amount-based approval routing: single (≤ single-max), dual maker≠checker (up to dual-max), committee resolution reference (above dual-max). Config keys `sacco.loans.approval.single-max` / `dual-max`.
 - Maker-checker on disbursement: one officer initiates, a second, distinct officer confirms before funds move.
 
-Not yet done (optional refinements):
-- Appraisal as a hard gate before approval (currently advisory).
-- Per-SACCO approval thresholds stored in settings (currently global config defaults).
-- Enforced appraiser ≠ approver separation.
-- Arrears flags/notifications to guarantors on missed installments.
+Additional controls completed:
+- Appraisal is a hard approval gate and the appraiser cannot approve the same loan.
+- DSR and single, dual, or committee approval thresholds are configured per SACCO.
+- Flat and reducing-balance interest methods are selectable per SACCO.
+- Monthly arrears notices are idempotently sent to borrowers and accepted signed guarantors.
+
+External/accounting prerequisites still required:
+- Provider payout credentials and certification before automatic bank or mobile-money loan payouts can be enabled.
+- Board-approved penalty recognition and write-off accounts before automated penalty posting or write-off journals can be enabled.
 
 ## Principles
 
@@ -35,6 +39,8 @@ Not yet done (optional refinements):
 - **Guarantor** — 1 to 3 members selected by the applicant.
 - **Loans officer** — performs credit appraisal and recommends.
 - **Loan committee** — approves or rejects (chairperson, treasurer, secretary, credit members).
+- **Final approver** — the assigned Chairperson gives the final approval or rejection for ordinary member loans.
+- **Chairperson as borrower** — the Chairperson cannot approve their own linked member account. The assigned Vice Chairperson becomes the sole final approver for that application.
 - **Treasurer** — disburses and receipts repayments.
 
 ## Credit definitions
@@ -126,3 +132,11 @@ Build:
 - Minimum cover ratio (e.g. 1.0 = fully covered).
 - Approval thresholds A and B for single vs dual vs committee approval.
 - Eligibility rule (e.g. max loan = N × savings, no active arrears).
+
+## Servicing accounting controls
+
+- Cash disbursement enters the Treasurer cash book only after a different authorized checker confirms it.
+- Bank and mobile-money payouts fail closed unless `SACCO_EXTERNAL_LOAN_PAYOUTS_ENABLED=true`; external confirmation also requires a verified provider transaction reference.
+- Penalties use the SACCO-configured rate against the overdue amount and create immutable `loan_penalty` journals: Dr Loans Receivable / Cr Loan Penalty Income.
+- Write-off requires Treasurer posting authority and a unique committee resolution reference. It creates an immutable `loan_write_off` journal: Dr Loan Credit Loss Expense / Cr Loans Receivable.
+- A posted write-off sets the loan to `written_off` and releases borrower collateral holds and accepted guarantees. Posted financial records are not deleted.

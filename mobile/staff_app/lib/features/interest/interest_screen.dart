@@ -62,8 +62,7 @@ class InterestScreen extends ConsumerWidget {
                   ),
                 ),
                 const SizedBox(height: 20),
-                Text('By year',
-                    style: Theme.of(context).textTheme.titleMedium),
+                Text('By year', style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(height: 12),
                 ...years.map((y) => Padding(
                       padding: const EdgeInsets.only(bottom: 12),
@@ -124,8 +123,7 @@ class _YearBar extends StatelessWidget {
             const SizedBox(height: 8),
             Text(
                 '${year.loanCount} loan(s) · ${Fmt.money(year.principal)} disbursed',
-                style: TextStyle(
-                    fontSize: 12, color: scheme.onSurfaceVariant)),
+                style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
           ],
         ),
       ),

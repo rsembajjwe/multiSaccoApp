@@ -8,7 +8,7 @@ import '../../core/widgets/ui.dart';
 import '../../domain/models.dart';
 import '../../providers.dart';
 
-/// Savings and fund product setup. Add and edit products with fund-types:manage.
+/// Products grouped under the fixed Savings, Shares and Welfare sources.
 class FinancialProductsScreen extends ConsumerWidget {
   const FinancialProductsScreen(
       {super.key, this.embedded = false, this.canManage = false});
@@ -19,6 +19,11 @@ class FinancialProductsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final async = ref.watch(financialProductsProvider);
+    final session = ref.watch(sessionProvider).asData?.value;
+    final canConfirm = canManage &&
+        (session?.roleNames.any(
+                (role) => role.toLowerCase().contains('chairperson')) ??
+            false);
     return Scaffold(
       appBar: embedded ? null : AppBar(title: const Text('Products')),
       floatingActionButton: canManage
@@ -51,15 +56,46 @@ class FinancialProductsScreen extends ConsumerWidget {
             onRefresh: () async => ref.invalidate(financialProductsProvider),
             child: ListView.separated(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-              itemCount: products.length,
+              itemCount: products.length + (canConfirm ? 1 : 0),
               separatorBuilder: (_, __) => const SizedBox(height: 8),
-              itemBuilder: (_, i) =>
-                  _ProductTile(products[i], canManage: canManage),
+              itemBuilder: (_, i) {
+                if (canConfirm && i == 0) {
+                  return Card(
+                    color: Theme.of(context).colorScheme.primaryContainer,
+                    child: ListTile(
+                      leading: const Icon(Icons.verified_outlined),
+                      title: const Text('Confirm financial product setup'),
+                      subtitle: const Text(
+                          'Chairperson confirmation unlocks financial posting for this SACCO.'),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => _confirmSetup(context, ref),
+                    ),
+                  );
+                }
+                final productIndex = i - (canConfirm ? 1 : 0);
+                return _ProductTile(products[productIndex],
+                    canManage: canManage);
+              },
             ),
           );
         },
       ),
     );
+  }
+
+  Future<void> _confirmSetup(BuildContext context, WidgetRef ref) async {
+    try {
+      await ref.read(adminRepositoryProvider).confirmFinancialProductSetup();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Financial product setup confirmed.')));
+      }
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$error')));
+      }
+    }
   }
 }
 
@@ -125,12 +161,13 @@ class _ProductTile extends StatelessWidget {
               ),
               if (product.productType.isNotEmpty) ...[
                 const SizedBox(height: 8),
-                Text(product.productType.replaceAll('_', ' '),
+                Text('Source: ${Fmt.label(product.productType)}',
                     style: TextStyle(fontSize: 12.5, color: scheme.outline)),
               ],
               const SizedBox(height: 12),
               Row(
                 children: [
+                  _mini(context, 'Balance', Fmt.money(product.totalBalance)),
                   _mini(context, 'Contribution',
                       Fmt.money(product.contributionAmount)),
                   _mini(context, 'Min balance',
@@ -154,8 +191,8 @@ class _ProductTile extends StatelessWidget {
           Text(label, style: TextStyle(fontSize: 11, color: scheme.outline)),
           const SizedBox(height: 2),
           Text(value,
-              style: const TextStyle(
-                  fontSize: 13.5, fontWeight: FontWeight.w600)),
+              style:
+                  const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
         ],
       ),
     );
@@ -178,6 +215,7 @@ class _ProductSheetState extends ConsumerState<_ProductSheet> {
   late final TextEditingController _minBalance;
   late final TextEditingController _interest;
   FundType? _fund;
+  bool _loanProduct = false;
   late String _status;
   bool _busy = false;
 
@@ -189,8 +227,8 @@ class _ProductSheetState extends ConsumerState<_ProductSheet> {
     final p = widget.product;
     _code = TextEditingController(text: p?.code ?? '');
     _name = TextEditingController(text: p?.name ?? '');
-    _contribution =
-        TextEditingController(text: p == null ? '0' : '${p.contributionAmount}');
+    _contribution = TextEditingController(
+        text: p == null ? '0' : '${p.contributionAmount}');
     _minBalance =
         TextEditingController(text: p == null ? '0' : '${p.minimumBalance}');
     _interest = TextEditingController(
@@ -212,9 +250,9 @@ class _ProductSheetState extends ConsumerState<_ProductSheet> {
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
-    if (!_isEdit && _fund == null) {
+    if (!_isEdit && !_loanProduct && _fund == null) {
       ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Choose a fund type.')));
+          .showSnackBar(const SnackBar(content: Text('Choose a fund source.')));
       return;
     }
     setState(() => _busy = true);
@@ -233,7 +271,7 @@ class _ProductSheetState extends ConsumerState<_ProductSheet> {
         );
       } else {
         await repo.createFinancialProduct(
-          productType: _fund!.code,
+          productType: _loanProduct ? 'loan' : _fund!.code,
           code: _code.text,
           name: _name.text,
           contributionAmount: _numOf(_contribution.text),
@@ -244,7 +282,8 @@ class _ProductSheetState extends ConsumerState<_ProductSheet> {
       ref.invalidate(financialProductsProvider);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(_isEdit ? 'Product updated.' : 'Product added.')),
+          SnackBar(
+              content: Text(_isEdit ? 'Product updated.' : 'Product added.')),
         );
         Navigator.of(context).pop();
       }
@@ -280,8 +319,8 @@ class _ProductSheetState extends ConsumerState<_ProductSheet> {
               const SizedBox(height: 12),
               if (_isEdit)
                 InputDecorator(
-                  decoration: const InputDecoration(labelText: 'Fund type'),
-                  child: Text(p!.productType.replaceAll('_', ' ')),
+                  decoration: const InputDecoration(labelText: 'Fund source'),
+                  child: Text(Fmt.label(p!.productType)),
                 )
               else
                 fundsAsync.when(
@@ -289,25 +328,33 @@ class _ProductSheetState extends ConsumerState<_ProductSheet> {
                     padding: EdgeInsets.symmetric(vertical: 8),
                     child: LinearProgressIndicator(),
                   ),
-                  error: (e, _) => Text('Could not load fund types: $e',
+                  error: (e, _) => Text('Could not load fund sources: $e',
                       style: const TextStyle(color: Color(0xFFB91C1C))),
                   data: (funds) {
-                    final active = funds.where((f) => f.active).toList();
+                    final active =
+                        funds.where((f) => f.active && f.system).toList();
                     if (active.isEmpty) {
-                      return const Text('Configure a fund type first.');
+                      return const Text('Fund sources are unavailable.');
                     }
-                    _fund ??= active.first;
+                    if (!_loanProduct) _fund ??= active.first;
                     return DropdownButtonFormField<String>(
-                      initialValue: _fund!.id,
-                      decoration: const InputDecoration(labelText: 'Fund type'),
+                      initialValue: _loanProduct ? '__loan__' : _fund?.id,
+                      decoration:
+                          const InputDecoration(labelText: 'Fund source'),
                       items: [
                         for (final f in active)
                           DropdownMenuItem(value: f.id, child: Text(f.name)),
+                        const DropdownMenuItem(
+                            value: '__loan__', child: Text('Loan products')),
                       ],
                       onChanged: _busy
                           ? null
-                          : (v) => setState(() =>
-                              _fund = active.firstWhere((f) => f.id == v)),
+                          : (v) => setState(() {
+                              _loanProduct = v == '__loan__';
+                              _fund = _loanProduct
+                                  ? null
+                                  : active.firstWhere((f) => f.id == v);
+                            }),
                     );
                   },
                 ),
@@ -339,8 +386,9 @@ class _ProductSheetState extends ConsumerState<_ProductSheet> {
                       controller: _contribution,
                       keyboardType:
                           const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(
-                          labelText: 'Contribution', prefixText: 'UGX '),
+                      decoration: InputDecoration(
+                          labelText: 'Contribution',
+                          prefixText: '${Fmt.currency} '),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -349,8 +397,9 @@ class _ProductSheetState extends ConsumerState<_ProductSheet> {
                       controller: _minBalance,
                       keyboardType:
                           const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(
-                          labelText: 'Min balance', prefixText: 'UGX '),
+                      decoration: InputDecoration(
+                          labelText: 'Min balance',
+                          prefixText: '${Fmt.currency} '),
                     ),
                   ),
                 ],
@@ -376,9 +425,8 @@ class _ProductSheetState extends ConsumerState<_ProductSheet> {
                     ButtonSegment(value: 'inactive', label: Text('Inactive')),
                   ],
                   selected: {_status},
-                  onSelectionChanged: _busy
-                      ? null
-                      : (v) => setState(() => _status = v.first),
+                  onSelectionChanged:
+                      _busy ? null : (v) => setState(() => _status = v.first),
                 ),
               ],
               const SizedBox(height: 16),

@@ -4,7 +4,7 @@ import java.util.Set;
 
 final class AccountingRules {
 
-    private static final Set<String> STATEMENT_CHANNELS = Set.of("cash", "bank", "mobile_money", "payroll_deduction");
+    private static final Set<String> STATEMENT_CHANNELS = Set.of("bank", "mobile_money", "payroll_deduction");
 
     private AccountingRules() {
     }

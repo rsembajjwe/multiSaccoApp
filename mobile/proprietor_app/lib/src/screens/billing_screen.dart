@@ -60,9 +60,63 @@ class BillingScreen extends ConsumerWidget {
                   rate: smsRate,
                   canManage: session.can('subscriptions:manage'),
                   onSetRate: () => _setSmsRate(context, ref, smsRate),
-                  onRecordCash: () =>
+                  onRecordSaccoCash: () =>
                       _recordSmsCashPayment(context, ref, items, smsRate),
+                  onRecordMemberCash: () =>
+                      _recordMemberSmsCashPayment(context, ref, items, smsRate),
                 ),
+                if (session.can('subscriptions:manage')) ...[
+                  const SizedBox(height: 14),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Row(
+                            children: [
+                              Icon(Icons.card_giftcard_outlined),
+                              SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  'Complimentary member access',
+                                  style: TextStyle(fontWeight: FontWeight.w800),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Grant temporary access without recording a subscription payment.',
+                          ),
+                          const SizedBox(height: 12),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              FilledButton.tonalIcon(
+                                onPressed: () => _grantMemberAccess(
+                                  context,
+                                  ref,
+                                  items,
+                                  presetDays: 30,
+                                ),
+                                icon: const Icon(Icons.card_giftcard_outlined),
+                                label: const Text('Free month'),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: () =>
+                                    _grantMemberAccess(context, ref, items),
+                                icon: const Icon(Icons.more_time),
+                                label: const Text('Custom extension'),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 14),
                 Row(
                   children: [
@@ -104,8 +158,9 @@ class BillingScreen extends ConsumerWidget {
                   (item) => _SubscriptionCard(
                     subscription: item,
                     canManage: session.can('subscriptions:manage'),
-                    onRecordPayment: () => _recordPayment(context, ref, item),
-                    onExtendTrial: () => _extendTrial(context, ref, item),
+                    onFreeMonth: () =>
+                        _grantSaccoAccess(context, ref, item, presetDays: 30),
+                    onExtendAccess: () => _grantSaccoAccess(context, ref, item),
                     onUpgrade: () =>
                         _upgradePackage(context, ref, item, packages),
                     canUpgrade: _upgradeOptions(item, packages).isNotEmpty,
@@ -196,12 +251,18 @@ class BillingScreen extends ConsumerWidget {
         builder: (context, setState) {
           final count = int.tryParse(credits.text.trim()) ?? 0;
           return AlertDialog(
+            scrollable: true,
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 24,
+              vertical: 24,
+            ),
             title: const Text('Record cash SMS purchase'),
             content: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 DropdownButtonFormField<String>(
                   initialValue: tenantId,
+                  isExpanded: true,
                   decoration: const InputDecoration(labelText: 'SACCO'),
                   items: subscriptions
                       .map(
@@ -278,100 +339,218 @@ class BillingScreen extends ConsumerWidget {
     }
   }
 
-  Future<void> _recordPayment(
+  Future<void> _recordMemberSmsCashPayment(
     BuildContext context,
     WidgetRef ref,
-    PlatformSubscription subscription,
+    List<PlatformSubscription> subscriptions,
+    BillingRate? smsRate,
   ) async {
-    final amount = TextEditingController(text: '${subscription.balance}');
+    if (subscriptions.isEmpty || smsRate == null || smsRate.unitPrice <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Set the SMS rate and register a SACCO first.'),
+        ),
+      );
+      return;
+    }
+    String tenantId = subscriptions.first.tenantId;
+    List<MemberNameItem> members = const [];
+    String memberId = '';
+    bool loadingMembers = true;
+    bool memberLoadRequested = false;
+    bool dialogOpen = true;
+    int memberLoadGeneration = 0;
+    String memberLoadError = '';
+    final credits = TextEditingController(text: '100');
     final reference = TextEditingController();
-    String channel = 'bank';
+    Future<void> loadMembers(
+      BuildContext dialogContext,
+      StateSetter setState,
+    ) async {
+      if (!dialogOpen || !dialogContext.mounted) return;
+      final generation = ++memberLoadGeneration;
+      final requestedTenantId = tenantId;
+      setState(() {
+        loadingMembers = true;
+        memberLoadRequested = true;
+        memberLoadError = '';
+      });
+      try {
+        final loaded = await ref
+            .read(platformRepositoryProvider)
+            .activeMemberNames(requestedTenantId);
+        if (!dialogOpen ||
+            !dialogContext.mounted ||
+            generation != memberLoadGeneration ||
+            requestedTenantId != tenantId) {
+          return;
+        }
+        setState(() {
+          members = loaded;
+          memberId = loaded.isEmpty ? '' : loaded.first.id;
+          loadingMembers = false;
+          memberLoadRequested = false;
+        });
+      } catch (error) {
+        if (!dialogOpen ||
+            !dialogContext.mounted ||
+            generation != memberLoadGeneration ||
+            requestedTenantId != tenantId) {
+          return;
+        }
+        setState(() {
+          loadingMembers = false;
+          memberLoadRequested = false;
+          memberLoadError = '$error';
+          members = const [];
+          memberId = '';
+        });
+      }
+    }
+
     final submit = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setState) => AlertDialog(
-          title: const Text('Record verified payment'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: amount,
-                readOnly: subscription.unitPrice == null,
-                keyboardType: TextInputType.number,
-                decoration: InputDecoration(
-                  labelText: 'Amount (UGX)',
-                  helperText: subscription.unitPrice == null
-                      ? 'Fixed packages must be paid in one full payment.'
-                      : 'Per-member packages may be paid as members are registered.',
+        builder: (context, setState) {
+          if (loadingMembers &&
+              !memberLoadRequested &&
+              members.isEmpty &&
+              memberLoadError.isEmpty) {
+            memberLoadRequested = true;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              loadMembers(context, setState);
+            });
+          }
+          final count = int.tryParse(credits.text.trim()) ?? 0;
+          return AlertDialog(
+            scrollable: true,
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 24,
+              vertical: 24,
+            ),
+            title: const Text('Record member SMS cash payment'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<String>(
+                  initialValue: tenantId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'SACCO'),
+                  items: subscriptions
+                      .map(
+                        (item) => DropdownMenuItem(
+                          value: item.tenantId,
+                          child: Text(item.tenantId),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (value) {
+                    if (value == null || value == tenantId) return;
+                    tenantId = value;
+                    members = const [];
+                    memberId = '';
+                    memberLoadError = '';
+                    loadingMembers = true;
+                    memberLoadRequested = true;
+                    loadMembers(context, setState);
+                  },
                 ),
-              ),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                initialValue: channel,
-                decoration: const InputDecoration(labelText: 'Channel'),
-                items: const [
-                  DropdownMenuItem(value: 'cash', child: Text('Cash receipt')),
-                  DropdownMenuItem(value: 'bank', child: Text('Bank deposit')),
-                  DropdownMenuItem(
-                    value: 'mobile_money',
-                    child: Text('Mobile money'),
+                const SizedBox(height: 12),
+                if (loadingMembers)
+                  const LinearProgressIndicator()
+                else if (memberLoadError.isNotEmpty)
+                  Text(memberLoadError)
+                else if (members.isEmpty)
+                  const Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text('This SACCO has no active members.'),
+                  )
+                else
+                  DropdownButtonFormField<String>(
+                    key: ValueKey('$tenantId-$memberId'),
+                    initialValue: memberId,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Member'),
+                    items: members
+                        .map(
+                          (member) => DropdownMenuItem(
+                            value: member.id,
+                            child: Text(member.name),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (value) =>
+                        setState(() => memberId = value ?? memberId),
                   ),
-                  DropdownMenuItem(
-                    value: 'manual',
-                    child: Text('Approved manual payment'),
-                  ),
-                ],
-                onChanged: (value) => setState(() => channel = value ?? 'bank'),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: reference,
-                decoration: const InputDecoration(
-                  labelText: 'External reference',
+                const SizedBox(height: 12),
+                TextField(
+                  controller: credits,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'SMS credits'),
+                  onChanged: (_) => setState(() {}),
                 ),
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    'Cash received: ${money(count * smsRate.unitPrice)}',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: reference,
+                  decoration: const InputDecoration(
+                    labelText: 'Cash receipt reference',
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: memberId.isEmpty
+                    ? null
+                    : () => Navigator.pop(dialogContext, true),
+                child: const Text('Credit member wallet'),
               ),
             ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('Record payment'),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
-    if (submit == true) {
-      try {
-        await ref
-            .read(platformRepositoryProvider)
-            .recordPayment(
-              subscriptionId: subscription.id,
-              amount: num.tryParse(amount.text) ?? 0,
-              channel: channel,
-              reference: reference.text.trim(),
-            );
-        ref.invalidate(subscriptionsProvider);
-        ref.invalidate(fleetSummaryProvider);
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Payment recorded and audited.')),
+    dialogOpen = false;
+    final count = int.tryParse(credits.text.trim()) ?? 0;
+    final receipt = reference.text.trim();
+    credits.dispose();
+    reference.dispose();
+    if (submit != true || memberId.isEmpty || count <= 0 || receipt.isEmpty) {
+      return;
+    }
+    try {
+      await ref
+          .read(platformRepositoryProvider)
+          .recordMemberSmsCashPayment(
+            tenantId: tenantId,
+            memberId: memberId,
+            smsCount: count,
+            reference: receipt,
           );
-        }
-      } catch (error) {
-        if (context.mounted) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(SnackBar(content: Text('$error')));
-        }
+      ref.invalidate(smsInventoryProvider);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$count SMS credits added to the member.')),
+        );
+      }
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('$error')));
       }
     }
-    amount.dispose();
-    reference.dispose();
   }
 
   List<SubscriptionPackage> _upgradeOptions(
@@ -468,17 +647,24 @@ class BillingScreen extends ConsumerWidget {
     }
   }
 
-  Future<void> _extendTrial(
+  Future<void> _grantSaccoAccess(
     BuildContext context,
     WidgetRef ref,
-    PlatformSubscription subscription,
-  ) async {
-    final days = TextEditingController(text: '7');
-    final reason = TextEditingController();
+    PlatformSubscription subscription, {
+    int? presetDays,
+  }) async {
+    final days = TextEditingController(text: '${presetDays ?? 7}');
+    final reason = TextEditingController(
+      text: presetDays == 30 ? 'Complimentary one-month access' : '',
+    );
     final submit = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Extend free access'),
+        title: Text(
+          presetDays == 30
+              ? 'Give SACCO one free month'
+              : 'Extend SACCO access',
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -486,13 +672,14 @@ class BillingScreen extends ConsumerWidget {
               controller: days,
               keyboardType: TextInputType.number,
               decoration: const InputDecoration(
-                labelText: 'Extension days (1-31)',
+                labelText: 'Access days (1-365)',
               ),
             ),
             const SizedBox(height: 12),
             TextField(
               controller: reason,
               maxLines: 3,
+              maxLength: 240,
               decoration: const InputDecoration(
                 labelText: 'Reason',
                 hintText: 'Required for the audit trail',
@@ -507,7 +694,7 @@ class BillingScreen extends ConsumerWidget {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Extend'),
+            child: const Text('Grant access'),
           ),
         ],
       ),
@@ -517,12 +704,12 @@ class BillingScreen extends ConsumerWidget {
     if (submit == true) {
       if (extensionDays == null ||
           extensionDays < 1 ||
-          extensionDays > 31 ||
+          extensionDays > 365 ||
           extensionReason.isEmpty) {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('Enter 1-31 days and an extension reason.'),
+              content: Text('Enter 1-365 days and a grant reason.'),
             ),
           );
         }
@@ -530,7 +717,7 @@ class BillingScreen extends ConsumerWidget {
         try {
           await ref
               .read(platformRepositoryProvider)
-              .extendTrial(
+              .grantSaccoComplimentaryAccess(
                 subscriptionId: subscription.id,
                 days: extensionDays,
                 reason: extensionReason,
@@ -539,7 +726,212 @@ class BillingScreen extends ConsumerWidget {
           ref.invalidate(fleetSummaryProvider);
           if (context.mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Free access extension recorded.')),
+              const SnackBar(
+                content: Text('Complimentary SACCO access granted.'),
+              ),
+            );
+          }
+        } catch (error) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(SnackBar(content: Text('$error')));
+          }
+        }
+      }
+    }
+    days.dispose();
+    reason.dispose();
+  }
+
+  Future<void> _grantMemberAccess(
+    BuildContext context,
+    WidgetRef ref,
+    List<PlatformSubscription> subscriptions, {
+    int? presetDays,
+  }) async {
+    if (subscriptions.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No SACCO subscription account exists.')),
+      );
+      return;
+    }
+
+    final tenantIds = subscriptions
+        .map((item) => item.tenantId)
+        .toSet()
+        .toList();
+    String tenantId = tenantIds.first;
+    List<MemberNameItem> members;
+    try {
+      members = await ref
+          .read(platformRepositoryProvider)
+          .activeMemberNames(tenantId);
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not load active members: $error')),
+        );
+      }
+      return;
+    }
+    String memberId = members.isEmpty ? '' : members.first.id;
+    bool loadingMembers = false;
+    final days = TextEditingController(text: '${presetDays ?? 7}');
+    final reason = TextEditingController(
+      text: presetDays == 30 ? 'Complimentary one-month access' : '',
+    );
+
+    if (!context.mounted) {
+      days.dispose();
+      reason.dispose();
+      return;
+    }
+    final submit = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setState) => AlertDialog(
+          title: Text(
+            presetDays == 30
+                ? 'Give member one free month'
+                : 'Extend member access',
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<String>(
+                  initialValue: tenantId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'SACCO'),
+                  items: tenantIds
+                      .map(
+                        (item) =>
+                            DropdownMenuItem(value: item, child: Text(item)),
+                      )
+                      .toList(),
+                  onChanged: loadingMembers
+                      ? null
+                      : (value) async {
+                          if (value == null || value == tenantId) return;
+                          setState(() {
+                            tenantId = value;
+                            loadingMembers = true;
+                            members = const [];
+                            memberId = '';
+                          });
+                          try {
+                            final loaded = await ref
+                                .read(platformRepositoryProvider)
+                                .activeMemberNames(value);
+                            if (dialogContext.mounted) {
+                              setState(() {
+                                members = loaded;
+                                memberId = loaded.isEmpty
+                                    ? ''
+                                    : loaded.first.id;
+                                loadingMembers = false;
+                              });
+                            }
+                          } catch (error) {
+                            if (dialogContext.mounted) {
+                              setState(() => loadingMembers = false);
+                              ScaffoldMessenger.of(
+                                dialogContext,
+                              ).showSnackBar(SnackBar(content: Text('$error')));
+                            }
+                          }
+                        },
+                ),
+                const SizedBox(height: 12),
+                if (loadingMembers)
+                  const LinearProgressIndicator()
+                else
+                  DropdownButtonFormField<String>(
+                    key: ValueKey('$tenantId-$memberId'),
+                    initialValue: memberId.isEmpty ? null : memberId,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Member'),
+                    items: members
+                        .map(
+                          (member) => DropdownMenuItem(
+                            value: member.id,
+                            child: Text(member.name),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (value) =>
+                        setState(() => memberId = value ?? ''),
+                  ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: days,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Access days (1-365)',
+                    helperText: 'Use 30 days for one free month.',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: reason,
+                  maxLines: 3,
+                  maxLength: 240,
+                  decoration: const InputDecoration(
+                    labelText: 'Reason',
+                    hintText: 'Required for the audit trail',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: memberId.isEmpty || loadingMembers
+                  ? null
+                  : () => Navigator.pop(dialogContext, true),
+              child: const Text('Grant access'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final accessDays = int.tryParse(days.text);
+    final grantReason = reason.text.trim();
+    if (submit == true) {
+      if (memberId.isEmpty ||
+          accessDays == null ||
+          accessDays < 1 ||
+          accessDays > 365 ||
+          grantReason.isEmpty) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Select a member and enter 1-365 days with a reason.',
+              ),
+            ),
+          );
+        }
+      } else {
+        try {
+          await ref
+              .read(platformRepositoryProvider)
+              .grantMemberComplimentaryAccess(
+                memberId: memberId,
+                days: accessDays,
+                reason: grantReason,
+              );
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Complimentary member access granted.'),
+              ),
             );
           }
         } catch (error) {
@@ -561,13 +953,15 @@ class _SmsRevenueCard extends StatelessWidget {
     required this.rate,
     required this.canManage,
     required this.onSetRate,
-    required this.onRecordCash,
+    required this.onRecordSaccoCash,
+    required this.onRecordMemberCash,
   });
 
   final BillingRate? rate;
   final bool canManage;
   final VoidCallback onSetRate;
-  final VoidCallback onRecordCash;
+  final VoidCallback onRecordSaccoCash;
+  final VoidCallback onRecordMemberCash;
 
   @override
   Widget build(BuildContext context) => Card(
@@ -597,23 +991,34 @@ class _SmsRevenueCard extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           const Text(
-            'The proprietor controls the selling rate. SACCO cash purchases are recorded here; mobile-money purchases remain available in the staff app.',
+            'The proprietor controls the selling rate and can record verified cash purchases for either a SACCO wallet or an individual member wallet.',
           ),
           if (canManage) ...[
             const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
+            Column(
               children: [
-                OutlinedButton.icon(
-                  onPressed: onSetRate,
-                  icon: const Icon(Icons.price_change_outlined),
-                  label: const Text('Set SMS rate'),
+                _BillingActionRow(
+                  icon: Icons.price_change_outlined,
+                  label: 'Set SMS rate',
+                  onTap: onSetRate,
                 ),
-                FilledButton.tonalIcon(
-                  onPressed: onRecordCash,
-                  icon: const Icon(Icons.payments_outlined),
-                  label: const Text('Record cash purchase'),
+                _BillingActionRow(
+                  icon: Icons.payments_outlined,
+                  label: 'SACCO cash payment',
+                  onTap: onRecordSaccoCash,
+                ),
+                _BillingActionRow(
+                  icon: Icons.person_add_alt_1_outlined,
+                  label: 'Member cash payment',
+                  onTap: onRecordMemberCash,
+                ),
+                const ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.language_outlined),
+                  title: Text('Online purchases'),
+                  subtitle: Text(
+                    'SACCO and member Pesapal purchases are available at globalntereka.com/portal.',
+                  ),
                 ),
               ],
             ),
@@ -624,19 +1029,51 @@ class _SmsRevenueCard extends StatelessWidget {
   );
 }
 
+class _BillingActionRow extends StatelessWidget {
+  const _BillingActionRow({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: SizedBox(
+      width: double.infinity,
+      child: FilledButton.tonalIcon(
+        onPressed: onTap,
+        icon: Icon(icon, size: 19),
+        label: Align(alignment: Alignment.centerLeft, child: Text(label)),
+        style: FilledButton.styleFrom(
+          minimumSize: const Size.fromHeight(48),
+          alignment: Alignment.centerLeft,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 class _SubscriptionCard extends StatelessWidget {
   const _SubscriptionCard({
     required this.subscription,
     required this.canManage,
-    required this.onRecordPayment,
-    required this.onExtendTrial,
+    required this.onFreeMonth,
+    required this.onExtendAccess,
     required this.onUpgrade,
     required this.canUpgrade,
   });
   final PlatformSubscription subscription;
   final bool canManage;
-  final VoidCallback onRecordPayment;
-  final VoidCallback onExtendTrial;
+  final VoidCallback onFreeMonth;
+  final VoidCallback onExtendAccess;
   final VoidCallback onUpgrade;
   final bool canUpgrade;
 
@@ -702,13 +1139,8 @@ class _SubscriptionCard extends StatelessWidget {
           ),
           if (canManage && subscription.balance > 0) ...[
             const Divider(height: 24),
-            Align(
-              alignment: Alignment.centerRight,
-              child: FilledButton.tonalIcon(
-                onPressed: onRecordPayment,
-                icon: const Icon(Icons.verified_outlined),
-                label: const Text('Verify payment'),
-              ),
+            const Text(
+              'Payments are posted automatically after Pesapal verification.',
             ),
           ],
           if (canManage && canUpgrade) ...[
@@ -722,17 +1154,24 @@ class _SubscriptionCard extends StatelessWidget {
               ),
             ),
           ],
-          if (canManage &&
-              (subscription.status == 'trial' ||
-                  subscription.status == 'expired')) ...[
+          if (canManage) ...[
             const Divider(height: 24),
-            Align(
-              alignment: Alignment.centerRight,
-              child: OutlinedButton.icon(
-                onPressed: onExtendTrial,
-                icon: const Icon(Icons.more_time),
-                label: const Text('Extend free access'),
-              ),
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilledButton.tonalIcon(
+                  onPressed: onFreeMonth,
+                  icon: const Icon(Icons.card_giftcard_outlined),
+                  label: const Text('Free month'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: onExtendAccess,
+                  icon: const Icon(Icons.more_time),
+                  label: const Text('Custom extension'),
+                ),
+              ],
             ),
           ],
         ],

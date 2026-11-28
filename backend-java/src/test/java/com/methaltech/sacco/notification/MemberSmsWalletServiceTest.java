@@ -1,7 +1,9 @@
 package com.methaltech.sacco.notification;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -35,7 +37,10 @@ class MemberSmsWalletServiceTest {
     @Test
     void creditsDebitsAndRefundsMemberOwnedWallet() {
         assertEquals(0, service.balance("tenant_green", "member_1"));
+        assertFalse(service.referenceExists("tenant_green", "member_1", "PAY-1"));
         assertEquals(2, service.creditFromPayment("tenant_green", "member_1", new BigDecimal("100"), "PAY-1"));
+        assertTrue(service.referenceExists("tenant_green", "member_1", "PAY-1"));
+        assertFalse(service.referenceExists("tenant_green", "member_2", "PAY-1"));
         assertEquals(2, service.balance("tenant_green", "member_1"));
 
         service.debit("tenant_green", "member_1", 1, "SEND-1", "Password reset SMS");

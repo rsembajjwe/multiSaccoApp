@@ -114,75 +114,71 @@ class _MobileMoneyScreenState extends ConsumerState<MobileMoneyScreen> {
       ],
     );
     final views = <Widget>[
-            Column(
-              children: [
-                SizedBox(
-                  height: 52,
+      Column(
+        children: [
+          SizedBox(
+            height: 52,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              itemCount: _filters.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (_, i) => ChoiceChip(
+                label: Text(_filters[i].label),
+                selected: _filter == i,
+                onSelected: (_) => setState(() => _filter = i),
+              ),
+            ),
+          ),
+          Expanded(
+            child: async.when(
+              loading: () => const ListSkeleton(),
+              error: (e, _) => ErrorRetry(
+                message: 'Could not load mobile-money requests.',
+                detail: '$e',
+                onRetry: () =>
+                    ref.invalidate(mobileMoneyPaymentRequestsProvider),
+              ),
+              data: (all) {
+                final match = _filters[_filter].match;
+                final rows = match == null
+                    ? all
+                    : all
+                        .where((r) => r.status.toLowerCase().contains(match))
+                        .toList();
+                if (rows.isEmpty) {
+                  return const EmptyState(
+                    icon: Icons.phone_android_outlined,
+                    message: 'No mobile-money requests in this view.',
+                  );
+                }
+                return RefreshIndicator(
+                  onRefresh: () async =>
+                      ref.invalidate(mobileMoneyPaymentRequestsProvider),
                   child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                    itemCount: _filters.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 8),
-                    itemBuilder: (_, i) => ChoiceChip(
-                      label: Text(_filters[i].label),
-                      selected: _filter == i,
-                      onSelected: (_) => setState(() => _filter = i),
-                    ),
-                  ),
-                ),
-                Expanded(
-                  child: async.when(
-                    loading: () => const ListSkeleton(),
-                    error: (e, _) => ErrorRetry(
-                      message: 'Could not load mobile-money requests.',
-                      detail: '$e',
-                      onRetry: () =>
-                          ref.invalidate(mobileMoneyPaymentRequestsProvider),
-                    ),
-                    data: (all) {
-                      final match = _filters[_filter].match;
-                      final rows = match == null
-                          ? all
-                          : all
-                              .where((r) =>
-                                  r.status.toLowerCase().contains(match))
-                              .toList();
-                      if (rows.isEmpty) {
-                        return const EmptyState(
-                          icon: Icons.phone_android_outlined,
-                          message: 'No mobile-money requests in this view.',
-                        );
-                      }
-                      return RefreshIndicator(
-                        onRefresh: () async =>
-                            ref.invalidate(mobileMoneyPaymentRequestsProvider),
-                        child: ListView.separated(
-                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                          itemCount: rows.length + 1,
-                          separatorBuilder: (_, __) =>
-                              const SizedBox(height: 8),
-                          itemBuilder: (_, i) {
-                            if (i == 0) return _Summary(rows: rows);
-                            final request = rows[i - 1];
-                            return _RequestTile(
-                              request: request,
-                              busy: _busyRequestId == request.id,
-                              canManage: widget.canManage,
-                              onRefreshProvider: () =>
-                                  _refreshProvider(request),
-                              onClose: (status) =>
-                                  _closeRequest(request, status),
-                            );
-                          },
-                        ),
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                    itemCount: rows.length + 1,
+                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    itemBuilder: (_, i) {
+                      if (i == 0) return _Summary(rows: rows);
+                      final request = rows[i - 1];
+                      return _RequestTile(
+                        request: request,
+                        busy: _busyRequestId == request.id,
+                        canManage: widget.canManage,
+                        onRefreshProvider: () => _refreshProvider(request),
+                        onClose: (status) => _closeRequest(request, status),
                       );
                     },
                   ),
-                ),
-              ],
+                );
+              },
             ),
-            const _CallbacksTab(),
-            const _BalancesTab(),
+          ),
+        ],
+      ),
+      const _CallbacksTab(),
+      const _BalancesTab(),
     ];
     if (widget.embedded) {
       return DefaultTabController(
@@ -604,8 +600,7 @@ class _RequestTile extends StatelessWidget {
                   else ...[
                     IconButton(
                       tooltip: 'Refresh provider status',
-                      onPressed:
-                          request.canRefresh ? onRefreshProvider : null,
+                      onPressed: request.canRefresh ? onRefreshProvider : null,
                       icon: const Icon(Icons.sync_outlined),
                     ),
                     if (canManage && request.canCloseManually)
@@ -745,7 +740,6 @@ class _CloseRequestDialogState extends State<_CloseRequestDialog> {
   }
 }
 
-
 /// Live MTN / Airtel account (float) balances for configured providers.
 /// Added alongside Codex's mobile-money screen (with consent).
 class _BalancesTab extends ConsumerWidget {
@@ -851,8 +845,7 @@ class _BalanceCard extends StatelessWidget {
                   if (balance.checkedAt != null && ok) ...[
                     const SizedBox(height: 2),
                     Text('As of ${Fmt.dateTime(balance.checkedAt)}',
-                        style:
-                            TextStyle(fontSize: 11, color: scheme.outline)),
+                        style: TextStyle(fontSize: 11, color: scheme.outline)),
                   ],
                 ],
               ),

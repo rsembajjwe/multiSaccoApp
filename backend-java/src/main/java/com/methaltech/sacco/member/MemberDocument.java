@@ -34,6 +34,33 @@ class MemberDocument {
     @Column(name = "verification_status")
     private String verificationStatus;
 
+    @Column(name = "verification_reason")
+    private String verificationReason;
+
+    @Column(name = "verified_by_user_id")
+    private String verifiedByUserId;
+
+    @Column(name = "verified_at")
+    private Instant verifiedAt;
+
+    @Column(name = "verification_method")
+    private String verificationMethod;
+
+    @Column(name = "presence_method")
+    private String presenceMethod;
+
+    @Column(name = "consent_confirmed")
+    private boolean consentConfirmed;
+
+    @Column(name = "original_document_seen")
+    private boolean originalDocumentSeen;
+
+    @Column(name = "identity_details_match")
+    private boolean identityDetailsMatch;
+
+    @Column(name = "photo_match")
+    private boolean photoMatch;
+
     @Column(name = "retention_status")
     private String retentionStatus;
 
@@ -90,6 +117,33 @@ class MemberDocument {
         this.updatedAt = this.createdAt;
     }
 
+    void recordVerification(
+            String status,
+            String reason,
+            String reviewedByUserId,
+            String verificationMethod,
+            String presenceMethod,
+            boolean consentConfirmed,
+            boolean originalDocumentSeen,
+            boolean identityDetailsMatch,
+            boolean photoMatch) {
+        this.verificationStatus = status;
+        this.verificationReason = reason == null ? "" : reason.trim();
+        this.verifiedByUserId = reviewedByUserId;
+        this.verifiedAt = Instant.now();
+        this.verificationMethod = "verified".equals(status) ? verificationMethod : null;
+        this.presenceMethod = "verified".equals(status) ? presenceMethod : null;
+        this.consentConfirmed = "verified".equals(status) && consentConfirmed;
+        this.originalDocumentSeen = "verified".equals(status) && originalDocumentSeen;
+        this.identityDetailsMatch = "verified".equals(status) && identityDetailsMatch;
+        this.photoMatch = "verified".equals(status) && photoMatch;
+        this.updatedAt = this.verifiedAt;
+        if ("expired".equals(status)) {
+            this.retentionStatus = "review_due";
+            this.retentionReason = "KYC verification expired; review whether this evidence should be retained, replaced, or disposed.";
+        }
+    }
+
     void updateRetention(String retentionStatus, String retentionReason, LocalDate retentionReviewDueAt, String actionedByUserId) {
         this.retentionStatus = retentionStatus;
         this.retentionReason = retentionReason == null ? "" : retentionReason.trim();
@@ -106,5 +160,22 @@ class MemberDocument {
                 : result.detail().substring(0, 500);
         this.retentionStorageActionAt = Instant.now();
         this.updatedAt = this.retentionStorageActionAt;
+    }
+
+    String getVerificationStatus() {
+        return "verified".equals(verificationStatus) && !hasCompleteManualVerification()
+                ? "pending_verification"
+                : verificationStatus;
+    }
+
+    boolean hasCompleteManualVerification() {
+        return verifiedByUserId != null
+                && verifiedAt != null
+                && "manual".equals(verificationMethod)
+                && ("in_person".equals(presenceMethod) || "video".equals(presenceMethod))
+                && consentConfirmed
+                && originalDocumentSeen
+                && identityDetailsMatch
+                && photoMatch;
     }
 }

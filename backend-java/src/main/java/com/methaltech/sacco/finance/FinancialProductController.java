@@ -4,12 +4,14 @@ import com.methaltech.sacco.api.ApiErrorResponse;
 import com.methaltech.sacco.api.ApiResponse;
 import com.methaltech.sacco.identity.AuditService;
 import com.methaltech.sacco.identity.AuthService;
+import com.methaltech.sacco.member.MemberFundBalanceRepository;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
@@ -28,23 +30,47 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/financial-products")
 class FinancialProductController {
 
-    // Built-in funds every SACCO always has; custom funds live in the per-SACCO fund-type registry.
-    private static final Set<String> PRODUCT_TYPES = Set.of("savings", "shares", "welfare");
+    // Savings, Shares and Welfare are the fixed parent sources for every product.
+    private static final Set<String> PRODUCT_TYPES = Set.of("savings", "shares", "welfare", "loan");
 
     private final FinancialProductRepository productRepository;
     private final FundTypeRepository fundTypeRepository;
+    private final MemberFundBalanceRepository memberFundBalanceRepository;
     private final AuthService authService;
     private final AuditService auditService;
+    private final FinancialProductSetupService setupService;
 
     FinancialProductController(
             FinancialProductRepository productRepository,
             FundTypeRepository fundTypeRepository,
+            MemberFundBalanceRepository memberFundBalanceRepository,
             AuthService authService,
-            AuditService auditService) {
+            AuditService auditService,
+            FinancialProductSetupService setupService) {
         this.productRepository = productRepository;
         this.fundTypeRepository = fundTypeRepository;
+        this.memberFundBalanceRepository = memberFundBalanceRepository;
         this.authService = authService;
         this.auditService = auditService;
+        this.setupService = setupService;
+    }
+
+    @PostMapping("/confirm-setup")
+    ResponseEntity<?> confirmSetup(
+            @RequestHeader(name = "Authorization", required = false) String authorization) {
+        AuthService.CurrentSession session = authService.currentSession(authorization);
+        if (session == null) return authService.authRequired();
+        if (!authService.isChairperson(session.user())) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(ApiErrorResponse.of(
+                    403, "CHAIRPERSON_REQUIRED", "Only the Chairperson can confirm the financial product setup."));
+        }
+        try {
+            setupService.confirm(session.user().getTenantId(), session.user().getId());
+            return ResponseEntity.ok(ApiResponse.of(java.util.Map.of("confirmed", true)));
+        } catch (IllegalStateException exception) {
+            return ResponseEntity.badRequest().body(ApiErrorResponse.of(
+                    400, "PRODUCT_SETUP_INCOMPLETE", exception.getMessage()));
+        }
     }
 
     @GetMapping
@@ -62,9 +88,9 @@ class FinancialProductController {
         if (tenantId == null && !authService.isPlatform(currentSession.user())) return tenantAccessDenied();
 
         String productType = normalizeCode(requestedType);
-        if (requestedType != null && (productType == null || !isValidFundType(tenantId, productType))) {
+        if (requestedType != null && (productType == null || !isValidFundSource(tenantId, productType))) {
             return ResponseEntity.badRequest()
-                    .body(ApiErrorResponse.of(400, "INVALID_PRODUCT_TYPE", "Product type must be a configured fund for this SACCO."));
+                    .body(ApiErrorResponse.of(400, "INVALID_PRODUCT_TYPE", "Product source must be Savings, Shares, Welfare or Loan."));
         }
 
         List<FinancialProduct> products;
@@ -76,7 +102,7 @@ class FinancialProductController {
             products = productRepository.findByTenantIdAndProductTypeOrderByCodeAsc(tenantId, productType);
         }
 
-        return ResponseEntity.ok(ApiResponse.of(products.stream().map(FinancialProductResponse::from).toList()));
+        return ResponseEntity.ok(ApiResponse.of(products.stream().map(this::response).toList()));
     }
 
     @PostMapping
@@ -94,15 +120,24 @@ class FinancialProductController {
         if (tenantId == null) return tenantAccessDenied();
 
         String productType = normalizeCode(body.productType());
-        if (productType == null || !isValidFundType(tenantId, productType)) {
+        if (productType == null || !isValidFundSource(tenantId, productType)) {
             return ResponseEntity.badRequest()
-                    .body(ApiErrorResponse.of(400, "INVALID_PRODUCT_TYPE", "Product type must be a configured fund for this SACCO (e.g. savings, shares, welfare, or a custom fund)."));
+                    .body(ApiErrorResponse.of(400, "INVALID_PRODUCT_TYPE", "Product source must be Savings, Shares, Welfare or Loan."));
         }
 
         String code = body.code().trim().toUpperCase();
+        String ledgerCode = ledgerCode(code);
+        if (ledgerCode == null) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "INVALID_PRODUCT_CODE", "Product code must contain a letter or number."));
+        }
         if (productRepository.existsByTenantIdAndCodeIgnoreCase(tenantId, code)) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiErrorResponse.of(409, "FINANCIAL_PRODUCT_EXISTS", "A product with that code already exists for this tenant."));
+        }
+        if (productRepository.existsByTenantIdAndLedgerCodeIgnoreCase(tenantId, ledgerCode)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiErrorResponse.of(409, "FINANCIAL_PRODUCT_LEDGER_CODE_EXISTS", "A product with the same ledger code already exists for this tenant."));
         }
 
         BigDecimal contributionAmount = moneyOrZero(body.contributionAmount());
@@ -118,6 +153,7 @@ class FinancialProductController {
                 tenantId,
                 productType,
                 code,
+                ledgerCode,
                 body.name().trim(),
                 contributionAmount,
                 minimumBalance,
@@ -132,7 +168,7 @@ class FinancialProductController {
                 product.getId(),
                 request.getRemoteAddr());
 
-        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(FinancialProductResponse.from(product)));
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(response(product)));
     }
 
     @PatchMapping("/{productId}")
@@ -190,7 +226,7 @@ class FinancialProductController {
                 product.getId(),
                 request.getRemoteAddr());
 
-        return ResponseEntity.ok(ApiResponse.of(FinancialProductResponse.from(product)));
+        return ResponseEntity.ok(ApiResponse.of(response(product)));
     }
 
     private String tenantScope(AuthService.CurrentSession currentSession, String requestedTenantId) {
@@ -207,15 +243,32 @@ class FinancialProductController {
     }
 
     /**
-     * A product type is valid if it is one of the three built-in funds (always available) or an active
-     * fund type in this SACCO's configurable registry. The baseline keeps Savings/Shares/Welfare working
-     * for every tenant even before any custom fund is configured.
+     * Contribution products belong to a fixed fund source; loan products use the separate loan catalog.
      */
-    private boolean isValidFundType(String tenantId, String productType) {
+    private boolean isValidFundSource(String tenantId, String productType) {
         if (productType == null) return false;
-        if (PRODUCT_TYPES.contains(productType)) return true;
-        if (tenantId == null) return false;
-        return fundTypeRepository.existsByTenantIdAndCodeIgnoreCaseAndActiveTrue(tenantId, productType);
+        if (!PRODUCT_TYPES.contains(productType)) return false;
+        if ("loan".equals(productType)) return true;
+        return tenantId == null
+                || fundTypeRepository.existsByTenantIdAndCodeIgnoreCaseAndActiveTrueAndSystemTrue(tenantId, productType);
+    }
+
+    private FinancialProductResponse response(FinancialProduct product) {
+        BigDecimal balance = "loan".equals(product.getProductType())
+                ? BigDecimal.ZERO
+                : memberFundBalanceRepository.totalBalanceByTenantAndFundCode(
+                        product.getTenantId(), product.getLedgerCode());
+        return FinancialProductResponse.from(product, balance);
+    }
+
+    private String ledgerCode(String code) {
+        String normalized = code.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "_");
+        normalized = normalized.replaceAll("^_+|_+$", "");
+        if (normalized.isBlank()) return null;
+        if (Character.isDigit(normalized.charAt(0))) normalized = "product_" + normalized;
+        return normalized.length() <= 40
+                ? normalized
+                : normalized.substring(0, 40).replaceAll("_+$", "");
     }
 
     private BigDecimal moneyOrZero(BigDecimal amount) {

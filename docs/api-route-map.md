@@ -9,6 +9,12 @@ Java-backed routes currently implemented:
 
 - `GET /api/v1/health`
 - `GET /api/v1/mobile-app-policy` (public mobile minimum/latest build policy and force-upgrade decision)
+- `POST /api/v1/subscriptions/:id/pesapal-checkout` (idempotent proprietor subscription checkout)
+- `GET /api/v1/pesapal-orders/:id` (server-side Pesapal transaction verification and payment status)
+- `GET|POST /api/v1/integrations/pesapal/ipn` (public Pesapal IPN acknowledgement and verified posting)
+- `POST /api/v1/member-auth/pesapal-checkouts` (member purchases own or same-SACCO member subscription/personal SMS credits)
+- `POST /api/v1/members/pesapal-checkouts` (authorized staff purchases a member subscription, member SMS credits, or SACCO SMS credits)
+- `GET /api/v1/pesapal-member-orders/:id` (refresh and verify a member/SMS Pesapal purchase)
 - `GET /api/v1/tenants`
 - `GET /api/v1/tenants/fleet` (platform fleet search, health, ownership, and server pagination)
 - `GET /api/v1/tenants/fleet/summary` (fleet-wide health, lifecycle, owner and district workloads, incident/SLA queue, six-month renewal forecast, billing, and onboarding metrics)
@@ -45,6 +51,10 @@ Java-backed routes currently implemented:
 - `POST /api/v1/audit-events`
 - `GET /api/v1/subscription-payments` (tenant-scoped payment history; platform users may view all SACCOs with `subscriptions:view`)
 - `POST /api/v1/subscriptions/:subscriptionId/payments` (platform subscription payment recording; requires `subscriptions:manage`)
+- `GET /api/v1/platform-billing/proprietor-wallet/settings` (masked Pesapal-only proprietor collection readiness; platform `subscriptions:view`)
+- `PUT /api/v1/platform-billing/proprietor-wallet/settings` (encrypted Pesapal merchant credentials, IPN/callback settings and activation; platform `subscriptions:manage`)
+- `POST /api/v1/platform-billing/complimentary-access/saccos/:subscriptionId` (audited 1-365 day SACCO access grant; platform `subscriptions:manage`)
+- `POST /api/v1/platform-billing/complimentary-access/members/:memberId` (audited 1-365 day active-member access grant without payment posting; platform `subscriptions:manage`)
 - `GET /api/v1/branches`
 - `POST /api/v1/branches`
 - `GET /api/v1/members`
@@ -70,6 +80,7 @@ Java-backed routes currently implemented:
 - `POST /api/v1/member-auth/logout`
 - `GET /api/v1/financial-products`
 - `POST /api/v1/financial-products`
+- `GET /api/v1/operations/status` returns product-aggregated source totals, total open-loan principal in `loanTaken`, and outstanding balance in `loanPortfolio`.
 - `GET /api/v1/financial-accounts`
 - `POST /api/v1/financial-accounts`
 - `GET /api/v1/welfare-claims`
@@ -100,6 +111,9 @@ Java-backed routes currently implemented:
 - `POST /api/v1/statement-lines/batch`
 - `GET /api/v1/reconciliation`
 - `GET /api/v1/regulatory-report`
+- `GET /api/v1/reports/fund-deposits` (tenant/branch-scoped posted fund deposits by product, payment mode, and provider line)
+- `GET /api/v1/platform-reports/sacco-fund-deposits` (proprietor cross-SACCO fund deposit breakdown)
+- `GET /api/v1/platform-reports/revenue-deposits` (proprietor subscription/SMS revenue by payment mode and provider line)
 - `POST /api/v1/integrations/mobile-money/callback`
 - `GET /api/v1/integrations/mobile-money/callbacks`
 - `GET /api/v1/notifications/deliveries`
@@ -165,7 +179,7 @@ All JSON responses should follow one of these shapes:
 | POST | `/tenants` | Submit/create tenant. | Platform admin or public registration flow |
 | DELETE | `/tenants/:id` | Permanently delete a SACCO and all tenant-owned records after typed SACCO-code confirmation. | Platform admin with `tenants:delete` |
 | PATCH | `/tenants/:id/status` | Approve, activate, suspend, or terminate tenant. | Platform admin |
-| GET | `/tenants/:id/officials` | List chairperson, secretary and treasurer assignments for a SACCO. | Required |
+| GET | `/tenants/:id/officials` | List chairperson, vice chairperson, secretary and treasurer assignments for a SACCO. | Required |
 | PATCH | `/tenants/:id/officials/:office` | Assign or transfer one SACCO official office to a registered member. | Tenant manager |
 | GET | `/tenants/:id/profile` | Get SACCO legal/contact profile. | Required |
 | PATCH | `/tenants/:id/profile` | Update SACCO legal/contact profile. | SACCO admin or platform admin |
@@ -194,6 +208,8 @@ All JSON responses should follow one of these shapes:
 | GET | `/subscriptions` | List visible subscriptions. | Required |
 | POST | `/subscriptions/:id/payments` | Record a subscription payment. | Platform admin |
 | POST | `/subscriptions/:id/trial-extension` | Extend a trial by 1-31 days with a required audited reason. | Platform admin with subscription management |
+| POST | `/platform-billing/complimentary-access/saccos/:subscriptionId` | Add 1-365 complimentary access days to a SACCO; active subscriptions remain active and other states receive trial access. | Platform admin with subscription management |
+| POST | `/platform-billing/complimentary-access/members/:memberId` | Add 1-365 complimentary member-app access days to an active member without marking the annual subscription paid. | Platform admin with subscription management |
 
 ## Onboarding and Membership Routes
 
@@ -206,6 +222,8 @@ All JSON responses should follow one of these shapes:
 | POST | `/members/import` | Validate or create tenant-scoped member import rows with all-or-nothing save behavior. | Required |
 | GET | `/members/metadata-import-template` | Return CSV headers, sample rows, and content for profile metadata import. | Required |
 | POST | `/members/metadata-import` | Validate or create KYC status, document, next-of-kin, and beneficiary metadata rows. | Required |
+| PATCH | `/members/{memberId}/documents/{documentId}/verification` | Independently verify, reject, or expire pending KYC evidence; uploader cannot review own evidence. | `members:approve` |
+| PATCH | `/members/{memberId}/kyc-status` | Make the final evidence-backed KYC decision; registrar cannot approve own member. | `members:approve` |
 | POST | `/members` | Register member. | SACCO staff |
 | GET | `/members/:id` | Get member profile. | Required |
 | GET | `/members/:id/statement` | Get posted member movements with running savings/share/welfare balances and CSV export text. | Required |
@@ -217,8 +235,8 @@ All JSON responses should follow one of these shapes:
 | POST | `/members/:id/beneficiaries` | Add a member beneficiary allocation. | SACCO staff |
 | GET | `/members/:id/documents` | List member documents. | Required |
 | POST | `/members/:id/documents` | Upload/register member document metadata. | SACCO staff |
-| GET | `/financial-products` | List tenant fund product definitions. | `fund-types:view` |
-| POST | `/financial-products` | Create a tenant financial product definition. | `fund-types:manage` (Chairperson) |
+| GET | `/financial-products` | List tenant products grouped under Savings, Shares, or Welfare. | `fund-types:view` |
+| POST | `/financial-products` | Create a product under a fixed fund source. | `fund-types:manage` (Chairperson) |
 | GET | `/financial-accounts` | List member accounts linked to savings, shares, and welfare products. | Required |
 | POST | `/financial-accounts` | Open a financial account for an active member and product. | SACCO staff |
 | GET | `/welfare-claims` | List tenant welfare claims. | Required |
@@ -237,6 +255,7 @@ All JSON responses should follow one of these shapes:
 | GET | `/financial-transactions/savings/import-template` | Return the tenant-scoped CSV template for bulk savings deposits. | Required |
 | POST | `/financial-transactions/savings/import` | Dry-run or create tenant-scoped pending savings deposit transactions in bulk. | Transactions create |
 | GET | `/accounting-periods` | List tenant accounting periods. | Required |
+| POST | `/accounting-periods` | Create a tenant accounting period in `YYYY-MM` format. | Accounting post |
 | PATCH | `/accounting-periods/:id/status` | Open or close an accounting period. | SACCO staff |
 | GET | `/chart-of-accounts` | List the accounting chart used for journal lines. | Required |
 | GET | `/journal-entries` | List balanced journal entries derived from posted events. | Required |
@@ -253,14 +272,18 @@ All JSON responses should follow one of these shapes:
 | POST | `/sacco-payment-accounts` | Add a SACCO-owned collection account for a platform-allowed channel. | SACCO staff |
 | PATCH | `/sacco-payment-accounts/:id` | Update or deactivate a SACCO-owned collection account. | SACCO staff |
 | DELETE | `/sacco-payment-accounts/:id` | Remove a SACCO-owned collection account. | SACCO staff |
+| GET | `/tenant-kyc-documents?tenantId=...` | List organization KYC evidence for the current or selected SACCO. | `tenants:view` |
+| POST | `/tenant-kyc-documents?documentType=...` | Upload managed organization evidence for independent review. Supported types are mandatory `registration_certificate`, mandatory `bylaws`, and optional `local_authority_letter`. | `tenants:manage` or `sacco-profile:manage` |
+| GET | `/tenant-kyc-documents/:id/content?tenantId=...` | Preview managed organization evidence. | `tenants:view` |
+| PATCH | `/tenant-kyc-documents/:id/verification?tenantId=...` | Verify or reject organization evidence; submitter cannot review it. | Platform `tenants:manage` |
 | GET | `/reconciliation` | Compare statement lines with ledger cash movements. | Required |
 | GET | `/regulatory-report` | Return supervisory report rows, consolidated totals, and CSV export text. | Required |
 | POST | `/integrations/mobile-money/callback` | Receive idempotent mobile-money payment callbacks. | Public/provider |
 | GET | `/integrations/mobile-money/callbacks` | List tenant mobile-money callback history. | Required |
 | GET | `/notifications/deliveries` | List simulated SMS and email provider delivery history. | Required |
-| POST | `/notifications/messages/sms` | Send immediately or schedule custom/account-status SMS to all or selected members using SACCO credits. | `notifications:manage` |
-| GET | `/notifications/sms-schedules` | List the signed-in SACCO's scheduled SMS history. | `notifications:manage` |
-| PATCH | `/notifications/sms-schedules/{scheduleId}/cancel` | Cancel a pending scheduled SMS. | `notifications:manage` |
+| POST | `/notifications/messages/sms` | Send now or save up to 50 delivery times for custom/account-status SMS to all or selected members; optionally email active members with usable addresses. | Secretary + `notifications:sms-manage` |
+| GET | `/notifications/sms-schedules` | List the signed-in SACCO's saved SMS/email schedule history. | Secretary + `notifications:sms-manage` |
+| PATCH | `/notifications/sms-schedules/{scheduleId}/cancel` | Cancel one pending scheduled delivery. | Secretary + `notifications:sms-manage` |
 | GET | `/governance-meetings` | List tenant governance meetings and resolutions. | Required |
 | POST | `/governance-meetings` | Create a governance meeting record. | SACCO staff |
 | POST | `/governance-meetings/:id/resolutions` | Record a meeting resolution. | SACCO staff |

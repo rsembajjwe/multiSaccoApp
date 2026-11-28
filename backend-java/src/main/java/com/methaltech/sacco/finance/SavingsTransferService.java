@@ -22,6 +22,7 @@ public class SavingsTransferService {
     private final MemberRepository memberRepository;
     private final MemberFundBalanceService memberFundBalanceService;
     private final LoanRepository loanRepository;
+    private final FinancialProductRepository financialProductRepository;
     private final SavingsTransferRepository transferRepository;
     private final NotificationService notificationService;
 
@@ -29,11 +30,13 @@ public class SavingsTransferService {
             MemberRepository memberRepository,
             MemberFundBalanceService memberFundBalanceService,
             LoanRepository loanRepository,
+            FinancialProductRepository financialProductRepository,
             SavingsTransferRepository transferRepository,
             NotificationService notificationService) {
         this.memberRepository = memberRepository;
         this.memberFundBalanceService = memberFundBalanceService;
         this.loanRepository = loanRepository;
+        this.financialProductRepository = financialProductRepository;
         this.transferRepository = transferRepository;
         this.notificationService = notificationService;
     }
@@ -69,9 +72,7 @@ public class SavingsTransferService {
         Member source = memberRepository.findById(transfer.getSourceMemberId())
                 .filter(member -> tenantId.equals(member.getTenantId()))
                 .orElseThrow(() -> new SavingsTransferException(404, "SOURCE_MEMBER_NOT_FOUND", "Source member was not found."));
-        // Restore the source member's savings.
-        source.applyReversal("withdrawal", amount);
-        memberFundBalanceService.applyReversal(tenantId, source.getId(), "withdrawal", amount);
+        restoreSource(source, transfer.getSourceFundCode(), amount);
 
         switch (transfer.getDestinationType()) {
             case "own_fund" -> reverseOwnFund(source, transfer.getDestinationFundCode(), amount);
@@ -84,6 +85,11 @@ public class SavingsTransferService {
     }
 
     private void reverseOwnFund(Member source, String fundCode, BigDecimal amount) {
+        FinancialProduct product = transferProduct(source.getTenantId(), fundCode);
+        if (product != null) {
+            debitProduct(source, product, amount);
+            return;
+        }
         if ("shares".equals(fundCode)) {
             source.applyReversal("share_purchase", amount);
             memberFundBalanceService.applyReversal(source.getTenantId(), source.getId(), "share_purchase", amount);
@@ -118,13 +124,7 @@ public class SavingsTransferService {
         Member source = memberRepository.findById(transfer.getSourceMemberId())
                 .filter(member -> tenantId.equals(member.getTenantId()))
                 .orElseThrow(() -> new SavingsTransferException(404, "SOURCE_MEMBER_NOT_FOUND", "Source member was not found."));
-        if (!source.hasEnoughSavings(amount)) {
-            throw new SavingsTransferException(409, "INSUFFICIENT_SAVINGS", "The member's savings balance is too low for this transfer.");
-        }
-
-        // Debit the source member's savings (member balance + fund ledger).
-        source.applyPostedTransaction("withdrawal", amount);
-        memberFundBalanceService.applyPosted(tenantId, source.getId(), "withdrawal", amount);
+        debitSource(source, transfer.getSourceFundCode(), amount);
 
         switch (transfer.getDestinationType()) {
             case "own_fund" -> creditOwnFund(source, transfer.getDestinationFundCode(), amount);
@@ -142,7 +142,10 @@ public class SavingsTransferService {
         if (fundCode == null || fundCode.isBlank() || "savings".equals(fundCode)) {
             throw new SavingsTransferException(400, "INVALID_DESTINATION_FUND", "Choose a destination fund other than savings.");
         }
-        if ("shares".equals(fundCode)) {
+        FinancialProduct product = transferProduct(source.getTenantId(), fundCode);
+        if (product != null) {
+            creditProduct(source, product, amount);
+        } else if ("shares".equals(fundCode)) {
             source.applyPostedTransaction("share_purchase", amount);
             memberFundBalanceService.applyPosted(source.getTenantId(), source.getId(), "share_purchase", amount);
         } else if ("welfare".equals(fundCode)) {
@@ -152,6 +155,89 @@ public class SavingsTransferService {
             // Custom fund types live only in the ledger.
             memberFundBalanceService.creditFund(source.getTenantId(), source.getId(), fundCode, amount);
         }
+    }
+
+    private void debitSource(Member member, String sourceFundCode, BigDecimal amount) {
+        String code = sourceFundCode == null || sourceFundCode.isBlank() ? "savings" : sourceFundCode;
+        FinancialProduct product = transferProduct(member.getTenantId(), code);
+        if (product == null) {
+            if (!"savings".equals(code)) {
+                throw new SavingsTransferException(400, "INVALID_SOURCE_PRODUCT", "The source product is not active.");
+            }
+            if (!member.hasEnoughSavings(amount)) {
+                throw new SavingsTransferException(409, "INSUFFICIENT_SAVINGS", "The member's savings balance is too low for this transfer.");
+            }
+            member.applyPostedTransaction("withdrawal", amount);
+            memberFundBalanceService.applyPosted(member.getTenantId(), member.getId(), "withdrawal", amount);
+            return;
+        }
+        if (!memberFundBalanceService.hasBalance(member.getId(), product.getLedgerCode(), amount)) {
+            throw new SavingsTransferException(409, "INSUFFICIENT_PRODUCT_BALANCE", "The member's source product balance is too low for this transfer.");
+        }
+        debitProduct(member, product, amount);
+    }
+
+    private void restoreSource(Member member, String sourceFundCode, BigDecimal amount) {
+        String code = sourceFundCode == null || sourceFundCode.isBlank() ? "savings" : sourceFundCode;
+        FinancialProduct product = transferProduct(member.getTenantId(), code);
+        if (product == null) {
+            member.applyReversal("withdrawal", amount);
+            memberFundBalanceService.applyReversal(member.getTenantId(), member.getId(), "withdrawal", amount);
+            return;
+        }
+        creditProduct(member, product, amount);
+    }
+
+    private void debitProduct(Member member, FinancialProduct product, BigDecimal amount) {
+        if (!memberFundBalanceService.hasBalance(member.getId(), product.getLedgerCode(), amount)) {
+            throw new SavingsTransferException(409, "INSUFFICIENT_PRODUCT_BALANCE", "The product balance is too low for this movement.");
+        }
+        String type = product.getProductType();
+        if ("savings".equals(type)) {
+            if (!member.hasEnoughSavings(amount)) {
+                throw new SavingsTransferException(409, "INSUFFICIENT_SAVINGS", "The member's savings balance is too low for this transfer.");
+            }
+            member.applyPostedTransaction("withdrawal", amount);
+            memberFundBalanceService.applyPosted(member.getTenantId(), member.getId(), "withdrawal", amount);
+        } else if ("shares".equals(type)) {
+            member.applyReversal("share_purchase", amount);
+            memberFundBalanceService.applyReversal(member.getTenantId(), member.getId(), "share_purchase", amount);
+        } else if ("welfare".equals(type)) {
+            member.applyReversal("welfare_contribution", amount);
+            memberFundBalanceService.applyReversal(member.getTenantId(), member.getId(), "welfare_contribution", amount);
+        } else {
+            throw new SavingsTransferException(400, "INVALID_SOURCE_PRODUCT", "Loan products cannot fund a transfer.");
+        }
+        if (!product.getLedgerCode().equals(type)) {
+            memberFundBalanceService.creditFund(member.getTenantId(), member.getId(), product.getLedgerCode(), amount.negate());
+        }
+    }
+
+    private void creditProduct(Member member, FinancialProduct product, BigDecimal amount) {
+        String type = product.getProductType();
+        if ("savings".equals(type)) {
+            member.applyPostedTransaction("savings_deposit", amount);
+            memberFundBalanceService.applyPosted(member.getTenantId(), member.getId(), "savings_deposit", amount);
+        } else if ("shares".equals(type)) {
+            member.applyPostedTransaction("share_purchase", amount);
+            memberFundBalanceService.applyPosted(member.getTenantId(), member.getId(), "share_purchase", amount);
+        } else if ("welfare".equals(type)) {
+            member.applyPostedTransaction("welfare_contribution", amount);
+            memberFundBalanceService.applyPosted(member.getTenantId(), member.getId(), "welfare_contribution", amount);
+        } else {
+            throw new SavingsTransferException(400, "INVALID_DESTINATION_PRODUCT", "Loan products cannot receive a fund transfer.");
+        }
+        if (!product.getLedgerCode().equals(type)) {
+            memberFundBalanceService.creditFund(member.getTenantId(), member.getId(), product.getLedgerCode(), amount);
+        }
+    }
+
+    private FinancialProduct transferProduct(String tenantId, String ledgerCode) {
+        if (ledgerCode == null || ledgerCode.isBlank()) return null;
+        return financialProductRepository.findByTenantIdAndLedgerCodeIgnoreCase(tenantId, ledgerCode)
+                .filter(product -> "active".equalsIgnoreCase(product.getStatus()))
+                .filter(product -> !"loan".equalsIgnoreCase(product.getProductType()))
+                .orElse(null);
     }
 
     private void creditAnotherMember(String tenantId, String destinationMemberId, BigDecimal amount) {

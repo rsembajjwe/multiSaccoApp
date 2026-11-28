@@ -13,18 +13,20 @@ import 'member_deposit_sheet.dart';
 import 'loan_repayment_sheet.dart';
 
 class _Filter {
-  const _Filter(this.label, this.match);
+  const _Filter(this.label, {this.match, this.category});
   final String label;
   final String? match; // substring of type, or null for all
+  final String? category;
 }
 
 const _filters = <_Filter>[
-  _Filter('All', null),
-  _Filter('Pending', 'pending_approval'),
-  _Filter('Savings', 'savings_deposit'),
-  _Filter('Withdrawals', 'withdrawal'),
-  _Filter('Shares', 'share'),
-  _Filter('Welfare', 'welfare'),
+  _Filter('All'),
+  _Filter('Contributions', category: 'contribution'),
+  _Filter('Pending', match: 'pending_approval'),
+  _Filter('Savings', match: 'savings_deposit'),
+  _Filter('Withdrawals', match: 'withdrawal'),
+  _Filter('Shares', match: 'share'),
+  _Filter('Welfare', match: 'welfare'),
 ];
 
 /// SACCO-wide financial transaction ledger with search and a type filter.
@@ -53,6 +55,8 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
   String get _effectiveSearch =>
       _query.isNotEmpty ? _query : (_filters[_filter].match ?? '');
 
+  String? get _effectiveCategory => _filters[_filter].category;
+
   Future<void> _showNewEntryMenu() async {
     final choice = await showModalBottomSheet<String>(
       context: context,
@@ -63,8 +67,9 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
           children: [
             ListTile(
               leading: const Icon(Icons.savings_outlined),
-              title: const Text('Member contribution'),
-              subtitle: const Text('Savings, shares, welfare or another fund'),
+              title: const Text('Financial contribution'),
+              subtitle: const Text(
+                  'Treasurer cash posting to savings, shares, welfare or another fund'),
               onTap: () => Navigator.pop(context, 'savings'),
             ),
             ListTile(
@@ -164,10 +169,14 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
           ),
           Expanded(
             child: PagedListView<FinancialTxn>(
-              search: '$_effectiveSearch|$_reloadTick',
-              fetch: (page) => ref
-                  .read(adminRepositoryProvider)
-                  .transactionsPage(search: _effectiveSearch, page: page),
+              search:
+                  '$_effectiveSearch|${_effectiveCategory ?? ''}|$_reloadTick',
+              fetch: (page) =>
+                  ref.read(adminRepositoryProvider).transactionsPage(
+                        search: _effectiveSearch,
+                        category: _effectiveCategory,
+                        page: page,
+                      ),
               itemBuilder: (context, t) =>
                   _TxnTile(txn: t, memberName: names[t.memberId]),
               emptyIcon: Icons.receipt_long_outlined,

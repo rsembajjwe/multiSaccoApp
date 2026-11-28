@@ -52,6 +52,27 @@ class Asset {
 
     private String status;
 
+    @Column(name = "current_value_override")
+    private BigDecimal currentValueOverride;
+
+    @Column(name = "current_value_effective_date")
+    private LocalDate currentValueEffectiveDate;
+
+    @Column(name = "accumulated_depreciation_at_override")
+    private BigDecimal accumulatedDepreciationAtOverride;
+
+    @Column(name = "last_maintenance_at")
+    private LocalDate lastMaintenanceAt;
+
+    @Column(name = "maintenance_notes")
+    private String maintenanceNotes;
+
+    @Column(name = "disposed_at")
+    private LocalDate disposedAt;
+
+    @Column(name = "disposal_proceeds")
+    private BigDecimal disposalProceeds;
+
     @Column(name = "recorded_by_user_id")
     private String recordedByUserId;
 
@@ -95,5 +116,35 @@ class Asset {
         this.recordedByUserId = recordedByUserId;
         this.createdAt = Instant.now();
         this.updatedAt = this.createdAt;
+    }
+
+    void transfer(String location, String custodianUserId) {
+        this.location = location;
+        this.custodianUserId = custodianUserId;
+        touch();
+    }
+
+    void setCurrentValue(BigDecimal currentValue, LocalDate effectiveDate, BigDecimal accumulatedDepreciation) {
+        this.currentValueOverride = currentValue;
+        this.currentValueEffectiveDate = effectiveDate;
+        this.accumulatedDepreciationAtOverride = accumulatedDepreciation;
+        touch();
+    }
+
+    void recordMaintenance(LocalDate maintenanceDate, String notes) {
+        this.lastMaintenanceAt = maintenanceDate;
+        this.maintenanceNotes = notes;
+        touch();
+    }
+
+    void dispose(LocalDate disposalDate, BigDecimal proceeds) {
+        this.status = "disposed";
+        this.disposedAt = disposalDate;
+        this.disposalProceeds = proceeds;
+        touch();
+    }
+
+    private void touch() {
+        this.updatedAt = Instant.now();
     }
 }

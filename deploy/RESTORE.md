@@ -7,8 +7,12 @@ fixed interval.
 
 ## What gets produced
 
-- **Location:** `./backups/` on the host (bind-mounted into the sidecar at `/backups`).
+- **Location:** `BACKUP_HOST_DIR` on the host (production: `/srv/app/backups/tereka`; bind-mounted into
+  the sidecar at `/backups`). Keep it outside `/srv/app/current` and `/srv/app/releases` so release
+  symlink changes cannot split backup history.
 - **Filename:** `sacco-<db>-<YYYYMMDD-HHMMSS>.sql.gz` (UTC timestamp).
+- **Document archive:** `documents-<YYYYMMDD-HHMMSS>.tar.gz`, published only when the matching
+  database dump and document archive both validate.
 - **Interval:** daily by default (`BACKUP_INTERVAL_SECONDS`, default `86400`).
 - **Retention:** dumps older than `BACKUP_RETENTION_DAYS` (default `14`) are pruned automatically.
 - **Recovery point objective (RPO):** up to one interval of data loss (≤24h by default). Shorten it
@@ -21,17 +25,37 @@ Set these in the environment used by `docker compose -f docker-compose.yml -f do
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `BACKUP_INTERVAL_SECONDS` | `86400` | Seconds between dumps |
-| `BACKUP_RETENTION_DAYS` | `14` | Delete dumps older than this |
+| `BACKUP_RETENTION_DAYS` | `30` in the Hetzner example | Delete database and document archives older than this |
+| `BACKUP_HOST_DIR` | `/srv/app/backups/tereka` in production | Stable host path outside release directories |
+| `BACKUP_HEALTH_MAX_AGE_MINUTES` | `1560` | Mark the backup container unhealthy after 26 hours without success |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | — | Reused for the dump connection |
 
 ## Off-site copies (do this)
 
 The local `./backups/` volume protects against DB corruption and bad migrations, **not** against
-loss of the host. Ship dumps off the box on a schedule — e.g. a host cron:
+loss of the host. The supported workflow requires an `rclone crypt` remote so filenames and file
+contents are encrypted before leaving the VPS. It uploads the latest matched database/document pair
+with `--immutable`, downloads both objects again, verifies their SHA-256 manifest, and only then
+writes `.offsite-verified`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy/run-offsite-backup.ps1
+```
+
+Install `rclone`, create an underlying provider remote, then create a `crypt` remote over it. Store
+only the remote path in `/srv/app/config/offsite-backup.env` using
+`deploy/offsite-backup.env.example`; keep provider credentials and crypt passwords in the deployment
+user's mode-`600` rclone configuration. Never commit either live file.
+
+See `docs/offsite-backup-setup.md` for the recommended Backblaze B2 setup and the exact first-run,
+verification, and scheduling procedure.
+
+After the first manual verification succeeds, schedule the same protected command hourly. Do not use
+`rclone sync`: immutable backup history must not be deleted when local retention prunes old files.
 
 ```sh
-# Sync new dumps to object storage every hour (rclone/aws/rsync as available).
-0 * * * * rclone copy /srv/app/backups remote:tereka-backups --min-age 1m
+# Upload and verify the latest matched pair every hour.
+0 * * * * set -a; . /srv/app/config/offsite-backup.env; set +a; /srv/app/holding/backup-hardening/offsite-backup.sh >> /srv/app/backups/tereka/offsite-cron.log 2>&1
 ```
 
 ## Restore
@@ -42,7 +66,7 @@ loss of the host. Ship dumps off the box on a schedule — e.g. a host cron:
    ```
 2. **Pick the dump** to restore (newest good one):
    ```sh
-   ls -1t backups/sacco-*.sql.gz | head
+   ls -1t "$BACKUP_HOST_DIR"/sacco-*.sql.gz | head
    ```
 3. **Recreate the database** (drops all current data — be sure):
    ```sh
@@ -51,7 +75,7 @@ loss of the host. Ship dumps off the box on a schedule — e.g. a host cron:
    ```
 4. **Load the dump:**
    ```sh
-   gunzip -c backups/sacco-<db>-<stamp>.sql.gz | \
+   gunzip -c "$BACKUP_HOST_DIR"/sacco-<db>-<stamp>.sql.gz | \
      docker compose exec -T postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"
    ```
 5. **Start the backend** and confirm health:
@@ -60,11 +84,26 @@ loss of the host. Ship dumps off the box on a schedule — e.g. a host cron:
    curl -fsS https://$DOMAIN/actuator/health/readiness
    ```
    Flyway will find the schema already at the dumped version and apply nothing new.
+6. **Restore KYC documents** from the archive with the same timestamp into a fresh document volume,
+   validate ownership and permissions, and confirm an authorized user can open sampled evidence.
+   Never overwrite the only surviving document volume during a rehearsal.
 
 ## Verify the backups (do this regularly)
 
 A backup you have never restored is not a backup. At least monthly, restore the latest dump into a
-throwaway database and spot-check row counts:
+throwaway database and inspect its matching document archive. The production-safe automated drill
+starts a temporary PostgreSQL container with no network access or published ports, restores the
+latest matched pair, validates Flyway, tables, tenants, and document files, then removes the
+container:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy/run-restore-drill.ps1
+```
+
+Only a successful drill writes `.restore-verified`; the pre-live audit rejects a marker older than
+30 days. The drill never connects to, stops, or modifies the production PostgreSQL container.
+
+For a manual rehearsal in a non-production environment:
 
 ```sh
 gunzip -c backups/<latest>.sql.gz | docker compose exec -T postgres psql -U "$POSTGRES_USER" -d postgres \

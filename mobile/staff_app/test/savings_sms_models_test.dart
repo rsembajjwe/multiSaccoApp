@@ -28,12 +28,16 @@ void main() {
       'estimatedCredits': 20,
       'recipients': 10,
       'creditsUsed': 0,
+      'emailEnabled': true,
+      'emailRecipients': 8,
       'failureReason': '',
     });
 
     expect(schedule.mode, 'account_status');
     expect(schedule.status, 'scheduled');
     expect(schedule.estimatedCredits, 20);
+    expect(schedule.emailEnabled, isTrue);
+    expect(schedule.emailRecipients, 8);
     expect(schedule.scheduledAt, isNotNull);
   });
 }

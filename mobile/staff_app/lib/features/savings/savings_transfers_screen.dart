@@ -21,7 +21,7 @@ const _filters = <_Filter>[
   _Filter('Rejected', 'rejected'),
 ];
 
-/// Chairperson-driven savings transfers, under maker-checker control.
+/// Treasurer-driven product transfers, under maker-checker control.
 /// A different officer posts or rejects a pending transfer.
 class SavingsTransfersScreen extends ConsumerStatefulWidget {
   const SavingsTransfersScreen({super.key, this.embedded = false});
@@ -41,12 +41,29 @@ class _SavingsTransfersScreenState
   Widget build(BuildContext context) {
     final async = ref.watch(savingsTransfersProvider);
     final names = ref.watch(memberNamesProvider).asData?.value ?? const {};
-    final canApprove =
-        ref.watch(sessionProvider).asData?.value.can('savings-transfer:approve') ??
-            false;
+    final canApprove = ref
+            .watch(sessionProvider)
+            .asData
+            ?.value
+            .can('savings-transfer:approve') ??
+        false;
+    final canCreate = ref
+            .watch(sessionProvider)
+            .asData
+            ?.value
+            .can('savings-transfer:create') ??
+        false;
     return Scaffold(
-      appBar:
-          widget.embedded ? null : AppBar(title: const Text('Savings transfers')),
+      appBar: widget.embedded
+          ? null
+          : AppBar(title: const Text('Fund transfers')),
+      floatingActionButton: canCreate
+          ? FloatingActionButton.extended(
+              onPressed: _createTransfer,
+              icon: const Icon(Icons.swap_horiz),
+              label: const Text('New transfer'),
+            )
+          : null,
       body: Column(
         children: [
           SizedBox(
@@ -70,7 +87,7 @@ class _SavingsTransfersScreenState
             child: async.when(
               loading: () => const ListSkeleton(),
               error: (e, _) => ErrorRetry(
-                message: 'Could not load savings transfers.',
+                message: 'Could not load fund transfers.',
                 detail: '$e',
                 onRetry: () => ref.invalidate(savingsTransfersProvider),
               ),
@@ -86,7 +103,7 @@ class _SavingsTransfersScreenState
                 if (rows.isEmpty) {
                   return const EmptyState(
                     icon: Icons.swap_horiz_outlined,
-                    message: 'No savings transfers here.',
+                    message: 'No fund transfers here.',
                   );
                 }
                 return RefreshIndicator(
@@ -109,6 +126,157 @@ class _SavingsTransfersScreenState
         ],
       ),
     );
+  }
+
+  Future<void> _createTransfer() async {
+    try {
+      final repository = ref.read(adminRepositoryProvider);
+      final results = await Future.wait([
+        repository.members(),
+        repository.financialProducts(),
+      ]);
+      if (!mounted) return;
+      final members = (results[0] as List<Member>)
+          .where((member) => member.status == 'active')
+          .toList();
+      final products = (results[1] as List<FinancialProduct>)
+          .where((product) =>
+              product.status == 'active' && product.productType != 'loan')
+          .toList();
+      if (members.isEmpty || products.length < 2) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text(
+                'At least one active member and two active fund products are required.')));
+        return;
+      }
+      final amount = TextEditingController();
+      final reason = TextEditingController();
+      final authorization = TextEditingController();
+      String memberId = members.first.id;
+      String sourceCode = products.first.ledgerCode;
+      String destinationCode = products
+          .firstWhere((product) => product.ledgerCode != sourceCode)
+          .ledgerCode;
+      final submit = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: const Text('Transfer between products'),
+            content: SingleChildScrollView(
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                DropdownButtonFormField<String>(
+                  initialValue: memberId,
+                  decoration: const InputDecoration(labelText: 'Member'),
+                  items: [
+                    for (final member in members)
+                      DropdownMenuItem(
+                          value: member.id, child: Text(member.fullName)),
+                  ],
+                  onChanged: (value) =>
+                      setDialogState(() => memberId = value!),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  initialValue: sourceCode,
+                  decoration:
+                      const InputDecoration(labelText: 'From product'),
+                  items: [
+                    for (final product in products)
+                      DropdownMenuItem(
+                          value: product.ledgerCode,
+                          child: Text(
+                              '${product.name} (${Fmt.label(product.productType)})')),
+                  ],
+                  onChanged: (value) => setDialogState(() {
+                    sourceCode = value!;
+                    if (destinationCode == sourceCode) {
+                      destinationCode = products
+                          .firstWhere((p) => p.ledgerCode != sourceCode)
+                          .ledgerCode;
+                    }
+                  }),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  initialValue: destinationCode,
+                  decoration: const InputDecoration(labelText: 'To product'),
+                  items: [
+                    for (final product
+                        in products.where((p) => p.ledgerCode != sourceCode))
+                      DropdownMenuItem(
+                          value: product.ledgerCode,
+                          child: Text(
+                              '${product.name} (${Fmt.label(product.productType)})')),
+                  ],
+                  onChanged: (value) =>
+                      setDialogState(() => destinationCode = value!),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: amount,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'Amount'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: reason,
+                  decoration: const InputDecoration(labelText: 'Reason'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: authorization,
+                  decoration: const InputDecoration(
+                    labelText: 'Member authorization reference',
+                    helperText: 'Required for high-value transfers.',
+                  ),
+                ),
+              ]),
+            ),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, false),
+                  child: const Text('Cancel')),
+              FilledButton(
+                onPressed: () {
+                  final value = num.tryParse(amount.text.replaceAll(',', ''));
+                  if (value == null || value <= 0 || reason.text.trim().isEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                        content: Text('Enter a valid amount and reason.')));
+                    return;
+                  }
+                  Navigator.pop(dialogContext, true);
+                },
+                child: const Text('Submit for approval'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (submit == true) {
+        await repository.createFundTransfer(
+          memberId: memberId,
+          sourceFundCode: sourceCode,
+          destinationFundCode: destinationCode,
+          amount: num.parse(amount.text.replaceAll(',', '')),
+          reason: reason.text,
+          authorizationReference: authorization.text,
+        );
+        ref.invalidate(savingsTransfersProvider);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('Transfer submitted for independent approval.')));
+        }
+      }
+      amount.dispose();
+      reason.dispose();
+      authorization.dispose();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$error')));
+      }
+    }
   }
 }
 
@@ -188,8 +356,9 @@ class _TransferTileState extends ConsumerState<_TransferTile> {
       ref.invalidate(saccoStatusProvider);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text(
-                status == 'posted' ? 'Transfer posted.' : 'Transfer rejected.')));
+            content: Text(status == 'posted'
+                ? 'Transfer posted.'
+                : 'Transfer rejected.')));
       }
     } catch (e) {
       if (mounted) {
@@ -279,8 +448,7 @@ class _TransferTileState extends ConsumerState<_TransferTile> {
                           ? const SizedBox(
                               height: 18,
                               width: 18,
-                              child:
-                                  CircularProgressIndicator(strokeWidth: 2))
+                              child: CircularProgressIndicator(strokeWidth: 2))
                           : const Text('Post'),
                     ),
                   ),

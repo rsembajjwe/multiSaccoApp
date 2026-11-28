@@ -9,8 +9,7 @@ class Shimmer extends StatefulWidget {
   State<Shimmer> createState() => _ShimmerState();
 }
 
-class _ShimmerState extends State<Shimmer>
-    with SingleTickerProviderStateMixin {
+class _ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
   late final AnimationController _c = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 1200),
@@ -121,33 +120,34 @@ class DashboardSkeleton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Shimmer(
       child: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
         children: [
-          const SkeletonBox(height: 120, radius: 20),
-          const SizedBox(height: 20),
-          GridView.count(
-            crossAxisCount: 2,
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            mainAxisSpacing: 12,
-            crossAxisSpacing: 12,
-            childAspectRatio: 1.35,
-            children: const [
-              SkeletonBox(height: 100, radius: 16),
-              SkeletonBox(height: 100, radius: 16),
-              SkeletonBox(height: 100, radius: 16),
-              SkeletonBox(height: 100, radius: 16),
+          const SkeletonBox(height: 86, radius: 20),
+          const SizedBox(height: 18),
+          const SkeletonBox(width: 110, height: 12),
+          const SizedBox(height: 10),
+          const Row(
+            children: [
+              Expanded(child: SkeletonBox(height: 74, radius: 18)),
+              SizedBox(width: 10),
+              Expanded(child: SkeletonBox(height: 74, radius: 18)),
             ],
           ),
-          const SizedBox(height: 24),
-          const SkeletonBox(width: 140, height: 16),
-          const SizedBox(height: 16),
-          ...List.generate(
-            4,
-            (_) => const Padding(
-              padding: EdgeInsets.only(bottom: 12),
-              child: SkeletonBox(height: 58, radius: 14),
-            ),
+          const SizedBox(height: 20),
+          const SkeletonBox(width: 90, height: 12),
+          const SizedBox(height: 10),
+          GridView.count(
+            crossAxisCount: 1,
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            mainAxisSpacing: 8,
+            mainAxisExtent: 78,
+            children: const [
+              SkeletonBox(radius: 18),
+              SkeletonBox(radius: 18),
+              SkeletonBox(radius: 18),
+              SkeletonBox(radius: 18),
+            ],
           ),
         ],
       ),

@@ -61,6 +61,17 @@ public class TreasuryCashPostingService {
                 remoteAddress);
     }
 
+    public void recordLoanDisbursement(
+            String tenantId,
+            String memberId,
+            BigDecimal amount,
+            String reference,
+            User recordedBy,
+            String remoteAddress) {
+        record(tenantId, memberId, amount, reference, "Cash loan disbursement", "loan_disbursement",
+                TreasuryCashEntry.OUT, recordedBy, remoteAddress);
+    }
+
     private void record(
             String tenantId,
             String memberId,

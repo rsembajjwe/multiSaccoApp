@@ -6,12 +6,9 @@ class SessionStore {
   SessionStore([FlutterSecureStorage? storage])
       : _storage = storage ??
             const FlutterSecureStorage(
-              // EncryptedSharedPreferences is the reliable Android backend; the
-              // default KeyStore-only backend can silently fail to read back a
-              // just-written value on Android 13/14, which drops the bearer
-              // token and makes every authenticated call 401.
               aOptions: AndroidOptions(encryptedSharedPreferences: true),
-              iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock),
+              iOptions:
+                  IOSOptions(accessibility: KeychainAccessibility.first_unlock),
             );
 
   final FlutterSecureStorage _storage;
@@ -29,6 +26,7 @@ class SessionStore {
       return null;
     }
   }
+
   Future<void> writeToken(String token) =>
       _storage.write(key: _tokenKey, value: token);
 
@@ -40,10 +38,12 @@ class SessionStore {
     return raw.split(',');
   }
 
-  Future<void> writeName(String name) => _storage.write(key: _nameKey, value: name);
+  Future<void> writeName(String name) =>
+      _storage.write(key: _nameKey, value: name);
   Future<String?> readName() => _storage.read(key: _nameKey);
 
-  Future<void> writeSacco(String code) => _storage.write(key: _saccoKey, value: code);
+  Future<void> writeSacco(String code) =>
+      _storage.write(key: _saccoKey, value: code);
   Future<String?> readSacco() => _storage.read(key: _saccoKey);
 
   Future<bool> biometricLockEnabled() async =>

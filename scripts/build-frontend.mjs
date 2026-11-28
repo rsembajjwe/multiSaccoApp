@@ -26,7 +26,10 @@ const requiredAssets = [
   "styles.css",
   "favicon.svg",
   "manifest.webmanifest",
-  "service-worker.js"
+  "service-worker.js",
+  "portal/index.html",
+  "portal/portal.css",
+  "portal/portal.js"
 ];
 const indexHtml = await readText("index.html");
 const scriptSources = Array.from(indexHtml.matchAll(/<script\s+[^>]*src=["']([^"']+)["'][^>]*><\/script>/g))
@@ -44,6 +47,7 @@ if (missing.length) {
 }
 
 for (const asset of staticAssets) {
+  await mkdir(path.dirname(path.join(dist, asset)), { recursive: true });
   await copyFile(path.join(root, asset), path.join(dist, asset));
 }
 

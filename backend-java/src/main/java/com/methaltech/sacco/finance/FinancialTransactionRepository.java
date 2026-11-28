@@ -40,6 +40,45 @@ public interface FinancialTransactionRepository extends JpaRepository<FinancialT
             @Param("branchIds") List<String> branchIds,
             @Param("search") String search,
             Pageable pageable);
+    @Query("""
+            SELECT t FROM FinancialTransaction t
+            WHERE (t.type IN ('savings_deposit', 'share_purchase', 'welfare_contribution')
+                   OR LOWER(t.type) LIKE '%contribution')
+              AND (:search = '' OR
+                   LOWER(CONCAT(COALESCE(t.reference, ''), ' ', COALESCE(t.type, ''), ' ', COALESCE(t.channel, ''), ' ', COALESCE(t.status, ''), ' ', COALESCE(t.narration, ''), ' ', COALESCE(t.memberId, '')))
+                       LIKE LOWER(CONCAT('%', :search, '%')))
+            """)
+    Page<FinancialTransaction> searchContributions(
+            @Param("search") String search,
+            Pageable pageable);
+    @Query("""
+            SELECT t FROM FinancialTransaction t
+            WHERE t.tenantId = :tenantId
+              AND (t.type IN ('savings_deposit', 'share_purchase', 'welfare_contribution')
+                   OR LOWER(t.type) LIKE '%contribution')
+              AND (:search = '' OR
+                   LOWER(CONCAT(COALESCE(t.reference, ''), ' ', COALESCE(t.type, ''), ' ', COALESCE(t.channel, ''), ' ', COALESCE(t.status, ''), ' ', COALESCE(t.narration, ''), ' ', COALESCE(t.memberId, '')))
+                       LIKE LOWER(CONCAT('%', :search, '%')))
+            """)
+    Page<FinancialTransaction> searchContributionsByTenantId(
+            @Param("tenantId") String tenantId,
+            @Param("search") String search,
+            Pageable pageable);
+    @Query("""
+            SELECT t FROM FinancialTransaction t
+            WHERE t.tenantId = :tenantId
+              AND t.branchId IN :branchIds
+              AND (t.type IN ('savings_deposit', 'share_purchase', 'welfare_contribution')
+                   OR LOWER(t.type) LIKE '%contribution')
+              AND (:search = '' OR
+                   LOWER(CONCAT(COALESCE(t.reference, ''), ' ', COALESCE(t.type, ''), ' ', COALESCE(t.channel, ''), ' ', COALESCE(t.status, ''), ' ', COALESCE(t.narration, ''), ' ', COALESCE(t.memberId, '')))
+                       LIKE LOWER(CONCAT('%', :search, '%')))
+            """)
+    Page<FinancialTransaction> searchContributionsByTenantIdAndBranchIds(
+            @Param("tenantId") String tenantId,
+            @Param("branchIds") List<String> branchIds,
+            @Param("search") String search,
+            Pageable pageable);
     List<FinancialTransaction> findByMemberIdAndStatusOrderByPostedAtAscCreatedAtAsc(String memberId, String status);
     long countByTenantId(String tenantId);
     boolean existsByTenantIdAndReferenceIgnoreCase(String tenantId, String reference);

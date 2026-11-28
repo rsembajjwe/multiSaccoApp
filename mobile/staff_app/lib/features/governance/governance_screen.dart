@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/format.dart';
 import '../../core/widgets/error_retry.dart';
+import '../../core/widgets/member_picker.dart';
 import '../../core/widgets/skeleton.dart';
 import '../../core/widgets/ui.dart';
 import '../../domain/models.dart';
@@ -28,6 +29,22 @@ Future<void> _openMeetingForm(
     isScrollControlled: true,
     showDragHandle: true,
     builder: (_) => _MeetingFormSheet(existing: existing),
+  );
+}
+
+Future<void> _openResolutionForm(
+  BuildContext context,
+  GovernanceMeeting meeting, [
+  GovernanceResolution? existing,
+]) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (_) => _ResolutionFormSheet(
+      meetingId: meeting.id,
+      existing: existing,
+    ),
   );
 }
 
@@ -75,6 +92,10 @@ class GovernanceScreen extends ConsumerWidget {
                 meetings[i],
                 canManage: canManage,
                 onEdit: () => _openMeetingForm(context, ref, meetings[i]),
+                onAddResolution: () =>
+                    _openResolutionForm(context, meetings[i]),
+                onEditResolution: (resolution) =>
+                    _openResolutionForm(context, meetings[i], resolution),
               ),
             ),
           );
@@ -85,10 +106,18 @@ class GovernanceScreen extends ConsumerWidget {
 }
 
 class _MeetingCard extends StatelessWidget {
-  const _MeetingCard(this.meeting, {required this.canManage, required this.onEdit});
+  const _MeetingCard(
+    this.meeting, {
+    required this.canManage,
+    required this.onEdit,
+    required this.onAddResolution,
+    required this.onEditResolution,
+  });
   final GovernanceMeeting meeting;
   final bool canManage;
   final VoidCallback onEdit;
+  final VoidCallback onAddResolution;
+  final ValueChanged<GovernanceResolution> onEditResolution;
 
   @override
   Widget build(BuildContext context) {
@@ -128,9 +157,7 @@ class _MeetingCard extends StatelessWidget {
             Align(
               alignment: Alignment.centerLeft,
               child: Text(
-                memberVisible
-                    ? 'Visible to all members'
-                    : 'Staff only',
+                memberVisible ? 'Visible to all members' : 'Staff only',
                 style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
@@ -145,7 +172,10 @@ class _MeetingCard extends StatelessWidget {
                     style: TextStyle(fontSize: 12.5, color: scheme.outline)),
               )
             else
-              ...meeting.resolutions.map((r) => _ResolutionRow(r)),
+              ...meeting.resolutions.map((r) => _ResolutionRow(
+                    r,
+                    onEdit: canManage ? () => onEditResolution(r) : null,
+                  )),
             const Divider(height: 20),
             Align(
               alignment: Alignment.centerLeft,
@@ -171,13 +201,20 @@ class _MeetingCard extends StatelessWidget {
             ),
             if (canManage) ...[
               const SizedBox(height: 6),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: onEdit,
-                  icon: const Icon(Icons.edit_note_outlined, size: 18),
-                  label: const Text('Edit meeting / minutes'),
-                ),
+              Wrap(
+                spacing: 8,
+                children: [
+                  TextButton.icon(
+                    onPressed: onAddResolution,
+                    icon: const Icon(Icons.add_task_outlined, size: 18),
+                    label: const Text('Add resolution'),
+                  ),
+                  TextButton.icon(
+                    onPressed: onEdit,
+                    icon: const Icon(Icons.edit_note_outlined, size: 18),
+                    label: const Text('Edit meeting / minutes'),
+                  ),
+                ],
               ),
             ],
           ],
@@ -188,8 +225,9 @@ class _MeetingCard extends StatelessWidget {
 }
 
 class _ResolutionRow extends StatelessWidget {
-  const _ResolutionRow(this.resolution);
+  const _ResolutionRow(this.resolution, {this.onEdit});
   final GovernanceResolution resolution;
+  final VoidCallback? onEdit;
 
   @override
   Widget build(BuildContext context) {
@@ -202,8 +240,8 @@ class _ResolutionRow extends StatelessWidget {
         children: [
           Padding(
             padding: const EdgeInsets.only(top: 3),
-            child: Icon(Icons.task_alt_outlined,
-                size: 16, color: scheme.primary),
+            child:
+                Icon(Icons.task_alt_outlined, size: 16, color: scheme.primary),
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -235,7 +273,233 @@ class _ResolutionRow extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           StatusChip(resolution.status),
+          if (onEdit != null)
+            IconButton(
+              tooltip: 'Update resolution',
+              visualDensity: VisualDensity.compact,
+              onPressed: onEdit,
+              icon: const Icon(Icons.edit_outlined, size: 18),
+            ),
         ],
+      ),
+    );
+  }
+}
+
+class _ResolutionFormSheet extends ConsumerStatefulWidget {
+  const _ResolutionFormSheet({required this.meetingId, this.existing});
+
+  final String meetingId;
+  final GovernanceResolution? existing;
+
+  @override
+  ConsumerState<_ResolutionFormSheet> createState() =>
+      _ResolutionFormSheetState();
+}
+
+class _ResolutionFormSheetState extends ConsumerState<_ResolutionFormSheet> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _title;
+  late final TextEditingController _decision;
+  late final TextEditingController _ownerName;
+  late final TextEditingController _ownerTitle;
+  late String _status;
+  DateTime? _dueDate;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final resolution = widget.existing;
+    _title = TextEditingController(text: resolution?.title ?? '');
+    _decision = TextEditingController(text: resolution?.decision ?? '');
+    _ownerName = TextEditingController(text: resolution?.ownerName ?? '');
+    _ownerTitle = TextEditingController(text: resolution?.ownerTitle ?? '');
+    _status =
+        const {'open', 'in_progress', 'closed'}.contains(resolution?.status)
+            ? resolution!.status
+            : 'open';
+    _dueDate = DateTime.tryParse(resolution?.dueDate ?? '');
+  }
+
+  @override
+  void dispose() {
+    _title.dispose();
+    _decision.dispose();
+    _ownerName.dispose();
+    _ownerTitle.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickDueDate() async {
+    final selected = await showDatePicker(
+      context: context,
+      initialDate: _dueDate ?? DateTime.now(),
+      firstDate: DateTime.now().subtract(const Duration(days: 3650)),
+      lastDate: DateTime.now().add(const Duration(days: 3650)),
+    );
+    if (selected != null) setState(() => _dueDate = selected);
+  }
+
+  Future<void> _save() async {
+    if (!_formKey.currentState!.validate()) return;
+    setState(() => _busy = true);
+    try {
+      final repository = ref.read(adminRepositoryProvider);
+      if (widget.existing == null) {
+        await repository.createGovernanceResolution(
+          meetingId: widget.meetingId,
+          title: _title.text,
+          decision: _decision.text,
+          ownerName: _ownerName.text,
+          ownerTitle: _ownerTitle.text,
+          dueDate: _dueDate,
+          status: _status,
+        );
+      } else {
+        await repository.updateGovernanceResolution(
+          meetingId: widget.meetingId,
+          resolutionId: widget.existing!.id,
+          title: _title.text,
+          decision: _decision.text,
+          ownerName: _ownerName.text,
+          ownerTitle: _ownerTitle.text,
+          dueDate: _dueDate,
+          status: _status,
+        );
+      }
+      ref.invalidate(governanceMeetingsProvider);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(widget.existing == null
+                ? 'Resolution recorded.'
+                : 'Resolution updated.'),
+          ),
+        );
+        Navigator.pop(context);
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        0,
+        20,
+        20 + MediaQuery.viewInsetsOf(context).bottom,
+      ),
+      child: Form(
+        key: _formKey,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                widget.existing == null
+                    ? 'Record resolution'
+                    : 'Update resolution',
+                style: Theme.of(context)
+                    .textTheme
+                    .titleMedium
+                    ?.copyWith(fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _title,
+                decoration: const InputDecoration(labelText: 'Resolution'),
+                validator: (value) => value == null || value.trim().isEmpty
+                    ? 'Enter the resolution.'
+                    : null,
+              ),
+              const SizedBox(height: 10),
+              TextFormField(
+                controller: _decision,
+                minLines: 2,
+                maxLines: 4,
+                decoration: const InputDecoration(
+                  labelText: 'Decision or action required',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextFormField(
+                controller: _ownerName,
+                decoration:
+                    const InputDecoration(labelText: 'Responsible person'),
+                validator: (value) => value == null || value.trim().isEmpty
+                    ? 'Enter the responsible person.'
+                    : null,
+              ),
+              const SizedBox(height: 10),
+              TextFormField(
+                controller: _ownerTitle,
+                decoration: const InputDecoration(labelText: 'Role or office'),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: InkWell(
+                      onTap: _busy ? null : _pickDueDate,
+                      borderRadius: BorderRadius.circular(8),
+                      child: InputDecorator(
+                        decoration:
+                            const InputDecoration(labelText: 'Due date'),
+                        child: Text(
+                            _dueDate == null ? 'Not set' : Fmt.date(_dueDate)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      initialValue: _status,
+                      decoration: const InputDecoration(labelText: 'Status'),
+                      items: const ['open', 'in_progress', 'closed']
+                          .map((status) => DropdownMenuItem(
+                                value: status,
+                                child: Text(Fmt.label(status)),
+                              ))
+                          .toList(),
+                      onChanged: _busy
+                          ? null
+                          : (value) =>
+                              setState(() => _status = value ?? _status),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: _busy ? null : _save,
+                  icon: _busy
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.save_outlined),
+                  label: Text(widget.existing == null
+                      ? 'Record resolution'
+                      : 'Save resolution'),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -256,6 +520,8 @@ class _MeetingFormSheetState extends ConsumerState<_MeetingFormSheet> {
   late String _type;
   late String _status;
   late DateTime _scheduledAt;
+  Member? _chair;
+  late String _chairMemberId;
   bool _busy = false;
 
   @override
@@ -264,11 +530,11 @@ class _MeetingFormSheetState extends ConsumerState<_MeetingFormSheet> {
     final e = widget.existing;
     _title = TextEditingController(text: e?.title ?? '');
     _minutes = TextEditingController(text: e?.minutes ?? '');
-    _type = _meetingTypes.containsKey(e?.meetingType)
-        ? e!.meetingType
-        : 'general';
+    _type =
+        _meetingTypes.containsKey(e?.meetingType) ? e!.meetingType : 'general';
     _status = _meetingStatuses.contains(e?.status) ? e!.status : 'scheduled';
     _scheduledAt = e?.scheduledAt ?? DateTime.now();
+    _chairMemberId = e?.chairMemberId ?? '';
   }
 
   @override
@@ -286,14 +552,19 @@ class _MeetingFormSheetState extends ConsumerState<_MeetingFormSheet> {
       lastDate: DateTime(2100),
     );
     if (picked != null) {
-      setState(() => _scheduledAt = DateTime(
-          picked.year, picked.month, picked.day, _scheduledAt.hour,
-          _scheduledAt.minute));
+      setState(() => _scheduledAt = DateTime(picked.year, picked.month,
+          picked.day, _scheduledAt.hour, _scheduledAt.minute));
     }
   }
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
+    if (_chairMemberId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Select the meeting chairperson.')),
+      );
+      return;
+    }
     setState(() => _busy = true);
     final repo = ref.read(adminRepositoryProvider);
     final existing = widget.existing;
@@ -305,6 +576,7 @@ class _MeetingFormSheetState extends ConsumerState<_MeetingFormSheet> {
           scheduledAt: _scheduledAt,
           status: _status,
           minutes: _minutes.text,
+          chairMemberId: _chairMemberId,
         );
       } else {
         await repo.updateGovernanceMeeting(
@@ -314,15 +586,15 @@ class _MeetingFormSheetState extends ConsumerState<_MeetingFormSheet> {
           scheduledAt: _scheduledAt,
           status: _status,
           minutes: _minutes.text,
+          chairMemberId: _chairMemberId,
         );
       }
       ref.invalidate(governanceMeetingsProvider);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-              content: Text(existing == null
-                  ? 'Meeting added.'
-                  : 'Meeting updated.')),
+              content: Text(
+                  existing == null ? 'Meeting added.' : 'Meeting updated.')),
         );
         Navigator.of(context).pop();
       }
@@ -385,6 +657,37 @@ class _MeetingFormSheetState extends ConsumerState<_MeetingFormSheet> {
                         : Theme.of(context).colorScheme.outline),
               ),
               const SizedBox(height: 10),
+              InkWell(
+                onTap: _busy
+                    ? null
+                    : () async {
+                        final member = await showMemberPicker(
+                          context,
+                          title: 'Select meeting chairperson',
+                        );
+                        if (member != null && mounted) {
+                          setState(() {
+                            _chair = member;
+                            _chairMemberId = member.id;
+                          });
+                        }
+                      },
+                borderRadius: BorderRadius.circular(8),
+                child: InputDecorator(
+                  decoration: const InputDecoration(
+                    labelText: 'Chairperson',
+                    suffixIcon: Icon(Icons.search),
+                  ),
+                  child: Text(
+                    _chair != null
+                        ? '${_chair!.fullName} - ${_chair!.membershipNo}'
+                        : _chairMemberId.isEmpty
+                            ? 'Select a SACCO member'
+                            : 'Current chairperson',
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
               Row(
                 children: [
                   Expanded(
@@ -432,8 +735,8 @@ class _MeetingFormSheetState extends ConsumerState<_MeetingFormSheet> {
                   icon: _busy
                       ? const SizedBox(
                           height: 18,
-                        width: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2))
+                          width: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2))
                       : const Icon(Icons.save_outlined),
                   label: Text(
                       widget.existing == null ? 'Add meeting' : 'Save changes'),

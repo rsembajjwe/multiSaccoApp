@@ -201,6 +201,58 @@ class GovernanceController {
                         .body(ApiErrorResponse.of(404, "MEETING_NOT_FOUND", "Governance meeting not found.")));
     }
 
+    @PatchMapping("/{meetingId}/resolutions/{resolutionId}")
+    ResponseEntity<?> updateResolution(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @PathVariable String meetingId,
+            @PathVariable String resolutionId,
+            @Valid @RequestBody CreateGovernanceResolutionRequest body,
+            HttpServletRequest request) {
+        AuthService.CurrentSession currentSession = authService.currentSession(authorization);
+        if (currentSession == null) return authService.authRequired();
+        if (!authService.hasPermission(currentSession.user(), "governance:manage")) {
+            return authService.permissionRequired("governance:manage");
+        }
+        GovernanceMeeting meeting = meetingRepository.findById(meetingId).orElse(null);
+        if (meeting == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(ApiErrorResponse.of(404, "MEETING_NOT_FOUND", "Governance meeting not found."));
+        }
+        if (!canAccess(currentSession, meeting.getTenantId())) return tenantAccessDenied();
+        if (branchScoped(currentSession, meeting.getTenantId())) return branchAccessDenied();
+        GovernanceResolution resolution = resolutionRepository.findById(resolutionId).orElse(null);
+        if (resolution == null || !meetingId.equals(resolution.getMeetingId())
+                || !meeting.getTenantId().equals(resolution.getTenantId())) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(ApiErrorResponse.of(404, "RESOLUTION_NOT_FOUND", "Governance resolution not found."));
+        }
+        String status = body.status() == null || body.status().isBlank() ? resolution.getStatus() : body.status().trim();
+        if (!RESOLUTION_STATUSES.contains(status)) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "INVALID_RESOLUTION_STATUS", "Unsupported resolution status."));
+        }
+        String ownerName = body.ownerName() == null ? "" : body.ownerName().trim();
+        if (ownerName.isBlank()) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "RESOLUTION_OWNER_REQUIRED", "Enter the responsible person for this resolution."));
+        }
+        resolution.update(
+                body.title().trim(),
+                body.decision() == null ? "" : body.decision().trim(),
+                ownerName,
+                body.ownerTitle() == null || body.ownerTitle().isBlank() ? "Responsible person" : body.ownerTitle().trim(),
+                body.dueDate(),
+                status);
+        GovernanceResolution saved = resolutionRepository.save(resolution);
+        meeting.touch();
+        meetingRepository.save(meeting);
+        auditService.record(
+                meeting.getTenantId(), currentSession.user(),
+                "Updated governance resolution " + saved.getTitle(),
+                "governance_resolution", saved.getId(), request.getRemoteAddr());
+        return ResponseEntity.ok(ApiResponse.of(GovernanceResolutionResponse.from(saved)));
+    }
+
     private GovernanceMeetingResponse meetingResponse(GovernanceMeeting meeting) {
         return GovernanceMeetingResponse.from(meeting, resolutionRepository.findByMeetingIdOrderByCreatedAtDesc(meeting.getId()));
     }

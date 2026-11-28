@@ -47,6 +47,7 @@ class SavingsTransferController {
 
     private final SavingsTransferRepository repository;
     private final SavingsTransferService transferService;
+    private final FinancialProductRepository financialProductRepository;
     private final MemberRepository memberRepository;
     private final AuthService authService;
     private final AuditService auditService;
@@ -82,6 +83,9 @@ class SavingsTransferController {
         if (!authService.hasPermission(session.user(), "savings-transfer:create")) {
             return authService.permissionRequired("savings-transfer:create");
         }
+        if (!authService.isPlatform(session.user()) && !authService.isTreasurer(session.user())) {
+            return authService.treasurerRequired();
+        }
         String tenantId = resolveTenant(session, body == null ? null : body.tenantId());
         if (tenantId == null) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).body(ApiErrorResponse.of(403, "TENANT_REQUIRED", "Select a SACCO."));
@@ -94,7 +98,8 @@ class SavingsTransferController {
         }
 
         SavingsTransfer transfer = repository.save(new SavingsTransfer(
-                "savtr_" + UUID.randomUUID(), tenantId, body.sourceMemberId().trim(), normalizeAmount(body.amount()),
+                "savtr_" + UUID.randomUUID(), tenantId, body.sourceMemberId().trim(),
+                trimOrDefault(body.sourceFundCode(), "savings"), normalizeAmount(body.amount()),
                 body.destinationType().trim(), trimOrNull(body.destinationFundCode()), trimOrNull(body.destinationMemberId()),
                 trimOrNull(body.loanId()), null, "SAVTR-" + UUID.randomUUID(), trimOrNull(body.reason()),
                 trimOrNull(body.authorizationReference()), null, session.user().getId()));
@@ -112,6 +117,9 @@ class SavingsTransferController {
         if (session == null) return authService.authRequired();
         if (!authService.hasPermission(session.user(), "savings-transfer:create")) {
             return authService.permissionRequired("savings-transfer:create");
+        }
+        if (!authService.isPlatform(session.user()) && !authService.isTreasurer(session.user())) {
+            return authService.treasurerRequired();
         }
         String tenantId = resolveTenant(session, body == null ? null : body.tenantId());
         if (tenantId == null) {
@@ -145,7 +153,7 @@ class SavingsTransferController {
             Member member = memberRepository.findById(memberId).filter(candidate -> tenantId.equals(candidate.getTenantId())).orElse(null);
             if (member == null) continue;
             SavingsTransfer transfer = repository.save(new SavingsTransfer(
-                    "savtr_" + UUID.randomUUID(), tenantId, member.getId(), amount, destinationType,
+                    "savtr_" + UUID.randomUUID(), tenantId, member.getId(), "savings", amount, destinationType,
                     trimOrNull(body.destinationFundCode()), null, null, batchId,
                     "SAVTR-" + UUID.randomUUID(), trimOrNull(body.reason()),
                     trimOrNull(body.authorizationReference()), trimOrNull(body.resolutionReference()), session.user().getId()));
@@ -270,6 +278,20 @@ class SavingsTransferController {
         if ("own_fund".equals(destinationType) && (body.destinationFundCode() == null || body.destinationFundCode().isBlank() || "savings".equals(body.destinationFundCode().trim()))) {
             return ResponseEntity.badRequest().body(ApiErrorResponse.of(400, "INVALID_DESTINATION_FUND", "Choose a destination fund other than savings."));
         }
+        if ("own_fund".equals(destinationType) && body.sourceFundCode() != null && !body.sourceFundCode().isBlank()) {
+            String sourceCode = body.sourceFundCode().trim().toLowerCase();
+            String destinationCode = body.destinationFundCode().trim().toLowerCase();
+            if (sourceCode.equals(destinationCode)) {
+                return ResponseEntity.badRequest().body(ApiErrorResponse.of(400, "SAME_TRANSFER_PRODUCT", "Choose two different products."));
+            }
+            if (!"savings".equals(sourceCode)) {
+                FinancialProduct sourceProduct = activeTransferProduct(tenantId, sourceCode);
+                FinancialProduct destinationProduct = activeTransferProduct(tenantId, destinationCode);
+                if (sourceProduct == null || destinationProduct == null) {
+                    return ResponseEntity.badRequest().body(ApiErrorResponse.of(400, "INVALID_TRANSFER_PRODUCT", "Choose active Savings, Shares or Welfare products."));
+                }
+            }
+        }
         if ("another_member".equals(destinationType)) {
             String destId = body.destinationMemberId() == null ? "" : body.destinationMemberId().trim();
             if (destId.isBlank() || destId.equals(body.sourceMemberId().trim())) {
@@ -306,7 +328,18 @@ class SavingsTransferController {
         return value == null || value.isBlank() ? null : value.trim();
     }
 
-    record CreateRequest(String tenantId, String sourceMemberId, BigDecimal amount, String destinationType,
+    private static String trimOrDefault(String value, String fallback) {
+        return value == null || value.isBlank() ? fallback : value.trim().toLowerCase();
+    }
+
+    private FinancialProduct activeTransferProduct(String tenantId, String ledgerCode) {
+        return financialProductRepository.findByTenantIdAndLedgerCodeIgnoreCase(tenantId, ledgerCode)
+                .filter(product -> "active".equalsIgnoreCase(product.getStatus()))
+                .filter(product -> !"loan".equalsIgnoreCase(product.getProductType()))
+                .orElse(null);
+    }
+
+    record CreateRequest(String tenantId, String sourceMemberId, String sourceFundCode, BigDecimal amount, String destinationType,
                          String destinationFundCode, String destinationMemberId, String loanId, String reason,
                          String authorizationReference) {
     }

@@ -29,6 +29,7 @@ const checks = [
   ["Accessibility contract", "scripts/check-accessibility-contracts.mjs"],
   ["Accessibility audit readiness contract", "scripts/check-accessibility-audit-readiness.mjs"],
   ["Repository hygiene contract", "scripts/check-repo-hygiene.mjs"],
+  ["Production release controls", "scripts/check-production-release-controls.mjs"],
 ].map(([name, script]) => ({
   name,
   command: process.execPath,

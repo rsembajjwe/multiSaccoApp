@@ -4,6 +4,10 @@ Source: `C:\Users\Methaltech\Downloads\SACCO Management Platform Requirements.do
 
 ## Implemented in this prototype
 
+- Posted fund deposits notify the member with the SACCO name, member name, fund,
+  amount, and payment mode (Cash or Mobile money). Members choose Email, SMS, or
+  Both; SMS delivery requires an enabled SMS channel, a phone number, and enough
+  personal SMS credits for the exact message segments used.
 - Public/platform shell with SACCO administration and member portal routes.
 - Multi-tenant operating model through selectable tenants and tenant-scoped records.
 - SACCO registration capture, status display, administrator approval, and audit event.
@@ -67,6 +71,7 @@ Source: `C:\Users\Methaltech\Downloads\SACCO Management Platform Requirements.do
 - Active loan repayments reduce outstanding balance, reject overpayments, and close a fully repaid loan.
 - Reports can read API-backed chart of accounts and balanced journal entries derived from posted financial events.
 - Reconciliation compares imported statement lines with ledger cash movements and exposes unmatched exceptions.
+- The Staff app lets authorized Treasurers import signed statement lines and attribute unmatched lines to an active SACCO collection account; view-only staff cannot access these posting controls.
 - Governance records support meetings, resolutions, complaints, audit events, and tenant-scoped reporting.
 - Regulatory reports provide tenant-scoped and platform-consolidated supervisory summaries with CSV export data.
 - Closed accounting periods block ordinary posting activity and can be opened or closed from Reports.
@@ -130,7 +135,7 @@ Source: `C:\Users\Methaltech\Downloads\SACCO Management Platform Requirements.do
 - Java accounting periods can be listed, closed, and reopened, with closed periods blocking Java financial transaction posting, loan disbursement, and loan repayment.
 - Java supplier and expense endpoints create tenant-scoped suppliers, post operating expenses, block closed-period expenses, and feed expense journals and regulatory totals.
 - Java fixed asset endpoints register tenant assets, block closed-period acquisitions, derive acquisition/depreciation journals, and include asset totals in regulatory reporting.
-- Java reconciliation imports statement lines, blocks imports in closed periods, and reports matched/unmatched cash ledger movements.
+- Java reconciliation imports external bank, mobile-money, and payroll statement lines, blocks imports in closed periods, and reports matched/unmatched settlement-account ledger movements; physical cash is controlled separately through the Treasurer cash book.
 - Java regulatory reporting returns tenant-scoped and platform-consolidated supervisory summaries with CSV export text.
 - Java mobile-money callback endpoints ingest provider payments idempotently, post member collections or loan repayments, create reconciliation statement lines, and expose tenant-scoped callback history.
 - Java notification delivery history records payment notifications with demo SMS/email delivery outcomes and tenant access controls.

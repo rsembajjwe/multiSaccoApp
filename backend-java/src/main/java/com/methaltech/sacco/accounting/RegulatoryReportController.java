@@ -136,7 +136,7 @@ class RegulatoryReportController {
                 .filter(asset -> "active".equals(asset.getStatus()))
                 .toList();
         BigDecimal assetCost = activeAssets.stream().map(Asset::getCost).reduce(BigDecimal.ZERO, BigDecimal::add);
-        BigDecimal assetNetBookValue = activeAssets.stream().map(AssetValuation::netBookValue).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal assetNetBookValue = activeAssets.stream().map(AssetValuation::carryingValue).reduce(BigDecimal.ZERO, BigDecimal::add);
 
         int journalEntries = transactionRepository.findByTenantIdOrderByCreatedAtDesc(tenantId)
                 .stream()

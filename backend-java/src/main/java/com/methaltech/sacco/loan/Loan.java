@@ -104,6 +104,9 @@ public class Loan {
     @Column(name = "paper_approved_by_chairperson")
     private boolean paperApprovedByChairperson;
 
+    @Column(name = "paper_approved_by_vice_chairperson")
+    private boolean paperApprovedByViceChairperson;
+
     @Column(name = "paper_approved_by_secretary")
     private boolean paperApprovedBySecretary;
 
@@ -305,6 +308,7 @@ public class Loan {
 
     void recordPaperApproval(
             boolean chairperson,
+            boolean viceChairperson,
             boolean secretary,
             boolean treasurer,
             boolean committee,
@@ -312,6 +316,7 @@ public class Loan {
             String approvers,
             String actorUserId) {
         this.paperApprovedByChairperson = chairperson;
+        this.paperApprovedByViceChairperson = viceChairperson;
         this.paperApprovedBySecretary = secretary;
         this.paperApprovedByTreasurer = treasurer;
         this.paperApprovedByCommittee = committee;
@@ -336,6 +341,10 @@ public class Loan {
 
     public boolean isPaperApprovedByChairperson() {
         return paperApprovedByChairperson;
+    }
+
+    public boolean isPaperApprovedByViceChairperson() {
+        return paperApprovedByViceChairperson;
     }
 
     public boolean isPaperApprovedBySecretary() {
@@ -417,6 +426,11 @@ public class Loan {
         this.updatedAt = this.disbursedAt;
     }
 
+    void setDisbursementChannel(String channel) {
+        this.channel = channel;
+        this.updatedAt = Instant.now();
+    }
+
     static BigDecimal interestRateFor(String product) {
         return switch (product) {
             case "Emergency Loan" -> BigDecimal.valueOf(2.00);
@@ -463,10 +477,44 @@ public class Loan {
         this.balance = this.totalPayable;
     }
 
+    public void applyInterestMethod(String interestMethod) {
+        if (!"reducing_balance".equals(interestMethod)) return;
+        BigDecimal months = BigDecimal.valueOf(Math.max(1, repaymentMonths));
+        BigDecimal decliningBalanceFactor = months.add(BigDecimal.ONE)
+                .divide(BigDecimal.valueOf(2), 8, java.math.RoundingMode.HALF_UP);
+        this.interestAmount = amount
+                .multiply(getInterestRate())
+                .multiply(decliningBalanceFactor)
+                .divide(BigDecimal.valueOf(100), 2, java.math.RoundingMode.HALF_UP);
+        this.totalPayable = amount.add(this.interestAmount).add(getChargeFee());
+        this.monthlyInstallment = this.totalPayable.divide(months, 2, java.math.RoundingMode.HALF_UP);
+        if (!Set.of("submitted", "under_review", "approved").contains(status)) {
+            this.balance = this.totalPayable;
+        }
+        this.updatedAt = Instant.now();
+    }
+
     public void recordRepayment(BigDecimal amount) {
         this.balance = this.balance.subtract(amount).max(BigDecimal.ZERO);
         this.status = this.balance.compareTo(BigDecimal.ZERO) == 0 ? "paid" : "active";
         this.stage = this.balance.compareTo(BigDecimal.ZERO) == 0 ? "Paid" : "Repayment";
+        this.updatedAt = Instant.now();
+    }
+
+    public void assessPenalty(BigDecimal amount) {
+        BigDecimal penalty = amount == null ? BigDecimal.ZERO : amount.max(BigDecimal.ZERO);
+        this.balance = getBalance().add(penalty);
+        this.totalPayable = getTotalPayable().add(penalty);
+        this.status = "overdue";
+        this.stage = "Penalty Assessed";
+        this.updatedAt = Instant.now();
+    }
+
+    public void writeOff() {
+        this.balance = BigDecimal.ZERO;
+        this.status = "written_off";
+        this.stage = "Written Off";
+        this.securedHoldAmount = BigDecimal.ZERO;
         this.updatedAt = Instant.now();
     }
 

@@ -27,7 +27,7 @@ class SaccoOfficialOnboardingServiceTest {
             memberRepository, assignmentRepository, staffAccountService, passwordHasher);
 
     @Test
-    void createsThreeMembersAssignmentsAndStaffAccounts() {
+    void createsFourMembersAssignmentsAndStaffAccounts() {
         Branch branch = mock(Branch.class);
         User user = mock(User.class);
         when(branch.getId()).thenReturn("branch_main");
@@ -40,9 +40,9 @@ class SaccoOfficialOnboardingServiceTest {
         List<Member> members = service.onboard(
                 "tenant_new", "NEWC", "Kampala", branch, validOfficials(), "platform_admin");
 
-        assertEquals(3, members.size());
-        verify(assignmentRepository, org.mockito.Mockito.times(3)).save(any());
-        verify(staffAccountService, org.mockito.Mockito.times(3))
+        assertEquals(4, members.size());
+        verify(assignmentRepository, org.mockito.Mockito.times(4)).save(any());
+        verify(staffAccountService, org.mockito.Mockito.times(4))
                 .create(anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString());
     }
 
@@ -51,7 +51,8 @@ class SaccoOfficialOnboardingServiceTest {
         List<SaccoOfficialOnboardingService.OfficialInput> invalid = List.of(
                 new SaccoOfficialOnboardingService.OfficialInput("chairperson", "Chair", "", "", "email"),
                 validOfficials().get(1),
-                validOfficials().get(2));
+                validOfficials().get(2),
+                validOfficials().get(3));
 
         assertThrows(IllegalArgumentException.class, () -> service.onboard(
                 "tenant_new", "NEWC", "Kampala", mock(Branch.class), invalid, "platform_admin"));
@@ -61,6 +62,7 @@ class SaccoOfficialOnboardingServiceTest {
     private List<SaccoOfficialOnboardingService.OfficialInput> validOfficials() {
         return List.of(
                 new SaccoOfficialOnboardingService.OfficialInput("chairperson", "Chair", "chair@example.com", "+256700000001", "email"),
+                new SaccoOfficialOnboardingService.OfficialInput("vice-chairperson", "Vice Chair", "vice@example.com", "+256700000004", "email"),
                 new SaccoOfficialOnboardingService.OfficialInput("treasurer", "Treasurer", "", "+256700000002", "sms"),
                 new SaccoOfficialOnboardingService.OfficialInput("secretary", "Secretary", "secretary@example.com", "+256700000003", "email"));
     }

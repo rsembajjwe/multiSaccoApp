@@ -309,8 +309,7 @@ class _CreateUserDialogState extends ConsumerState<_CreateUserDialog> {
               TextFormField(
                 controller: _phone,
                 keyboardType: TextInputType.phone,
-                decoration:
-                    const InputDecoration(labelText: 'Phone (+256...)'),
+                decoration: const InputDecoration(labelText: 'Phone (+256...)'),
                 validator: (value) {
                   final phone = value?.trim() ?? '';
                   if (_deliveryChannel == 'sms' &&
@@ -335,8 +334,8 @@ class _CreateUserDialogState extends ConsumerState<_CreateUserDialog> {
                 selected: {_deliveryChannel},
                 onSelectionChanged: _busy
                     ? null
-                    : (selected) => setState(
-                        () => _deliveryChannel = selected.first),
+                    : (selected) =>
+                        setState(() => _deliveryChannel = selected.first),
               ),
               const SizedBox(height: 8),
               Text(

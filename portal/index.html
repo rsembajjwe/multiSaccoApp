@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1739">
+  <meta name="description" content="Tereka Online subscriptions and SMS credits portal">
+  <title>Tereka Online Portal</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/portal/portal.css?v=20261127-1">
+</head>
+<body>
+  <div class="portal-shell">
+    <header class="topbar">
+      <a class="brand" href="/portal/" aria-label="Tereka Online portal home">
+        <span class="brand-mark">T</span>
+        <span><strong>Tereka Online</strong><small>Subscriptions &amp; messaging</small></span>
+      </a>
+      <div id="sessionActions" class="session-actions" hidden>
+        <span id="sessionIdentity"></span>
+        <button id="logoutButton" class="button ghost compact" type="button">Sign out</button>
+      </div>
+    </header>
+
+    <main>
+      <section id="loginView" class="login-layout">
+        <div class="login-copy">
+          <span class="eyebrow">Secure web payments</span>
+          <h1>Manage access without purchasing inside the mobile apps.</h1>
+          <p>Proprietors, SACCO officials and members can review subscriptions and purchase SMS credits through one protected portal.</p>
+          <div class="trust-list">
+            <span>Tenant-isolated accounts</span>
+            <span>Pesapal verified payments</span>
+            <span>Automatic entitlement updates</span>
+          </div>
+        </div>
+
+        <section class="card login-card" aria-labelledby="loginTitle">
+          <div>
+            <span class="eyebrow">Account access</span>
+            <h2 id="loginTitle">Sign in</h2>
+            <p class="muted">Use the same credentials issued for your Tereka account.</p>
+          </div>
+          <div class="account-switch" role="group" aria-label="Account type">
+            <button class="active" type="button" data-account-type="staff">Proprietor / SACCO</button>
+            <button type="button" data-account-type="member">Member</button>
+          </div>
+          <form id="loginForm" class="form-stack">
+            <label><span>SACCO or platform code</span><input id="saccoCode" name="saccoCode" autocomplete="organization" required placeholder="e.g. HOIM or PLATFORM"></label>
+            <label><span id="identifierLabel">Email, phone or username</span><input id="identifier" name="identifier" autocomplete="username" required></label>
+            <label><span>Password</span><input id="password" name="password" type="password" autocomplete="current-password" required></label>
+            <div id="loginMessage" class="message" role="alert" hidden></div>
+            <button id="loginButton" class="button primary" type="submit">Sign in securely</button>
+          </form>
+        </section>
+      </section>
+
+      <section id="appView" class="app-layout" hidden>
+        <aside class="side-card">
+          <div class="profile-block">
+            <span id="profileInitial" class="profile-initial">T</span>
+            <strong id="profileName">Tereka account</strong>
+            <small id="profileContext">Subscription portal</small>
+          </div>
+          <nav class="portal-nav" aria-label="Portal navigation">
+            <button class="active" type="button" data-view="overview"><span>Overview</span><small>Account status</small></button>
+            <button type="button" data-view="subscriptions"><span>Subscriptions</span><small>Access and capacity</small></button>
+            <button type="button" data-view="sms"><span>SMS credits</span><small>Messaging balance</small></button>
+          </nav>
+          <div class="support-note"><strong>Need assistance?</strong><span>Contact Tereka support with your SACCO code and payment reference.</span></div>
+        </aside>
+
+        <section class="workspace">
+          <div class="workspace-heading">
+            <div><span id="viewEyebrow" class="eyebrow">Account overview</span><h1 id="viewTitle">Welcome back</h1></div>
+            <button id="refreshButton" class="button ghost" type="button">Refresh</button>
+          </div>
+          <div id="statusMessage" class="message" role="status" hidden></div>
+          <div id="workspaceContent" aria-live="polite"></div>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="purchaseDialog" class="purchase-dialog">
+    <form id="purchaseForm" method="dialog" class="form-stack">
+      <div class="dialog-heading"><div><span class="eyebrow">Pesapal checkout</span><h2 id="purchaseTitle">Purchase</h2></div><button class="icon-button" value="cancel" aria-label="Close">&times;</button></div>
+      <p id="purchaseDescription" class="muted"></p>
+      <div id="purchaseFields"></div>
+      <div id="purchaseMessage" class="message" role="alert" hidden></div>
+      <div class="dialog-actions"><button class="button ghost" value="cancel">Cancel</button><button id="purchaseSubmit" class="button primary" type="submit" value="default">Continue to Pesapal</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="mfaDialog" class="purchase-dialog">
+    <form id="mfaForm" method="dialog" class="form-stack">
+      <div class="dialog-heading"><div><span class="eyebrow">Secure login</span><h2>Verification code</h2></div></div>
+      <p class="muted">Enter the verification code sent to your registered contact.</p>
+      <label><span>Verification code</span><input id="mfaCode" inputmode="numeric" autocomplete="one-time-code" required></label>
+      <div id="mfaMessage" class="message" role="alert" hidden></div>
+      <div class="dialog-actions"><button id="mfaCancel" class="button ghost" type="button">Cancel</button><button class="button primary" type="submit">Verify</button></div>
+    </form>
+  </dialog>
+
+  <script src="/portal/portal.js?v=20261127-1"></script>
+</body>
+</html>

@@ -29,10 +29,18 @@ class _SaccoMemberAppState extends ConsumerState<SaccoMemberApp>
   bool _wasBackgrounded = false;
   late final GoRouter _router = GoRouter(
     initialLocation: '/login',
-    refreshListenable: sessionExpiredNotifier,
+    refreshListenable: Listenable.merge([
+      sessionExpiredNotifier,
+      subscriptionPaymentRequiredNotifier,
+    ]),
     redirect: (context, state) {
       if (sessionExpiredNotifier.value && state.matchedLocation != '/login') {
         return '/login';
+      }
+      if (subscriptionPaymentRequiredNotifier.value &&
+          state.matchedLocation != '/login' &&
+          state.matchedLocation != '/subscription') {
+        return '/subscription';
       }
       return null;
     },

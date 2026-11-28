@@ -26,10 +26,14 @@ const _filters = <_Filter>[
 /// Welfare claims across the SACCO, with a status filter.
 class WelfareScreen extends ConsumerStatefulWidget {
   const WelfareScreen(
-      {super.key, this.canManage = false, this.canApprove = false});
+      {super.key,
+      this.canManage = false,
+      this.canApprove = false,
+      this.canPay = false});
 
   final bool canManage;
   final bool canApprove;
+  final bool canPay;
 
   @override
   ConsumerState<WelfareScreen> createState() => _WelfareScreenState();
@@ -85,10 +89,12 @@ class _WelfareScreenState extends ConsumerState<WelfareScreen> {
               search: _filters[_filter].match ?? '',
               fetch: (page) => ref
                   .read(adminRepositoryProvider)
-                  .welfareClaimsPage(status: _filters[_filter].match, page: page),
+                  .welfareClaimsPage(
+                      status: _filters[_filter].match, page: page),
               itemBuilder: (context, c) => _ClaimTile(
                 claim: c,
                 canApprove: widget.canApprove,
+                canPay: widget.canPay,
                 onChanged: () {
                   if (mounted) setState(() => _reloadTick++);
                 },
@@ -105,9 +111,15 @@ class _WelfareScreenState extends ConsumerState<WelfareScreen> {
 }
 
 class _ClaimTile extends ConsumerStatefulWidget {
-  const _ClaimTile({required this.claim, this.canApprove = false, this.onChanged});
+  const _ClaimTile({
+    required this.claim,
+    this.canApprove = false,
+    this.canPay = false,
+    this.onChanged,
+  });
   final WelfareClaim claim;
   final bool canApprove;
+  final bool canPay;
   final VoidCallback? onChanged;
 
   @override
@@ -189,11 +201,70 @@ class _ClaimTileState extends ConsumerState<_ClaimTile> {
     }
   }
 
+  Future<void> _pay() async {
+    final channel = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => SimpleDialog(
+        title: const Text('Select payment channel'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialogContext, 'cash'),
+            child: const ListTile(
+              leading: Icon(Icons.payments_outlined),
+              title: Text('Cash'),
+              subtitle: Text('Record payment from the SACCO cash account.'),
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialogContext, 'bank'),
+            child: const ListTile(
+              leading: Icon(Icons.account_balance_outlined),
+              title: Text('Bank'),
+              subtitle: Text('Record payment from the SACCO bank account.'),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (channel == null || !mounted) return;
+    final ok = await confirmAction(
+      context,
+      title: 'Pay approved claim?',
+      message: 'Post ${Fmt.money(widget.claim.amount)} through '
+          '${Fmt.label(channel)}. This financial action cannot be deleted.',
+      confirmLabel: 'Pay claim',
+      icon: Icons.price_check_outlined,
+    );
+    if (!ok || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await ref.read(adminRepositoryProvider).payWelfareClaim(
+            id: widget.claim.id,
+            channel: channel,
+          );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Welfare claim paid successfully.')),
+        );
+      }
+      widget.onChanged?.call();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final claim = widget.claim;
     final canDecide = widget.canApprove && claim.status == 'submitted';
+    final canPay = widget.canPay && claim.status == 'approved';
     return Card(
       margin: EdgeInsets.zero,
       child: Padding(
@@ -255,6 +326,30 @@ class _ClaimTileState extends ConsumerState<_ClaimTile> {
                     ),
                   ),
                 ],
+              ),
+            ],
+            if (canPay) ...[
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  icon: _busy
+                      ? const SizedBox(
+                          height: 16,
+                          width: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.price_check_outlined, size: 18),
+                  label: const Text('Pay approved claim'),
+                  onPressed: _busy ? null : _pay,
+                ),
+              ),
+            ],
+            if (claim.status == 'paid' && claim.paidAt.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Paid ${Fmt.date(claim.paidAt)} via ${Fmt.label(claim.channel)}',
+                style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
               ),
             ],
           ],
@@ -385,8 +480,8 @@ class _WelfareClaimSheetState extends ConsumerState<_WelfareClaimSheet> {
                 controller: _amount,
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(
-                    labelText: 'Amount', prefixText: 'UGX '),
+                decoration: InputDecoration(
+                    labelText: 'Amount', prefixText: '${Fmt.currency} '),
                 validator: (v) {
                   final n = num.tryParse((v ?? '').trim().replaceAll(',', ''));
                   return n == null || n <= 0 ? 'Enter a valid amount.' : null;
@@ -397,8 +492,8 @@ class _WelfareClaimSheetState extends ConsumerState<_WelfareClaimSheet> {
                 controller: _description,
                 minLines: 2,
                 maxLines: 4,
-                decoration: const InputDecoration(
-                    labelText: 'Description (optional)'),
+                decoration:
+                    const InputDecoration(labelText: 'Description (optional)'),
               ),
               const SizedBox(height: 16),
               SizedBox(

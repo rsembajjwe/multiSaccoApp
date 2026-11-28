@@ -34,6 +34,10 @@
 	@html path / /index.html
 	header @html Cache-Control "no-cache, max-age=0"
 
+	@portal path /portal /portal/
+	rewrite @portal /portal/index.html
+	header @portal Cache-Control "no-cache, max-age=0"
+
 	handle {
 		try_files {path} /index.html
 		file_server

@@ -113,14 +113,23 @@ public class MemberSubscriptionService {
                     "Your SACCO must have an active staff subscription before member-app access can be activated.");
         }
         MemberSubscription memberSubscription = ensureMandatorySubscription(member);
-        if (!"active".equals(memberSubscription.getStatus())
-                || !memberSubscription.isFullyPaid()
-                || memberSubscription.getExpiry() == null
-                || memberSubscription.getExpiry().isBefore(LocalDate.now())) {
+        LocalDate today = LocalDate.now();
+        boolean paidAccess = "active".equals(memberSubscription.getStatus())
+                && memberSubscription.isFullyPaid()
+                && memberSubscription.getExpiry() != null
+                && !memberSubscription.getExpiry().isBefore(today);
+        boolean complimentaryAccess = memberSubscription.hasComplimentaryAccess(today);
+        if (!paidAccess && !complimentaryAccess) {
             return MemberAppAccess.blocked("MEMBER_APP_SUBSCRIPTION_REQUIRED",
                     "Pay the UGX 5,000 annual member-app subscription to continue.");
         }
-        return MemberAppAccess.allowed(memberSubscription.getExpiry());
+        LocalDate memberExpiry = paidAccess ? memberSubscription.getExpiry() : memberSubscription.getComplimentaryAccessUntil();
+        if (paidAccess && complimentaryAccess && memberSubscription.getComplimentaryAccessUntil().isAfter(memberExpiry)) {
+            memberExpiry = memberSubscription.getComplimentaryAccessUntil();
+        }
+        return MemberAppAccess.allowed(memberExpiry.isAfter(saccoSubscription.getExpiry())
+                ? saccoSubscription.getExpiry()
+                : memberExpiry);
     }
 
     private Subscription activeSaccoSubscription(String tenantId) {

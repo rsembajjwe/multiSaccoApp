@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import '../core/format.dart';
 import '../domain/models.dart';
 import 'api_client.dart';
@@ -8,12 +10,16 @@ class SmsBroadcastResult {
     required this.smsBalance,
     required this.creditsUsed,
     required this.scheduleId,
+    required this.scheduleCount,
+    required this.emailRecipients,
   });
 
   final bool scheduled;
   final int smsBalance;
   final int creditsUsed;
   final String scheduleId;
+  final int scheduleCount;
+  final int emailRecipients;
 }
 
 /// Read/write access to the admin data surfaces: members, loans, repayments
@@ -150,8 +156,27 @@ class AdminRepository {
     return NextOfKin.fromJson(data);
   }
 
+  Future<Beneficiary> createBeneficiary({
+    required String memberId,
+    required String fullName,
+    required String relationship,
+    String phone = '',
+    required num allocationPercent,
+  }) async {
+    final data = await _api.post('/members/$memberId/beneficiaries', {
+      'fullName': fullName.trim(),
+      'relationship': relationship.trim(),
+      if (phone.trim().isNotEmpty) 'phone': phone.trim(),
+      'allocationPercent': allocationPercent,
+    });
+    return Beneficiary.fromJson(data);
+  }
+
   Future<Member> updateMember(Member m,
-      {String? fullName, String? phone, String? email}) async {
+      {String? fullName,
+      String? phone,
+      String? email,
+      String? nationalId}) async {
     final body = <String, dynamic>{
       'branchId': m.branchId,
       'fullName': (fullName ?? m.fullName).trim(),
@@ -159,9 +184,8 @@ class AdminRepository {
       'phone': (phone ?? m.phone).trim(),
       'email': (email ?? m.email).trim(),
       'address': m.address.trim(),
-      'nationalId': m.nationalId,
+      'nationalId': (nationalId ?? m.nationalId).trim(),
       'status': m.status,
-      'kycStatus': m.kycStatus,
     };
     if (m.joiningDate.isNotEmpty) body['joiningDate'] = m.joiningDate;
     final data = await _api.patch('/members/${m.id}', body);
@@ -172,6 +196,52 @@ class AdminRepository {
   Future<Member> updateMemberStatus(String id, String status) async {
     final data = await _api.patch('/members/$id/status', {'status': status});
     return Member.fromJson(data);
+  }
+
+  Future<Member> reviewMemberKyc(String id, String status,
+      {String reason = '',
+      bool independentReviewConfirmed = false,
+      String verificationMethod = '',
+      String presenceMethod = '',
+      bool consentConfirmed = false,
+      bool originalDocumentSeen = false,
+      bool identityDetailsMatch = false,
+      bool photoMatch = false}) async {
+    final data = await _api.patch('/members/$id/kyc-status', {
+      'status': status,
+      'reason': reason.trim(),
+      'independentReviewConfirmed': independentReviewConfirmed,
+      'verificationMethod': verificationMethod,
+      'presenceMethod': presenceMethod,
+      'consentConfirmed': consentConfirmed,
+      'originalDocumentSeen': originalDocumentSeen,
+      'identityDetailsMatch': identityDetailsMatch,
+      'photoMatch': photoMatch,
+    });
+    return Member.fromJson(data);
+  }
+
+  Future<MemberDocument> reviewMemberDocument(
+      String memberId, String documentId, String status,
+      {String reason = '',
+      String verificationMethod = '',
+      String presenceMethod = '',
+      bool consentConfirmed = false,
+      bool originalDocumentSeen = false,
+      bool identityDetailsMatch = false,
+      bool photoMatch = false}) async {
+    final data = await _api
+        .patch('/members/$memberId/documents/$documentId/verification', {
+      'status': status,
+      'reason': reason.trim(),
+      'verificationMethod': verificationMethod,
+      'presenceMethod': presenceMethod,
+      'consentConfirmed': consentConfirmed,
+      'originalDocumentSeen': originalDocumentSeen,
+      'identityDetailsMatch': identityDetailsMatch,
+      'photoMatch': photoMatch,
+    });
+    return MemberDocument.fromJson(data);
   }
 
   Future<Member> member(String id) async =>
@@ -224,6 +294,7 @@ class AdminRepository {
     String paperApprovalReference = '',
     String paperApprovalApprovers = '',
     bool paperApprovedByChairperson = false,
+    bool paperApprovedByViceChairperson = false,
     bool paperApprovedBySecretary = false,
     bool paperApprovedByTreasurer = false,
     bool paperApprovedByCommittee = false,
@@ -236,6 +307,7 @@ class AdminRepository {
       if (paperApprovalApprovers.trim().isNotEmpty)
         'paperApprovalApprovers': paperApprovalApprovers.trim(),
       'paperApprovedByChairperson': paperApprovedByChairperson,
+      'paperApprovedByViceChairperson': paperApprovedByViceChairperson,
       'paperApprovedBySecretary': paperApprovedBySecretary,
       'paperApprovedByTreasurer': paperApprovedByTreasurer,
       'paperApprovedByCommittee': paperApprovedByCommittee,
@@ -316,6 +388,34 @@ class AdminRepository {
     return Loan.fromJson(data);
   }
 
+  Future<Loan> disburseLoan({required String loanId}) async =>
+      Loan.fromJson(await _api.post('/loans/$loanId/disburse', {
+        'channel': 'cash',
+        'idempotencyKey': 'staff-cash-$loanId',
+      }));
+
+  Future<void> assessLoanPenalty({
+    required String loanId,
+    required String reference,
+    required String reason,
+  }) async {
+    await _api.post('/loans/$loanId/servicing/penalties', {
+      'reference': reference.trim(),
+      'reason': reason.trim(),
+    });
+  }
+
+  Future<void> writeOffLoan({
+    required String loanId,
+    required String resolutionReference,
+    required String reason,
+  }) async {
+    await _api.post('/loans/$loanId/servicing/write-offs', {
+      'resolutionReference': resolutionReference.trim(),
+      'reason': reason.trim(),
+    });
+  }
+
   Future<List<LoanRepayment>> repayments(String loanId) async {
     final rows = await _api.getList('/loans/$loanId/repayments');
     return rows.map(LoanRepayment.fromJson).toList();
@@ -343,6 +443,25 @@ class AdminRepository {
     final rows = await _api.getList('/loans/$loanId/recoveries');
     return rows.map(LoanRecoveryCase.fromJson).toList();
   }
+
+  Future<List<LoanAppraisal>> loanAppraisals(String loanId) async {
+    final rows = await _api.getList('/loans/$loanId/appraisals');
+    return rows.map(LoanAppraisal.fromJson).toList();
+  }
+
+  Future<LoanAppraisal> createLoanAppraisal({
+    required String loanId,
+    required String recommendation,
+    required num recommendedAmount,
+    required int recommendedTermMonths,
+    required String notes,
+  }) async =>
+      LoanAppraisal.fromJson(await _api.post('/loans/$loanId/appraisals', {
+        'recommendation': recommendation,
+        'recommendedAmount': recommendedAmount,
+        'recommendedTermMonths': recommendedTermMonths,
+        'notes': notes.trim(),
+      }));
 
   Future<LoanRecoveryCase> openLoanRecovery({
     required String loanId,
@@ -375,14 +494,21 @@ class AdminRepository {
     return rows.map(FinancialTxn.fromJson).toList();
   }
 
-  Future<PageResult<FinancialTxn>> transactionsPage(
-      {String? search, required int page, int size = 25}) async {
+  Future<PageResult<FinancialTxn>> transactionsPage({
+    String? search,
+    String? category,
+    required int page,
+    int size = 25,
+  }) async {
+    final query = <String, dynamic>{};
+    if (search != null && search.trim().isNotEmpty) {
+      query['search'] = search.trim();
+    }
+    if (category != null && category.trim().isNotEmpty) {
+      query['category'] = category.trim();
+    }
     final r = await _api.getPage('/financial-transactions',
-        page: page,
-        size: size,
-        query: (search != null && search.trim().isNotEmpty)
-            ? {'search': search.trim()}
-            : null);
+        page: page, size: size, query: query.isEmpty ? null : query);
     return r.mapItems(FinancialTxn.fromJson);
   }
 
@@ -451,26 +577,6 @@ class AdminRepository {
     });
   }
 
-  Future<MobileMoneyPaymentRequest> requestMemberSavingsMobileMoney({
-    required String memberId,
-    required num amount,
-    required String payerPhone,
-    String? provider,
-  }) async {
-    final data = await _api.post(
-      '/integrations/mobile-money/payment-requests/staff',
-      {
-        'memberId': memberId,
-        'purpose': 'savings_deposit',
-        'amount': amount,
-        'payerPhone': payerPhone.trim(),
-        if (provider != null && provider.trim().isNotEmpty)
-          'provider': provider.trim(),
-      },
-    );
-    return MobileMoneyPaymentRequest.fromJson(data);
-  }
-
   Future<List<MemberFundBalance>> memberFundBalances() async {
     final rows = await _api.getList('/members/fund-balances');
     return rows.map(MemberFundBalance.fromJson).toList();
@@ -484,6 +590,11 @@ class AdminRepository {
   Future<SaccoProfile> updateSaccoProfile(
     String tenantId, {
     num? loanInterestRate,
+    int? loanMaxDsrPercent,
+    num? loanApprovalSingleMax,
+    num? loanApprovalDualMax,
+    String? loanInterestMethod,
+    num? loanPenaltyRate,
     String? logoDataUrl,
     String? savingsCyclePeriod,
     int? savingsCycleStartMonth,
@@ -492,9 +603,15 @@ class AdminRepository {
   }) async {
     final data = await _api.patch('/tenants/$tenantId/profile', {
       if (loanInterestRate != null) 'loanInterestRate': loanInterestRate,
+      if (loanMaxDsrPercent != null) 'loanMaxDsrPercent': loanMaxDsrPercent,
+      if (loanApprovalSingleMax != null)
+        'loanApprovalSingleMax': loanApprovalSingleMax,
+      if (loanApprovalDualMax != null)
+        'loanApprovalDualMax': loanApprovalDualMax,
+      if (loanInterestMethod != null) 'loanInterestMethod': loanInterestMethod,
+      if (loanPenaltyRate != null) 'loanPenaltyRate': loanPenaltyRate,
       if (logoDataUrl != null) 'logoDataUrl': logoDataUrl,
-      if (savingsCyclePeriod != null)
-        'savingsCyclePeriod': savingsCyclePeriod,
+      if (savingsCyclePeriod != null) 'savingsCyclePeriod': savingsCyclePeriod,
       if (savingsCycleStartMonth != null)
         'savingsCycleStartMonth': savingsCycleStartMonth,
       if (savingsCycleStartDay != null)
@@ -529,6 +646,7 @@ class AdminRepository {
 
   Future<FundType> updateFundType(
     String id, {
+    required String code,
     required String name,
     required String basis,
     required String description,
@@ -536,6 +654,7 @@ class AdminRepository {
     required int displayOrder,
   }) async {
     final data = await _api.patch('/fund-types/$id', {
+      'code': code.trim(),
       'name': name.trim(),
       'basis': basis.trim().toLowerCase(),
       'description': description.trim(),
@@ -543,6 +662,11 @@ class AdminRepository {
       'displayOrder': displayOrder,
     });
     return FundType.fromJson(data);
+  }
+
+  Future<List<SaccoOfficial>> saccoOfficials(String tenantId) async {
+    final rows = await _api.getList('/tenants/$tenantId/officials');
+    return rows.map(SaccoOfficial.fromJson).toList();
   }
 
   /// SACCO sources-of-funds register (capital). Requires finance-source:view.
@@ -695,84 +819,6 @@ class AdminRepository {
     return MemberSubscriptionSummary.fromJson(data);
   }
 
-  Future<MemberSubscription> recordMemberSubscriptionPayment(
-    String subscriptionId, {
-    required num amount,
-  }) async {
-    final data =
-        await _api.post('/member-subscriptions/$subscriptionId/payments', {
-      'amount': amount,
-      'method': 'cash',
-    });
-    return MemberSubscription.fromJson(data);
-  }
-
-  Future<void> recordBulkMemberSubscriptionPayment({
-    required num amount,
-    required List<String> subscriptionIds,
-  }) async {
-    await _api.post('/member-subscriptions/bulk-payments', {
-      'amount': amount,
-      'subscriptionIds': subscriptionIds,
-      'method': 'cash',
-    });
-  }
-
-  Future<MobileMoneyPaymentRequest> requestMemberDuesMobileMoney({
-    required String memberId,
-    required String subscriptionId,
-    required String payerPhone,
-    String? provider,
-  }) async {
-    final data = await _api.post(
-      '/integrations/mobile-money/payment-requests/staff',
-      {
-        'memberId': memberId,
-        'subscriptionId': subscriptionId,
-        'purpose': 'membership_dues',
-        'amount': 1,
-        'payerPhone': payerPhone.trim(),
-        if (provider != null && provider.trim().isNotEmpty)
-          'provider': provider.trim(),
-      },
-    );
-    return MobileMoneyPaymentRequest.fromJson(data);
-  }
-
-  Future<MobileMoneyPaymentRequest> requestSaccoSubscriptionMobileMoney({
-    required num amount,
-    required String payerPhone,
-    String? provider,
-  }) async {
-    final data = await _api.post(
-      '/integrations/mobile-money/subscription-payment-requests/staff',
-      {
-        'amount': amount,
-        'payerPhone': payerPhone.trim(),
-        if (provider != null && provider.trim().isNotEmpty)
-          'provider': provider.trim(),
-      },
-    );
-    return MobileMoneyPaymentRequest.fromJson(data);
-  }
-
-  Future<MobileMoneyPaymentRequest> requestSmsTopUpMobileMoney({
-    required int smsCount,
-    required String payerPhone,
-    String? provider,
-  }) async {
-    final data = await _api.post(
-      '/integrations/mobile-money/sms-payment-requests/staff',
-      {
-        'smsCount': smsCount,
-        'payerPhone': payerPhone.trim(),
-        if (provider != null && provider.trim().isNotEmpty)
-          'provider': provider.trim(),
-      },
-    );
-    return MobileMoneyPaymentRequest.fromJson(data);
-  }
-
   /// Number of members who would receive an all-members SMS broadcast (those
   /// with a phone number). Lets the SMS composer estimate cost without loading
   /// every member.
@@ -789,20 +835,32 @@ class AdminRepository {
     String title = 'SACCO message',
     List<String> memberIds = const [],
     String mode = 'custom',
-    DateTime? scheduledAt,
+    List<DateTime> scheduledTimes = const [],
+    bool sendEmail = false,
   }) async {
     final data = await _api.post('/notifications/messages/sms', {
       'title': title.trim().isEmpty ? 'SACCO message' : title.trim(),
       'body': message.trim(),
       if (memberIds.isNotEmpty) 'memberIds': memberIds,
       'mode': mode,
-      if (scheduledAt != null) 'scheduledAt': scheduledAt.toUtc().toIso8601String(),
+      'sendEmail': sendEmail,
+      if (scheduledTimes.isNotEmpty)
+        'scheduledAtList': scheduledTimes
+            .map((value) => value.toUtc().toIso8601String())
+            .toList(),
     });
+    final schedules = data['schedules'];
+    final firstSchedule = schedules is List && schedules.isNotEmpty
+        ? schedules.first as Map<String, dynamic>
+        : const <String, dynamic>{};
+    final scheduleCount = _intValue(data['scheduleCount']);
     return SmsBroadcastResult(
-      scheduled: data['scheduledAt'] != null,
+      scheduled: scheduleCount > 0 || data['scheduledAt'] != null,
       smsBalance: _intValue(data['smsBalance']),
       creditsUsed: _intValue(data['smsCreditsUsed']),
-      scheduleId: '${data['id'] ?? ''}',
+      scheduleId: '${data['id'] ?? firstSchedule['id'] ?? ''}',
+      scheduleCount: scheduleCount,
+      emailRecipients: _intValue(data['emailRecipients']),
     );
   }
 
@@ -824,28 +882,6 @@ class AdminRepository {
   Future<List<SubscriptionPackage>> packages() async {
     final rows = await _api.getList('/subscription-packages');
     return rows.map(SubscriptionPackage.fromJson).toList();
-  }
-
-  /// Pay the SACCO's own subscription. With [memberSlots] set it tops up that
-  /// many member slots (per-member pricing); with [amount] set it pays that
-  /// amount; otherwise it settles the full outstanding balance.
-  Future<Subscription> paySubscription(
-    String subscriptionId, {
-    num? amount,
-    int? memberSlots,
-  }) async {
-    final body = <String, dynamic>{'channel': 'mobile_money'};
-    if (memberSlots != null && memberSlots > 0) {
-      body['paymentMode'] = 'per_member';
-      body['memberSlots'] = memberSlots;
-    } else if (amount != null && amount > 0) {
-      body['amount'] = amount;
-    }
-    final result =
-        await _api.post('/subscriptions/$subscriptionId/self-payments', body);
-    final sub = result['subscription'];
-    if (sub is Map<String, dynamic>) return Subscription.fromJson(sub);
-    throw ApiException('Payment did not return an updated subscription.');
   }
 
   Future<List<AppNotification>> notificationsFeed({String? search}) async {
@@ -913,6 +949,41 @@ class AdminRepository {
     final data = await _api.get('/reconciliation');
     return ReconciliationReport.fromJson(data);
   }
+
+  Future<ReconciliationStatementLine> createStatementLine({
+    required String channel,
+    required num amount,
+    required String externalReference,
+    required DateTime statementDate,
+    String description = '',
+  }) async =>
+      ReconciliationStatementLine.fromJson(
+        await _api.post('/statement-lines', {
+          'channel': channel,
+          'amount': amount,
+          'externalReference': externalReference.trim(),
+          'description': description.trim(),
+          'statementDate': statementDate.toIso8601String().split('T').first,
+        }),
+      );
+
+  Future<int> importStatementLines(List<Map<String, dynamic>> lines) async {
+    final response =
+        await _api.post('/statement-lines/batch', {'lines': lines});
+    final imported = response['imported'];
+    return imported is List ? imported.length : 0;
+  }
+
+  Future<ReconciliationStatementLine> assignStatementLineCollectionAccount(
+    String statementLineId,
+    String? collectionAccountId,
+  ) async =>
+      ReconciliationStatementLine.fromJson(
+        await _api.patch(
+          '/statement-lines/$statementLineId/collection-account',
+          {'collectionAccountId': collectionAccountId},
+        ),
+      );
 
   Future<RegulatoryReport> regulatoryReport() async {
     final data = await _api.get('/regulatory-report');
@@ -1010,6 +1081,17 @@ class AdminRepository {
     });
   }
 
+  /// Pay an approved welfare claim (accounting:post / treasurer).
+  Future<WelfareClaim> payWelfareClaim({
+    required String id,
+    required String channel,
+  }) async {
+    final data = await _api.post('/welfare-claims/$id/payment', {
+      'channel': channel,
+    });
+    return WelfareClaim.fromJson(data);
+  }
+
   Future<PageResult<WelfareClaim>> welfareClaimsPage(
       {String? status, required int page, int size = 25}) async {
     final r = await _api.getPage('/welfare-claims',
@@ -1023,6 +1105,28 @@ class AdminRepository {
   Future<List<SavingsTransfer>> savingsTransfers() async {
     final rows = await _api.getList('/savings-transfers');
     return rows.map(SavingsTransfer.fromJson).toList();
+  }
+
+  Future<SavingsTransfer> createFundTransfer({
+    required String memberId,
+    required String sourceFundCode,
+    required String destinationFundCode,
+    required num amount,
+    required String reason,
+    String? authorizationReference,
+  }) async {
+    final data = await _api.post('/savings-transfers', {
+      'sourceMemberId': memberId,
+      'sourceFundCode': sourceFundCode,
+      'amount': amount,
+      'destinationType': 'own_fund',
+      'destinationFundCode': destinationFundCode,
+      'reason': reason.trim(),
+      if (authorizationReference != null &&
+          authorizationReference.trim().isNotEmpty)
+        'authorizationReference': authorizationReference.trim(),
+    });
+    return SavingsTransfer.fromJson(data);
   }
 
   Future<void> decideSavingsTransfer(String id, String status,
@@ -1045,6 +1149,7 @@ class AdminRepository {
     DateTime? scheduledAt,
     required String status,
     String? minutes,
+    required String chairMemberId,
   }) async {
     final data = await _api.post('/governance-meetings', {
       'title': title.trim(),
@@ -1053,6 +1158,7 @@ class AdminRepository {
         'scheduledAt': scheduledAt.toUtc().toIso8601String(),
       'status': status,
       'minutes': minutes ?? '',
+      'chairMemberId': chairMemberId,
     });
     return GovernanceMeeting.fromJson(data);
   }
@@ -1065,6 +1171,7 @@ class AdminRepository {
     DateTime? scheduledAt,
     required String status,
     String? minutes,
+    required String chairMemberId,
   }) async {
     final data = await _api.patch('/governance-meetings/$id', {
       'title': title.trim(),
@@ -1073,8 +1180,56 @@ class AdminRepository {
         'scheduledAt': scheduledAt.toUtc().toIso8601String(),
       'status': status,
       'minutes': minutes ?? '',
+      'chairMemberId': chairMemberId,
     });
     return GovernanceMeeting.fromJson(data);
+  }
+
+  Future<GovernanceResolution> createGovernanceResolution({
+    required String meetingId,
+    required String title,
+    required String decision,
+    required String ownerName,
+    required String ownerTitle,
+    DateTime? dueDate,
+    required String status,
+  }) async {
+    final data =
+        await _api.post('/governance-meetings/$meetingId/resolutions', {
+      'title': title.trim(),
+      'decision': decision.trim(),
+      'ownerName': ownerName.trim(),
+      'ownerTitle': ownerTitle.trim(),
+      if (dueDate != null)
+        'dueDate': dueDate.toIso8601String().split('T').first,
+      'status': status,
+    });
+    return GovernanceResolution.fromJson(data);
+  }
+
+  Future<GovernanceResolution> updateGovernanceResolution({
+    required String meetingId,
+    required String resolutionId,
+    required String title,
+    required String decision,
+    required String ownerName,
+    required String ownerTitle,
+    DateTime? dueDate,
+    required String status,
+  }) async {
+    final data = await _api.patch(
+      '/governance-meetings/$meetingId/resolutions/$resolutionId',
+      {
+        'title': title.trim(),
+        'decision': decision.trim(),
+        'ownerName': ownerName.trim(),
+        'ownerTitle': ownerTitle.trim(),
+        if (dueDate != null)
+          'dueDate': dueDate.toIso8601String().split('T').first,
+        'status': status,
+      },
+    );
+    return GovernanceResolution.fromJson(data);
   }
 
   Future<List<AuditEvent>> auditEvents({String? search}) async {
@@ -1090,8 +1245,7 @@ class AdminRepository {
     return rows.map(FinancialProduct.fromJson).toList();
   }
 
-  /// Create a savings/loan product against a configured fund type.
-  /// [productType] is the fund code (savings, shares, welfare or a custom fund).
+  /// Create a product under a fixed Savings, Shares or Welfare source.
   Future<FinancialProduct> createFinancialProduct({
     required String productType,
     required String code,
@@ -1109,6 +1263,10 @@ class AdminRepository {
       if (interestRate != null) 'interestRate': interestRate,
     });
     return FinancialProduct.fromJson(data);
+  }
+
+  Future<void> confirmFinancialProductSetup() async {
+    await _api.post('/financial-products/confirm-setup', const {});
   }
 
   /// Update an existing product's name, amounts, interest and status.
@@ -1342,4 +1500,281 @@ class AdminRepository {
         DateTime.tryParse(l.disbursedAt) ?? DateTime.tryParse(l.createdAt);
     return d?.toLocal().year;
   }
+
+  Future<List<BankAccountSubmission>> bankAccountSubmissions() async =>
+      (await _api.getList('/sacco-payment-accounts'))
+          .where((row) => '${row['channel']}' == 'bank')
+          .map(BankAccountSubmission.fromJson)
+          .toList();
+
+  Future<BankAccountSubmission> createBankAccountSubmission({
+    required String accountName,
+    required String accountNumber,
+    required String bankName,
+    required String branch,
+  }) async =>
+      BankAccountSubmission.fromJson(
+        await _api.post('/sacco-payment-accounts', {
+          'channel': 'bank',
+          'accountName': accountName.trim(),
+          'accountNumber': accountNumber.trim(),
+          'bankName': bankName.trim(),
+          'branch': branch.trim(),
+          'active': true,
+        }),
+      );
+
+  Future<BankAccountSubmission> submitBankDocument({
+    required String accountId,
+    required Uint8List bytes,
+    required String filename,
+    required String contentType,
+  }) async =>
+      BankAccountSubmission.fromJson(
+        await _api.postFile(
+          '/sacco-payment-accounts/$accountId/bank-document',
+          bytes: bytes,
+          filename: filename,
+          contentType: contentType,
+        ),
+      );
+
+  Future<DocumentBytes> bankDocumentContent(String accountId) =>
+      _api.getBytes('/sacco-payment-accounts/$accountId/bank-document');
+
+  Future<List<OrganizationKycDocument>> organizationKycDocuments() async =>
+      (await _api.getList('/tenant-kyc-documents'))
+          .map(OrganizationKycDocument.fromJson)
+          .toList();
+
+  Future<OrganizationKycReadiness> organizationKycReadiness() async =>
+      OrganizationKycReadiness.fromJson(
+        await _api.get('/tenant-kyc-documents/readiness'),
+      );
+
+  Future<DocumentBytes> organizationKycDocumentContent(String documentId) =>
+      _api.getBytes('/tenant-kyc-documents/$documentId/content');
+
+  Future<OrganizationKycDocument> submitOrganizationKycDocument({
+    required String documentType,
+    required Uint8List bytes,
+    required String filename,
+    required String contentType,
+    String certificateNumber = '',
+    String issuingAuthority = '',
+    String issueDate = '',
+    String expiryDate = '',
+  }) async =>
+      OrganizationKycDocument.fromJson(
+        await _api.postFile(
+          '/tenant-kyc-documents?documentType=$documentType',
+          bytes: bytes,
+          filename: filename,
+          contentType: contentType,
+          fields: {
+            if (certificateNumber.trim().isNotEmpty)
+              'certificateNumber': certificateNumber.trim(),
+            if (issuingAuthority.trim().isNotEmpty)
+              'issuingAuthority': issuingAuthority.trim(),
+            if (issueDate.trim().isNotEmpty) 'issueDate': issueDate.trim(),
+            if (expiryDate.trim().isNotEmpty) 'expiryDate': expiryDate.trim(),
+          },
+        ),
+      );
+
+  Future<List<AccountingPeriodRecord>> accountingPeriods() async =>
+      (await _api.getList('/accounting-periods'))
+          .map(AccountingPeriodRecord.fromJson)
+          .toList();
+
+  Future<AccountingPeriodRecord> createAccountingPeriod(String period) async =>
+      AccountingPeriodRecord.fromJson(
+        await _api.post('/accounting-periods', {'period': period.trim()}),
+      );
+
+  Future<AccountingPeriodRecord> setAccountingPeriodStatus({
+    required String id,
+    required String status,
+  }) async =>
+      AccountingPeriodRecord.fromJson(
+        await _api.patch('/accounting-periods/$id/status', {'status': status}),
+      );
+
+  Future<List<FixedAssetRecord>> fixedAssets() async =>
+      (await _api.getList('/assets')).map(FixedAssetRecord.fromJson).toList();
+
+  Future<List<FixedAssetLifecycleEvent>> fixedAssetLifecycle(
+          String assetId) async =>
+      (await _api.getList('/assets/$assetId/lifecycle'))
+          .map(FixedAssetLifecycleEvent.fromJson)
+          .toList();
+
+  Future<FixedAssetRecord> createFixedAsset({
+    required String name,
+    required String category,
+    required num cost,
+    required num salvageValue,
+    required int usefulLifeMonths,
+    required String purchaseDate,
+    required String channel,
+    required String reference,
+    required String location,
+  }) async =>
+      FixedAssetRecord.fromJson(await _api.post('/assets', {
+        'name': name.trim(),
+        'category': category,
+        'assetAccountCode': '1300',
+        'cost': cost,
+        'salvageValue': salvageValue,
+        'usefulLifeMonths': usefulLifeMonths,
+        'purchaseDate': purchaseDate,
+        'depreciationStartDate': '${purchaseDate.substring(0, 7)}-01',
+        'channel': channel,
+        if (reference.trim().isNotEmpty) 'reference': reference.trim(),
+        if (location.trim().isNotEmpty) 'location': location.trim(),
+      }));
+
+  Future<FixedAssetRecord> updateFixedAssetLifecycle({
+    required String assetId,
+    required String action,
+    num? amount,
+    String? effectiveDate,
+    String? channel,
+    required String idempotencyKey,
+    String? location,
+    String? custodianUserId,
+    String? notes,
+  }) async =>
+      FixedAssetRecord.fromJson(
+        await _api.patch('/assets/$assetId/lifecycle', {
+          'action': action,
+          if (amount != null) 'amount': amount,
+          if (effectiveDate != null && effectiveDate.isNotEmpty)
+            'effectiveDate': effectiveDate,
+          if (channel != null && channel.isNotEmpty) 'channel': channel,
+          'idempotencyKey': idempotencyKey,
+          if (location != null && location.trim().isNotEmpty)
+            'location': location.trim(),
+          if (custodianUserId != null && custodianUserId.trim().isNotEmpty)
+            'custodianUserId': custodianUserId.trim(),
+          if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+        }),
+      );
+
+  Future<MigrationTemplate> migrationTemplate(String path) async =>
+      MigrationTemplate.fromJson(await _api.get(path));
+
+  Future<MigrationImportResult> runMigrationImport({
+    required String path,
+    required List<Map<String, dynamic>> rows,
+    required bool dryRun,
+  }) async =>
+      MigrationImportResult.fromJson(await _api.post(path, {
+        'dryRun': dryRun,
+        'rows': rows,
+      }));
+
+  Future<FundDepositReport> fundDepositReport() async =>
+      FundDepositReport.fromJson(await _api.get('/reports/fund-deposits'));
+}
+
+class OrganizationKycDocument {
+  const OrganizationKycDocument({
+    required this.id,
+    required this.documentType,
+    required this.originalName,
+    required this.verificationStatus,
+    required this.reviewReason,
+    required this.certificateNumber,
+    required this.issuingAuthority,
+    required this.issueDate,
+    required this.expiryDate,
+    required this.supersededByDocumentId,
+    required this.expired,
+  });
+
+  final String id;
+  final String documentType;
+  final String originalName;
+  final String verificationStatus;
+  final String reviewReason;
+  final String certificateNumber;
+  final String issuingAuthority;
+  final String issueDate;
+  final String expiryDate;
+  final String supersededByDocumentId;
+  final bool expired;
+
+  factory OrganizationKycDocument.fromJson(Map<String, dynamic> json) =>
+      OrganizationKycDocument(
+        id: '${json['id'] ?? ''}',
+        documentType: '${json['documentType'] ?? ''}',
+        originalName: '${json['originalName'] ?? ''}',
+        verificationStatus: '${json['verificationStatus'] ?? 'pending_review'}',
+        reviewReason: '${json['reviewReason'] ?? ''}',
+        certificateNumber: '${json['certificateNumber'] ?? ''}',
+        issuingAuthority: '${json['issuingAuthority'] ?? ''}',
+        issueDate: '${json['issueDate'] ?? ''}',
+        expiryDate: '${json['expiryDate'] ?? ''}',
+        supersededByDocumentId: '${json['supersededByDocumentId'] ?? ''}',
+        expired: json['expired'] == true,
+      );
+}
+
+class OrganizationKycReadiness {
+  const OrganizationKycReadiness({
+    required this.ready,
+    required this.missingRequirements,
+  });
+
+  final bool ready;
+  final List<String> missingRequirements;
+
+  factory OrganizationKycReadiness.fromJson(Map<String, dynamic> json) =>
+      OrganizationKycReadiness(
+        ready: json['ready'] == true,
+        missingRequirements: (json['missingRequirements'] as List? ?? const [])
+            .map((item) => '$item')
+            .toList(),
+      );
+}
+
+class BankAccountSubmission {
+  const BankAccountSubmission({
+    required this.id,
+    required this.accountName,
+    required this.accountNumber,
+    required this.bankName,
+    required this.branch,
+    required this.verificationStatus,
+    required this.bankDocumentPresent,
+    required this.bankDocumentOriginalName,
+    required this.reviewReason,
+    required this.active,
+  });
+
+  final String id;
+  final String accountName;
+  final String accountNumber;
+  final String bankName;
+  final String branch;
+  final String verificationStatus;
+  final bool bankDocumentPresent;
+  final String bankDocumentOriginalName;
+  final String reviewReason;
+  final bool active;
+
+  factory BankAccountSubmission.fromJson(Map<String, dynamic> json) =>
+      BankAccountSubmission(
+        id: '${json['id'] ?? ''}',
+        accountName: '${json['accountName'] ?? ''}',
+        accountNumber: '${json['accountNumber'] ?? ''}',
+        bankName: '${json['bankName'] ?? ''}',
+        branch: '${json['branch'] ?? ''}',
+        verificationStatus: '${json['verificationStatus'] ?? 'not_submitted'}',
+        bankDocumentPresent: json['bankDocumentPresent'] == true,
+        bankDocumentOriginalName: '${json['bankDocumentOriginalName'] ?? ''}',
+        reviewReason: '${json['reviewReason'] ?? ''}',
+        active: json['active'] != false,
+      );
 }

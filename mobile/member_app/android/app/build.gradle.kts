@@ -6,6 +6,27 @@ plugins {
 }
 
 android {
+    val releaseStoreFilePath = providers.gradleProperty("TEREKA_MEMBER_UPLOAD_STORE_FILE").orNull
+        ?: System.getenv("TEREKA_MEMBER_UPLOAD_STORE_FILE")
+    val releaseStorePassword = providers.gradleProperty("TEREKA_MEMBER_UPLOAD_STORE_PASSWORD").orNull
+        ?: System.getenv("TEREKA_MEMBER_UPLOAD_STORE_PASSWORD")
+    val releaseKeyAlias = providers.gradleProperty("TEREKA_MEMBER_UPLOAD_KEY_ALIAS").orNull
+        ?: System.getenv("TEREKA_MEMBER_UPLOAD_KEY_ALIAS")
+    val releaseKeyPassword = providers.gradleProperty("TEREKA_MEMBER_UPLOAD_KEY_PASSWORD").orNull
+        ?: System.getenv("TEREKA_MEMBER_UPLOAD_KEY_PASSWORD")
+    val hasReleaseSigning = listOf(
+        releaseStoreFilePath,
+        releaseStorePassword,
+        releaseKeyAlias,
+        releaseKeyPassword,
+    ).all { !it.isNullOrBlank() }
+    val releaseRequested = gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }
+    if (releaseRequested && !hasReleaseSigning) {
+        throw org.gradle.api.GradleException(
+            "Member release signing is required. Configure all TEREKA_MEMBER_UPLOAD_* variables; debug signing is forbidden for release builds."
+        )
+    }
+
     namespace = "com.methaltech.sacco_member_app"
     packaging {
         resources {
@@ -53,11 +74,20 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        create("release") {
+            if (!releaseStoreFilePath.isNullOrBlank()) {
+                storeFile = file(releaseStoreFilePath)
+            }
+            storePassword = releaseStorePassword
+            keyAlias = releaseKeyAlias
+            keyPassword = releaseKeyPassword
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 }

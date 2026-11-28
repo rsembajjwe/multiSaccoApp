@@ -10,7 +10,8 @@ import '../../providers.dart';
 
 /// The full repayment schedule (amortization) for a loan.
 class LoanScheduleScreen extends ConsumerWidget {
-  const LoanScheduleScreen({super.key, required this.loanId, required this.product});
+  const LoanScheduleScreen(
+      {super.key, required this.loanId, required this.product});
   final String loanId;
   final String product;
 
@@ -30,7 +31,8 @@ class LoanScheduleScreen extends ConsumerWidget {
           if (rows.isEmpty) {
             return const EmptyState(
                 icon: Icons.event_note_outlined,
-                message: 'No repayment schedule has been generated for this loan.');
+                message:
+                    'No repayment schedule has been generated for this loan.');
           }
           final paid = rows.where((r) => r.isPaid).length;
           final overdue = rows.where((r) => r.isOverdue).length;

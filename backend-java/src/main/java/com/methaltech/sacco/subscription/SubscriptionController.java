@@ -272,7 +272,6 @@ class SubscriptionController {
      * the same payment application logic as the platform recording endpoint. The caller must own
      * the subscription's tenant and hold tenants:manage (platform admins may act for any tenant).
      */
-    @PostMapping("/api/v1/subscriptions/{subscriptionId}/self-payments")
     ResponseEntity<?> paySubscriptionSelf(
             @RequestHeader(name = "Authorization", required = false) String authorization,
             @PathVariable String subscriptionId,
@@ -296,7 +295,6 @@ class SubscriptionController {
                         .body(ApiErrorResponse.of(404, "SUBSCRIPTION_NOT_FOUND", "Subscription not found.")));
     }
 
-    @PostMapping("/api/v1/integrations/mobile-money/subscription-callback")
     ResponseEntity<?> receiveSubscriptionCallback(
             @Valid @RequestBody SubscriptionPaymentCallbackRequest body,
             HttpServletRequest request) {

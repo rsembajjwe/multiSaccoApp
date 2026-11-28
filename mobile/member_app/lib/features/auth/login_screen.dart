@@ -64,6 +64,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             password: _password.text,
           );
       sessionExpiredNotifier.value = false;
+      subscriptionPaymentRequiredNotifier.value = false;
       final subscription =
           await ref.read(memberRepositoryProvider).membership();
       if (mounted) context.go(_destination(subscription));

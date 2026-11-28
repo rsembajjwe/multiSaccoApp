@@ -7,17 +7,18 @@ class AppTheme {
   AppTheme._();
 
   static const Color seed = Color(0xFF3730A3); // indigo — admin accent
-  static const double radius = 16;
+  static const double radius = 18;
 
   static ThemeData light() => _build(Brightness.light);
   static ThemeData dark() => _build(Brightness.dark);
 
   static ThemeData _build(Brightness brightness) {
     final isLight = brightness == Brightness.light;
-    final scheme = ColorScheme.fromSeed(seedColor: seed, brightness: brightness);
+    final scheme =
+        ColorScheme.fromSeed(seedColor: seed, brightness: brightness);
     final scaffold =
-        isLight ? const Color(0xFFF4F5F8) : const Color(0xFF0F1017);
-    final cardColor = isLight ? Colors.white : scheme.surfaceContainerHigh;
+        isLight ? const Color(0xFFF7F8FC) : const Color(0xFF0B0D14);
+    final cardColor = isLight ? Colors.white : const Color(0xFF151821);
     final base = ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
@@ -40,14 +41,16 @@ class AppTheme {
         ),
       ),
       cardTheme: CardThemeData(
-        elevation: 0,
+        elevation: isLight ? 0.5 : 0,
+        shadowColor: Colors.black.withValues(alpha: 0.08),
         margin: EdgeInsets.zero,
         color: cardColor,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(radius),
           side: BorderSide(
-            color: scheme.outlineVariant.withValues(alpha: isLight ? 0.7 : 0.35),
+            color:
+                scheme.outlineVariant.withValues(alpha: isLight ? 0.5 : 0.22),
           ),
         ),
       ),
@@ -55,11 +58,11 @@ class AppTheme {
         backgroundColor: isLight ? Colors.white : scheme.surfaceContainer,
         surfaceTintColor: Colors.transparent,
         indicatorColor: scheme.primaryContainer,
-        elevation: 3,
-        height: 66,
+        elevation: 1,
+        height: 64,
         labelTextStyle: WidgetStateProperty.resolveWith(
           (states) => TextStyle(
-            fontSize: 11,
+            fontSize: 10.5,
             fontWeight: states.contains(WidgetState.selected)
                 ? FontWeight.w700
                 : FontWeight.w500,

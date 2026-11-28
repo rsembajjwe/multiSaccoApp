@@ -10,5 +10,7 @@ public interface SaccoPaymentAccountRepository extends JpaRepository<SaccoPaymen
 
     List<SaccoPaymentAccount> findByTenantIdAndActiveTrueOrderByChannelAscCreatedAtAsc(String tenantId);
 
+    List<SaccoPaymentAccount> findByTenantIdInAndActiveTrueOrderByTenantIdAscCreatedAtAsc(List<String> tenantIds);
+
     Optional<SaccoPaymentAccount> findByIdAndTenantId(String id, String tenantId);
 }

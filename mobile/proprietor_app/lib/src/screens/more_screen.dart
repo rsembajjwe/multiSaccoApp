@@ -11,8 +11,10 @@ import 'billing_administration_screen.dart';
 import 'sms_broadcast_screen.dart';
 import 'notification_operations_screen.dart';
 import 'payment_operations_screen.dart';
+import 'platform_kyc_screen.dart';
 import 'security_operations_screen.dart';
 import 'fleet_operations_screen.dart';
+import 'wallet_settings_screen.dart';
 
 class MoreScreen extends ConsumerWidget {
   const MoreScreen({super.key, required this.session});
@@ -50,6 +52,20 @@ class MoreScreen extends ConsumerWidget {
             title: 'Business reports',
             subtitle: 'Revenue, collections and portfolio exposure',
             page: AdvancedReportsScreen(session: session),
+          ),
+        if (session.can('tenants:view') && session.can('members:view'))
+          const _Link(
+            icon: Icons.fact_check_outlined,
+            title: 'SACCO & member KYC',
+            subtitle: 'Know every registered group and its verified members',
+            page: PlatformKycScreen(),
+          ),
+        if (session.can('subscriptions:view'))
+          _Link(
+            icon: Icons.account_balance_wallet_outlined,
+            title: 'Pesapal merchant verification',
+            subtitle: 'Gateway credentials and proprietor payment onboarding',
+            page: WalletSettingsScreen(session: session),
           ),
         if (session.can('subscriptions:view'))
           _Link(
@@ -124,9 +140,9 @@ class MoreScreen extends ConsumerWidget {
       builder: (_) => _ProprietorContactSheet(session: session),
     );
     if (updated == true && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Contact details updated.')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Contact details updated.')));
     }
   }
 }
@@ -143,10 +159,12 @@ class _ProprietorContactSheet extends ConsumerStatefulWidget {
 
 class _ProprietorContactSheetState
     extends ConsumerState<_ProprietorContactSheet> {
-  late final TextEditingController _email =
-      TextEditingController(text: widget.session.email);
-  late final TextEditingController _phone =
-      TextEditingController(text: widget.session.phone);
+  late final TextEditingController _email = TextEditingController(
+    text: widget.session.email,
+  );
+  late final TextEditingController _phone = TextEditingController(
+    text: widget.session.phone,
+  );
   bool _saving = false;
   String? _error;
 
@@ -182,51 +200,53 @@ class _ProprietorContactSheetState
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          20,
-          20,
-          MediaQuery.viewInsetsOf(context).bottom + 20,
+    padding: EdgeInsets.fromLTRB(
+      20,
+      20,
+      20,
+      MediaQuery.viewInsetsOf(context).bottom + 20,
+    ),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'Edit contact details',
+          style: Theme.of(context).textTheme.titleMedium,
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text('Edit contact details',
-                style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 16),
-            TextField(
-              controller: _email,
-              keyboardType: TextInputType.emailAddress,
-              decoration: const InputDecoration(labelText: 'Email address'),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _phone,
-              keyboardType: TextInputType.phone,
-              decoration:
-                  const InputDecoration(labelText: 'Telephone number'),
-            ),
-            if (_error != null) ...[
-              const SizedBox(height: 10),
-              Text(_error!,
-                  style: TextStyle(
-                      color: Theme.of(context).colorScheme.error)),
-            ],
-            const SizedBox(height: 16),
-            FilledButton(
-              onPressed: _saving ? null : _save,
-              child: _saving
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Text('Save changes'),
-            ),
-          ],
+        const SizedBox(height: 16),
+        TextField(
+          controller: _email,
+          keyboardType: TextInputType.emailAddress,
+          decoration: const InputDecoration(labelText: 'Email address'),
         ),
-      );
+        const SizedBox(height: 12),
+        TextField(
+          controller: _phone,
+          keyboardType: TextInputType.phone,
+          decoration: const InputDecoration(labelText: 'Telephone number'),
+        ),
+        if (_error != null) ...[
+          const SizedBox(height: 10),
+          Text(
+            _error!,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        ],
+        const SizedBox(height: 16),
+        FilledButton(
+          onPressed: _saving ? null : _save,
+          child: _saving
+              ? const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('Save changes'),
+        ),
+      ],
+    ),
+  );
 }
 
 class _Link extends StatelessWidget {

@@ -11,7 +11,7 @@ The production backend path is Java/Spring Boot in `backend-java`. The Node serv
 - Subscription packages, invoices, and payment activation.
 - Tiered annual subscription billing, with UGX 5,000/member for SACCOs up to 250 members and fixed tiers above that.
 - Tenant switching with tenant-scoped demo data.
-- Branch-aware member registration and KYC statuses.
+- Platform KYC oversight requiring each SACCO's independently verified registration certificate and bylaws, four leaders with reachable contacts, and a confirmed active bank account in the SACCO name backed by a bank confirmation letter or statement. Member checks require a name, National ID or passport evidence, and telephone or email.
 - Savings, shares, and welfare transaction posting.
 - Maker-checker approval queue.
 - Loan application and appraisal queue.
@@ -20,6 +20,11 @@ The production backend path is Java/Spring Boot in `backend-java`. The Node serv
 - Member login with balance viewing.
 - Email or SMS password reset in every mobile app; staff SMS resets debit the SACCO wallet while member SMS resets debit the member's personal wallet.
 - Member-owned prepaid SMS credits with mobile-money top-up and privacy-preserving selection of phone contacts for personal bulk SMS.
+- Proprietor-recorded, receipt-referenced cash SMS purchases for both SACCO and active member wallets.
+- Audited proprietor grants for a 30-day free month or a custom 1-365 day access extension for a SACCO or active member without recording false payment revenue.
+- Pesapal-only proprietor wallet settings with encrypted merchant credentials, sandbox/live environments, IPN readiness, callback configuration, and consolidated SMS wallet policy access.
+- Pesapal setup and integration boundary: `docs/pesapal-proprietor-wallet.md`.
+- Dedicated responsive billing portal at `/portal` for proprietor, SACCO and member accounts. The portal owns subscription and SMS-credit checkout; mobile apps show status only and do not open an embedded or external checkout.
 - Reports, compliance snapshot, and audit trail.
 - Proprietor SMS broadcasts to all or selected SACCO leadership, restricted to verified telephone numbers and fully delivery-audited.
 - Proprietor SMS inventory management with live AfroSMS monetary balance, configurable supply cost and SACCO selling rate, customer-credit liability tracking, margin reporting, and low-stock/overcommitment warnings.
@@ -118,13 +123,19 @@ For hosted staging setup, use [docs/staging-environment.md](docs/staging-environ
 
 SMS, email, and mobile-money provider IDs are environment-managed through `SACCO_SMS_PROVIDER`, `SACCO_EMAIL_PROVIDER`, and `SACCO_MOBILE_MONEY_PROVIDER`. SMS can run through `afrosms`, email through `gmail_smtp`, and mobile-money collections through `mtn_momo`, `airtel_money`, or `mpesa_daraja` when the matching provider credentials are configured; demo values remain the default for local development. The production profile enables `SACCO_PRODUCTION_READINESS_ENABLED=true` by default so startup fails fast if real provider settings are missing.
 
-Staff onboarding is provider-backed. The administrator selects email or SMS, the backend generates and sends a temporary password, and no full session is issued until the recipient replaces it. Successful use of the delivered credential verifies the selected contact. To execute the one-time two-SACCO reseed, start the backend once with `SACCO_TWO_SACCO_RESEED_ENABLED=true`; the reseed is database-tracked and will not repeat after completion.
+SACCO mobile-money payment initiation is temporarily disabled by default while provider configuration is completed. Keep `SACCO_MOBILE_MONEY_PAYMENTS_ENABLED=false`; enabling it later requires an explicit environment override and SACCO collection activation. Provider callbacks remain available for safe reconciliation of any in-flight requests. SACCO fund posting is restricted to users assigned the tenant Treasurer role.
+
+Staff onboarding is provider-backed. The administrator selects email or SMS, the backend generates and sends a temporary password, and no full session is issued until the recipient replaces it. Successful use of the delivered credential verifies the selected contact. Linking or activating staff never changes membership status implicitly; activate the member separately first. To execute the one-time two-SACCO reseed, both `SACCO_TWO_SACCO_RESEED_ENABLED=true` and `SACCO_TWO_SACCO_RESEED_CONFIRMATION=PURGE_ALL_BUT_TWO_SACCOS` are required; the reseed is database-tracked and will not repeat after completion.
 
 If a SACCO official does not receive the original invitation, a proprietor can open **Manage SACCO** and resend a newly generated temporary password by email or SMS. Resending is limited to assigned officials who have not completed first login; the previous temporary password is invalidated only when the replacement delivery succeeds.
 
 Staff and members can sign in with either their registered email address or phone number. Ugandan phone numbers are stored in international format such as `+256700123456`; login also accepts equivalent `0700123456` and `256700123456` formats for compatibility with existing records. Proprietors can view each assigned official's email and phone under **Manage SACCO**.
 
 Secrets and provider credentials must stay outside Git. Use [docs/secrets-management.md](docs/secrets-management.md) for the storage and rotation runbook. `npm.cmd run check` includes a secrets-management contract check that scans deployment example files for real-looking secret values.
+
+Before entering any real member, KYC, financial, loan, or payment data, complete
+[docs/pre-live-cutover.md](docs/pre-live-cutover.md) and obtain `PRELIVE_AUDIT=PASS` from the hosted
+environment. Debug-signed APKs and uncommitted deployment archives are not approved for real-data use.
 
 The current proprietor mobile capability gaps and recommended delivery order are tracked in [docs/proprietor-mobile-gap-review.md](docs/proprietor-mobile-gap-review.md).
 
@@ -264,7 +275,7 @@ Reports also show reconciliation results for imported bank, cash, mobile-money, 
 
 Reports include governance meetings, open resolutions, and member/service complaints from the backend.
 
-Reports include regulatory summaries with CSV export data for supervisory filing.
+Reports include formatted A4 PDF and Excel regulatory summaries for supervisory filing.
 
 Reports include accounting periods, and closed periods block ordinary financial postings.
 
@@ -306,7 +317,7 @@ Approvals also shows a backend-backed control center for pending queue size, pen
 
 The first screen is a single login form requiring `code`, `username`, and `password`. Use `PLATFORM` for platform administration, `GREE` for A-Z Community Group, or `LAKE` for Mutwe Community Group. The code selects the tenant context, allowing the same official email to be used safely in both SACCOs. A delivered temporary password opens only the mandatory password-change step.
 
-Members can login from **Member portal** using their issued membership number, phone, or email plus password to view their savings, shares, and welfare balances. Seeded demo member credentials work only in development/demo mode when `SACCO_DEMO_LOGINS_ENABLED=true`.
+Members can login from **Member portal** using their issued membership number, phone, or email plus password to view their savings, shares, and welfare balances. Staff whose active member record is linked to their active staff account may use the same staff email or phone and completed staff password in the Member app. Activating or linking an active staff account automatically activates its membership, and an active staff account must be suspended before its linked membership can be suspended or deactivated. Tenant scope is enforced, and first-login or MFA-protected staff credentials are not accepted as a member-login fallback. Seeded demo member credentials work only in development/demo mode when `SACCO_DEMO_LOGINS_ENABLED=true`.
 
 ## API documentation
 
@@ -355,7 +366,7 @@ focuses on closing the remaining assurance and architecture gaps:
 - Centralize branch authorization across every branch-sensitive module and add PostgreSQL row-level
   security as defence in depth for tenant isolation.
 - Generalize member balances and posting rules from the three built-in funds to configurable funds.
-- Replace local document storage with encrypted object storage and malware scanning.
+- Replace local document storage with encrypted object storage; mandatory ClamAV scanning already fails closed in production and participates in readiness health.
 - Complete live provider certification, callback evidence, settlement reconciliation, and operational
   ownership for mobile money, SMS, and email.
 - Enforce release signing, device acceptance, accessibility, offline, and hosted-backend smoke tests for
@@ -391,7 +402,7 @@ focuses on closing the remaining assurance and architecture gaps:
 - Chairperson: `rsembajjwe@gmail.com` / temporary password delivered by email
 - Member: `GREE-0001` / `Member@12345`
 
-Seeded staff and member accounts are disabled outside development/demo mode by keeping `SACCO_DEMO_LOGINS_ENABLED=false`.
+Seeded staff and member credentials are rejected outside development/demo mode by keeping `SACCO_DEMO_LOGINS_ENABLED=false`. Production startup does not suspend members, staff, or alter their funds. Destructive demo-seed cleanup is disabled unless the operator deliberately enables the sanitizer and supplies its exact confirmation phrase.
 
 Development/demo staff login codes:
 

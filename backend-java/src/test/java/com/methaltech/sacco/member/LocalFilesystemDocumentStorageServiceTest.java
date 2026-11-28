@@ -59,4 +59,26 @@ class LocalFilesystemDocumentStorageServiceTest {
         assertEquals("demo_noop", result.action());
         assertTrue(Files.exists(document));
     }
+
+    @Test
+    void scansDocumentBeforeWritingToStorage() {
+        LocalFilesystemDocumentStorageService storage =
+                new LocalFilesystemDocumentStorageService(
+                        "local_filesystem",
+                        root.toString(),
+                        (filename, contentType, content) -> {
+                            throw new DocumentStorageException("Document rejected because malware was detected.");
+                        });
+
+        assertThrows(
+                DocumentStorageException.class,
+                () -> storage.store(
+                        "tenant_green",
+                        "member_1",
+                        "national_id",
+                        "identity.pdf",
+                        "application/pdf",
+                        "unsafe".getBytes()));
+        assertFalse(Files.exists(root.resolve("tenants")));
+    }
 }

@@ -20,6 +20,12 @@ android {
         releaseKeyAlias,
         releaseKeyPassword,
     ).all { !it.isNullOrBlank() }
+    val releaseRequested = gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }
+    if (releaseRequested && !hasReleaseSigning) {
+        throw org.gradle.api.GradleException(
+            "Staff release signing is required. Configure all SACCO_STAFF_UPLOAD_* variables; debug signing is forbidden for release builds."
+        )
+    }
 
     namespace = "com.methaltech.sacco_staff_app"
     packaging {
@@ -87,11 +93,7 @@ android {
         release {
             manifestPlaceholders["networkSecurityConfig"] = "@xml/network_security_config_prod"
             manifestPlaceholders["usesCleartextTraffic"] = "false"
-            signingConfig = if (hasReleaseSigning) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 }

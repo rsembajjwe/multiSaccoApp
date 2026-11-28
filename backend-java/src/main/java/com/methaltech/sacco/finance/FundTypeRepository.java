@@ -14,5 +14,9 @@ interface FundTypeRepository extends JpaRepository<FundType, String> {
 
     boolean existsByTenantIdAndCodeIgnoreCase(String tenantId, String code);
 
+    boolean existsByTenantIdAndCodeIgnoreCaseAndIdNot(String tenantId, String code, String id);
+
     boolean existsByTenantIdAndCodeIgnoreCaseAndActiveTrue(String tenantId, String code);
+
+    boolean existsByTenantIdAndCodeIgnoreCaseAndActiveTrueAndSystemTrue(String tenantId, String code);
 }

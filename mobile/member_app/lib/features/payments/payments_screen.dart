@@ -19,11 +19,6 @@ class PaymentsScreen extends ConsumerWidget {
     final history = ref.watch(paymentHistoryProvider);
     return Scaffold(
       appBar: AppBar(title: const Text('Payments')),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => openPaymentSheet(context),
-        icon: const Icon(Icons.smartphone),
-        label: const Text('Pay'),
-      ),
       body: history.when(
         loading: () => const ListSkeleton(),
         error: (e, _) => ErrorRetry(
@@ -33,24 +28,25 @@ class PaymentsScreen extends ConsumerWidget {
         ),
         data: (items) => RefreshIndicator(
           onRefresh: () async => ref.invalidate(paymentHistoryProvider),
-          child: items.isEmpty
-              ? ListView(
-                  children: const [
-                    SizedBox(height: 120),
-                    Center(child: Text('No payments yet. Tap Pay to start.')),
-                  ],
-                )
-              : ListView.separated(
+          child: ListView.separated(
                   padding: const EdgeInsets.all(16),
-                  itemCount: items.length,
+                  itemCount: items.length + 1,
                   separatorBuilder: (_, __) => const SizedBox(height: 8),
-                  itemBuilder: (context, i) => _PaymentTile(
-                    items[i],
+                  itemBuilder: (context, i) => i == 0
+                      ? const Card(
+                          child: ListTile(
+                            leading: Icon(Icons.build_circle_outlined),
+                            title: Text('Mobile money temporarily unavailable'),
+                            subtitle: Text('Payments to your SACCO are disabled while secure provider configuration is completed.'),
+                          ),
+                        )
+                      : _PaymentTile(
+                    items[i - 1],
                     onRefresh: () async {
                       try {
                         await ref
                             .read(paymentRepositoryProvider)
-                            .statusOf(items[i].id);
+                            .statusOf(items[i - 1].id);
                         ref.invalidate(paymentHistoryProvider);
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(

@@ -97,7 +97,7 @@ class FinancialTransactionController {
     private final LoanRepository loanRepository;
     private final LoanRepaymentRepository loanRepaymentRepository;
     private final com.methaltech.sacco.member.MemberFundBalanceService memberFundBalanceService;
-    private final FundTypeRepository fundTypeRepository;
+    private final FinancialProductSourceService financialProductSourceService;
     private final NotificationService notificationService;
     private final SubscriptionAccessService subscriptionAccessService;
     private final MobileMoneyFinancialDecisionService mobileMoneyFinancialDecisionService;
@@ -117,7 +117,7 @@ class FinancialTransactionController {
             LoanRepository loanRepository,
             LoanRepaymentRepository loanRepaymentRepository,
             com.methaltech.sacco.member.MemberFundBalanceService memberFundBalanceService,
-            FundTypeRepository fundTypeRepository,
+            FinancialProductSourceService financialProductSourceService,
             NotificationService notificationService,
             SubscriptionAccessService subscriptionAccessService,
             MobileMoneyFinancialDecisionService mobileMoneyFinancialDecisionService,
@@ -135,7 +135,7 @@ class FinancialTransactionController {
         this.loanRepository = loanRepository;
         this.loanRepaymentRepository = loanRepaymentRepository;
         this.memberFundBalanceService = memberFundBalanceService;
-        this.fundTypeRepository = fundTypeRepository;
+        this.financialProductSourceService = financialProductSourceService;
         this.notificationService = notificationService;
         this.subscriptionAccessService = subscriptionAccessService;
         this.mobileMoneyFinancialDecisionService = mobileMoneyFinancialDecisionService;
@@ -144,11 +144,9 @@ class FinancialTransactionController {
         this.loanGuaranteeLiabilityService = loanGuaranteeLiabilityService;
     }
 
-    /** A custom contribution type ({@code <fundCode>_contribution}) whose fund is configured and active. */
+    /** A product contribution type ({@code <ledgerCode>_contribution}) whose product is active. */
     private boolean isConfiguredFundContribution(String tenantId, String type) {
-        String fundCode = com.methaltech.sacco.member.MemberFundBalanceService.fundCodeForType(type);
-        return fundCode != null
-                && fundTypeRepository.existsByTenantIdAndCodeIgnoreCaseAndActiveTrue(tenantId, fundCode);
+        return financialProductSourceService.isActiveProductContribution(tenantId, type);
     }
 
     @GetMapping
@@ -156,6 +154,7 @@ class FinancialTransactionController {
             @RequestHeader(name = "Authorization", required = false) String authorization,
             @RequestParam(name = "tenantId", required = false) String requestedTenantId,
             @RequestParam(name = "search", required = false) String search,
+            @RequestParam(name = "category", required = false) String category,
             @RequestParam(name = "sort", required = false) String sortBy,
             @RequestParam(name = "direction", required = false) String direction,
             @RequestParam(name = "page", required = false) Integer page,
@@ -171,6 +170,12 @@ class FinancialTransactionController {
 
         boolean platformAll = authService.isPlatform(currentSession.user()) && requestedTenantId == null;
         String searchTerm = searchTerm(search);
+        String categoryFilter = searchTerm(category);
+        if (categoryFilter != null && !"contribution".equalsIgnoreCase(categoryFilter)) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "INVALID_TRANSACTION_CATEGORY", "Unsupported transaction category."));
+        }
+        boolean contributionsOnly = categoryFilter != null;
         List<String> branchScope = branchScope(currentSession, tenantId);
 
         // Opt-in pagination: only when the caller supplies page/size, so existing clients that expect
@@ -187,15 +192,27 @@ class FinancialTransactionController {
                     "memberId", "memberId",
                     "tenantId", "tenantId"), "createdAt", Sort.Direction.DESC);
             Pageable pageable = PageParams.toPageable(page, size, sort);
-            Page<FinancialTransaction> result = platformAll
-                    ? (searchTerm == null ? transactionRepository.findAll(pageable) : transactionRepository.searchAll(searchTerm, pageable))
-                    : (!branchScope.isEmpty()
-                            ? (searchTerm == null
-                                    ? transactionRepository.findByTenantIdAndBranchIdIn(tenantId, branchScope, pageable)
-                                    : transactionRepository.searchByTenantIdAndBranchIds(tenantId, branchScope, searchTerm, pageable))
-                            : (searchTerm == null
-                                    ? transactionRepository.findByTenantId(tenantId, pageable)
-                                    : transactionRepository.searchByTenantId(tenantId, searchTerm, pageable)));
+            Page<FinancialTransaction> result;
+            if (contributionsOnly) {
+                String contributionSearch = searchTerm == null ? "" : searchTerm;
+                result = platformAll
+                        ? transactionRepository.searchContributions(contributionSearch, pageable)
+                        : (!branchScope.isEmpty()
+                                ? transactionRepository.searchContributionsByTenantIdAndBranchIds(
+                                        tenantId, branchScope, contributionSearch, pageable)
+                                : transactionRepository.searchContributionsByTenantId(
+                                        tenantId, contributionSearch, pageable));
+            } else {
+                result = platformAll
+                        ? (searchTerm == null ? transactionRepository.findAll(pageable) : transactionRepository.searchAll(searchTerm, pageable))
+                        : (!branchScope.isEmpty()
+                                ? (searchTerm == null
+                                        ? transactionRepository.findByTenantIdAndBranchIdIn(tenantId, branchScope, pageable)
+                                        : transactionRepository.searchByTenantIdAndBranchIds(tenantId, branchScope, searchTerm, pageable))
+                                : (searchTerm == null
+                                        ? transactionRepository.findByTenantId(tenantId, pageable)
+                                        : transactionRepository.searchByTenantId(tenantId, searchTerm, pageable)));
+            }
             List<FinancialTransactionResponse> items = result.getContent().stream()
                     .map(FinancialTransactionResponse::from)
                     .toList();
@@ -214,6 +231,11 @@ class FinancialTransactionController {
                     .filter(transaction -> searchable(transaction.getReference(), transaction.getType(), transaction.getChannel(), transaction.getStatus(), transaction.getNarration(), transaction.getMemberId()).contains(needle))
                     .toList();
         }
+        if (contributionsOnly) {
+            transactions = transactions.stream()
+                    .filter(transaction -> isContributionType(transaction.getType()))
+                    .toList();
+        }
 
         return ResponseEntity.ok(ApiResponse.of(transactions.stream().map(FinancialTransactionResponse::from).toList()));
     }
@@ -226,9 +248,8 @@ class FinancialTransactionController {
             HttpServletRequest request) {
         AuthService.CurrentSession currentSession = authService.currentSession(authorization);
         if (currentSession == null) return authService.authRequired();
-        if (!authService.hasPermission(currentSession.user(), "transactions:create")) {
-            return authService.permissionRequired("transactions:create");
-        }
+        ResponseEntity<?> postingAuthorization = postingAuthorization(currentSession);
+        if (postingAuthorization != null) return postingAuthorization;
 
         String tenantId = tenantScope(currentSession, body.tenantId());
         if (tenantId == null) return tenantAccessDenied();
@@ -399,7 +420,7 @@ class FinancialTransactionController {
                 transactionRepository.countByStatusAndMakerUserIdNot(pending, currentSession.user().getId()),
                 transactionRepository.sumAmountByStatus(pending),
                 transactionRepository.oldestCreatedAtByStatus(pending),
-                authService.hasPermission(currentSession.user(), "transactions:approve"))));
+                authService.isTreasurer(currentSession.user()))));
     }
 
     private ResponseEntity<?> memberDepositAccessCheck(Member member) {
@@ -436,9 +457,8 @@ class FinancialTransactionController {
             @RequestParam(name = "tenantId", required = false) String requestedTenantId) {
         AuthService.CurrentSession currentSession = authService.currentSession(authorization);
         if (currentSession == null) return authService.authRequired();
-        if (!authService.hasPermission(currentSession.user(), "transactions:create")) {
-            return authService.permissionRequired("transactions:create");
-        }
+        ResponseEntity<?> postingAuthorization = postingAuthorization(currentSession);
+        if (postingAuthorization != null) return postingAuthorization;
 
         String tenantId = tenantScope(currentSession, requestedTenantId);
         if (tenantId == null) return tenantAccessDenied();
@@ -471,9 +491,8 @@ class FinancialTransactionController {
             HttpServletRequest request) {
         AuthService.CurrentSession currentSession = authService.currentSession(authorization);
         if (currentSession == null) return authService.authRequired();
-        if (!authService.hasPermission(currentSession.user(), "transactions:approve")) {
-            return authService.permissionRequired("transactions:approve");
-        }
+        ResponseEntity<?> postingAuthorization = postingAuthorization(currentSession);
+        if (postingAuthorization != null) return postingAuthorization;
 
         String tenantId = tenantScope(currentSession, body.tenantId());
         if (tenantId == null) return tenantAccessDenied();
@@ -539,9 +558,8 @@ class FinancialTransactionController {
         AuthService.CurrentSession currentSession = authService.currentSession(authorization);
         if (currentSession == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                 .body(ApiErrorResponse.of(401, "AUTH_REQUIRED", "A valid bearer token is required."));
-        if (!authService.hasPermission(currentSession.user(), "transactions:create")) {
-            return authService.permissionRequired("transactions:create");
-        }
+        ResponseEntity<?> postingAuthorization = postingAuthorization(currentSession);
+        if (postingAuthorization != null) return postingAuthorization;
         String tenantId = tenantScope(currentSession, requestedTenantId);
         if (tenantId == null) return tenantAccessDenied();
         Member sampleMember = memberRepository.findFirstByTenantIdOrderByMembershipNoAsc(tenantId).orElse(null);
@@ -562,9 +580,8 @@ class FinancialTransactionController {
             HttpServletRequest request) {
         AuthService.CurrentSession currentSession = authService.currentSession(authorization);
         if (currentSession == null) return authService.authRequired();
-        if (!authService.hasPermission(currentSession.user(), "transactions:create")) {
-            return authService.permissionRequired("transactions:create");
-        }
+        ResponseEntity<?> postingAuthorization = postingAuthorization(currentSession);
+        if (postingAuthorization != null) return postingAuthorization;
         String tenantId = tenantScope(currentSession, body.tenantId());
         if (tenantId == null) return tenantAccessDenied();
         List<SavingsImportRow> rows = body.rows() == null ? List.of() : body.rows();
@@ -615,9 +632,8 @@ class FinancialTransactionController {
             HttpServletRequest request) {
         AuthService.CurrentSession currentSession = authService.currentSession(authorization);
         if (currentSession == null) return authService.authRequired();
-        if (!authService.hasPermission(currentSession.user(), "transactions:approve")) {
-            return authService.permissionRequired("transactions:approve");
-        }
+        ResponseEntity<?> postingAuthorization = postingAuthorization(currentSession);
+        if (postingAuthorization != null) return postingAuthorization;
 
         return transactionRepository.findById(transactionId)
                 .<ResponseEntity<?>>map(transaction -> reversePostedTransaction(transaction, body.reason(), currentSession, request))
@@ -634,9 +650,8 @@ class FinancialTransactionController {
             HttpServletRequest request) {
         AuthService.CurrentSession currentSession = authService.currentSession(authorization);
         if (currentSession == null) return authService.authRequired();
-        if (!authService.hasPermission(currentSession.user(), "transactions:approve")) {
-            return authService.permissionRequired("transactions:approve");
-        }
+        ResponseEntity<?> postingAuthorization = postingAuthorization(currentSession);
+        if (postingAuthorization != null) return postingAuthorization;
 
         String status = body.status().trim();
         if (!DECISION_STATUSES.contains(status)) {
@@ -758,11 +773,28 @@ class FinancialTransactionController {
             }
             applyLoanRepayment(transaction, member.getId(), currentSession.user().getId());
         }
-        member.applyPostedTransaction(transaction.getType(), transaction.getAmount());
+        String sourceType = financialProductSourceService.sourceTransactionType(
+                transaction.getTenantId(), transaction.getType());
+        member.applyPostedTransaction(sourceType, transaction.getAmount());
         memberRepository.save(member);
         memberFundBalanceService.applyPosted(transaction.getTenantId(), member.getId(), transaction.getType(), transaction.getAmount());
         transaction.post(currentSession.user().getId());
-        notificationService.notifyPaymentPosted(member, transaction.getType(), transaction.getAmount(), "financial_transaction", transaction.getId());
+        if (isContributionType(transaction.getType())) {
+            notificationService.notifyFundDepositPosted(
+                    member,
+                    transaction.getType(),
+                    transaction.getAmount(),
+                    transaction.getChannel(),
+                    "financial_transaction",
+                    transaction.getId());
+        } else {
+            notificationService.notifyPaymentPosted(
+                    member,
+                    transaction.getType(),
+                    transaction.getAmount(),
+                    "financial_transaction",
+                    transaction.getId());
+        }
         return null;
     }
 
@@ -888,12 +920,17 @@ class FinancialTransactionController {
             return ResponseEntity.badRequest()
                     .body(ApiErrorResponse.of(400, "INVALID_MEMBER", "Member does not exist for this tenant."));
         }
-        if (!member.canReverse(original.getType(), original.getAmount())) {
+        String sourceType = financialProductSourceService.sourceTransactionType(
+                original.getTenantId(), original.getType());
+        String productLedgerCode = com.methaltech.sacco.member.MemberFundBalanceService.fundCodeForType(original.getType());
+        boolean productAllocationAvailable = sourceType.equals(original.getType())
+                || memberFundBalanceService.hasBalance(member.getId(), productLedgerCode, original.getAmount());
+        if (!member.canReverse(sourceType, original.getAmount()) || !productAllocationAvailable) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiErrorResponse.of(409, "INSUFFICIENT_BALANCE_FOR_REVERSAL", "Member balance is too low to reverse this transaction."));
         }
 
-        member.applyReversal(original.getType(), original.getAmount());
+        member.applyReversal(sourceType, original.getAmount());
         memberRepository.save(member);
         memberFundBalanceService.applyReversal(original.getTenantId(), member.getId(), original.getType(), original.getAmount());
         if ("loan_repayment".equals(original.getType())) {
@@ -1216,6 +1253,16 @@ class FinancialTransactionController {
         return tenantId;
     }
 
+    private ResponseEntity<?> postingAuthorization(AuthService.CurrentSession currentSession) {
+        if (!authService.isTreasurer(currentSession.user())) {
+            return authService.treasurerRequired();
+        }
+        if (!authService.hasPermission(currentSession.user(), "transactions:create")) {
+            return authService.permissionRequired("transactions:create");
+        }
+        return null;
+    }
+
     private boolean canAccess(AuthService.CurrentSession currentSession, String tenantId) {
         return authService.isPlatform(currentSession.user()) || tenantId.equals(currentSession.user().getTenantId());
     }
@@ -1267,6 +1314,15 @@ class FinancialTransactionController {
         return String.join(" ", java.util.Arrays.stream(values)
                 .map(value -> value == null ? "" : value)
                 .toList()).toLowerCase(Locale.ROOT);
+    }
+
+    static boolean isContributionType(String type) {
+        if (type == null) return false;
+        String normalized = type.trim().toLowerCase(Locale.ROOT);
+        return "savings_deposit".equals(normalized)
+                || "share_purchase".equals(normalized)
+                || "welfare_contribution".equals(normalized)
+                || normalized.endsWith("_contribution");
     }
 
     private Sort sortBy(boolean platformAll, String requestedSort, String requestedDirection, Map<String, String> allowed, String fallback, Sort.Direction fallbackDirection) {

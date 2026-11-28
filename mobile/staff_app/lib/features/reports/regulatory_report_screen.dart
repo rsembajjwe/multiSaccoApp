@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/format.dart';
@@ -8,6 +7,7 @@ import '../../core/widgets/skeleton.dart';
 import '../../core/widgets/ui.dart';
 import '../../domain/models.dart';
 import '../../providers.dart';
+import 'staff_report_export.dart';
 
 class RegulatoryReportScreen extends ConsumerWidget {
   const RegulatoryReportScreen({super.key, this.embedded = false});
@@ -34,13 +34,57 @@ class RegulatoryReportScreen extends ConsumerWidget {
   }
 }
 
-class _ReportBody extends ConsumerWidget {
+class _ReportBody extends ConsumerStatefulWidget {
   const _ReportBody({required this.report});
 
   final RegulatoryReport report;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_ReportBody> createState() => _ReportBodyState();
+}
+
+class _ReportBodyState extends ConsumerState<_ReportBody> {
+  bool _exporting = false;
+
+  Future<void> _export({required bool pdf}) async {
+    final session = ref.read(sessionProvider).asData?.value;
+    if (session == null || !session.can('reports:view')) return;
+    setState(() => _exporting = true);
+    try {
+      final report = StaffSummaryReport.fromRegulatory(
+        session: session,
+        regulatory: widget.report,
+      );
+      final exporter = StaffReportExporter();
+      final bytes =
+          pdf ? await exporter.buildA4Pdf(report) : exporter.buildExcel(report);
+      final path = await exporter.saveAndShare(
+        report: report,
+        bytes: bytes,
+        extension: pdf ? 'pdf' : 'xlsx',
+        mimeType: pdf
+            ? 'application/pdf'
+            : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Report created: ${path.split('/').last}')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not export report: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final report = widget.report;
     final snapshot = report.report;
     final privacy = snapshot.dataProtection;
     return RefreshIndicator(
@@ -54,23 +98,31 @@ class _ReportBody extends ConsumerWidget {
             child: Column(children: [
               KeyValueRow('Reporting month', report.period),
               KeyValueRow('Generated', Fmt.dateTime(report.generatedAt)),
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: report.csv.isEmpty
-                      ? null
-                      : () => _copyCsv(context, report.csv),
-                  icon: const Icon(Icons.copy_all_outlined),
-                  label: const Text('Copy CSV export'),
-                ),
-              ),
               const SizedBox(height: 4),
               Text(
                 'This is a current SACCO snapshot labelled with the reporting month.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ]),
+          ),
+          SectionCard(
+            title: 'Report exports',
+            child: Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                FilledButton.icon(
+                  onPressed: _exporting ? null : () => _export(pdf: true),
+                  icon: const Icon(Icons.picture_as_pdf_outlined),
+                  label: const Text('Export A4 PDF'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _exporting ? null : () => _export(pdf: false),
+                  icon: const Icon(Icons.table_view_outlined),
+                  label: const Text('Export Excel (.xlsx)'),
+                ),
+              ],
+            ),
           ),
           _MetricSection(
             title: 'Membership and member funds',
@@ -138,14 +190,6 @@ class _ReportBody extends ConsumerWidget {
           ),
         ],
       ),
-    );
-  }
-
-  Future<void> _copyCsv(BuildContext context, String csv) async {
-    await Clipboard.setData(ClipboardData(text: csv));
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Regulatory CSV copied to the clipboard.')),
     );
   }
 }

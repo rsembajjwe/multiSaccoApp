@@ -65,6 +65,21 @@ class SaccoProfile {
     @Column(name = "loan_interest_rate")
     private BigDecimal loanInterestRate;
 
+    @Column(name = "loan_max_dsr_percent")
+    private Integer loanMaxDsrPercent;
+
+    @Column(name = "loan_approval_single_max")
+    private BigDecimal loanApprovalSingleMax;
+
+    @Column(name = "loan_approval_dual_max")
+    private BigDecimal loanApprovalDualMax;
+
+    @Column(name = "loan_interest_method")
+    private String loanInterestMethod;
+
+    @Column(name = "loan_penalty_rate")
+    private BigDecimal loanPenaltyRate;
+
     @Column(name = "logo_data_url")
     private String logoDataUrl;
 
@@ -104,6 +119,11 @@ class SaccoProfile {
         this.savingsCycleStartDay = 1;
         this.savingsWithdrawalWindowDays = 30;
         this.loanInterestRate = BigDecimal.valueOf(1.5000);
+        this.loanMaxDsrPercent = 100;
+        this.loanApprovalSingleMax = BigDecimal.valueOf(500000);
+        this.loanApprovalDualMax = BigDecimal.valueOf(5000000);
+        this.loanInterestMethod = "flat";
+        this.loanPenaltyRate = BigDecimal.ZERO;
         this.logoDataUrl = "";
         this.createdAt = Instant.now();
         this.updatedAt = this.createdAt;
@@ -139,6 +159,20 @@ class SaccoProfile {
 
     void updateLoanInterestRate(BigDecimal loanInterestRate) {
         this.loanInterestRate = loanInterestRate == null ? BigDecimal.valueOf(1.5000) : loanInterestRate;
+        this.updatedAt = Instant.now();
+    }
+
+    void updateLoanCreditPolicy(
+            Integer maxDsrPercent,
+            BigDecimal singleApprovalMax,
+            BigDecimal dualApprovalMax,
+            String interestMethod,
+            BigDecimal penaltyRate) {
+        this.loanMaxDsrPercent = maxDsrPercent;
+        this.loanApprovalSingleMax = singleApprovalMax;
+        this.loanApprovalDualMax = dualApprovalMax;
+        this.loanInterestMethod = interestMethod;
+        this.loanPenaltyRate = penaltyRate;
         this.updatedAt = Instant.now();
     }
 

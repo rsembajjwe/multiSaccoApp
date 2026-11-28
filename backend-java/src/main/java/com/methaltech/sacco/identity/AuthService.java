@@ -12,10 +12,19 @@ import org.springframework.stereotype.Service;
 @Service
 public class AuthService {
 
+    private static final Set<String> TREASURER_ONLY_PERMISSIONS = Set.of(
+            "transactions:create",
+            "transactions:approve",
+            "accounting:post",
+            "savings-transfer:create");
+    private static final Set<String> SECRETARY_ONLY_PERMISSIONS = Set.of(
+            "notifications:sms-manage");
+
     private final UserRepository userRepository;
     private final AuthSessionRepository authSessionRepository;
     private final TokenGenerator tokenGenerator;
     private final UserRoleRepository userRoleRepository;
+    private final RoleRepository roleRepository;
     private final RolePermissionRepository rolePermissionRepository;
 
     AuthService(
@@ -23,11 +32,13 @@ public class AuthService {
             AuthSessionRepository authSessionRepository,
             TokenGenerator tokenGenerator,
             UserRoleRepository userRoleRepository,
+            RoleRepository roleRepository,
             RolePermissionRepository rolePermissionRepository) {
         this.userRepository = userRepository;
         this.authSessionRepository = authSessionRepository;
         this.tokenGenerator = tokenGenerator;
         this.userRoleRepository = userRoleRepository;
+        this.roleRepository = roleRepository;
         this.rolePermissionRepository = rolePermissionRepository;
     }
 
@@ -64,7 +75,51 @@ public class AuthService {
 
     public boolean hasPermission(User user, String permissionId) {
         if (user == null || permissionId == null || permissionId.isBlank()) return false;
+        if (!isPlatform(user) && TREASURER_ONLY_PERMISSIONS.contains(permissionId) && !isTreasurer(user)) {
+            return false;
+        }
+        if (!isPlatform(user) && SECRETARY_ONLY_PERMISSIONS.contains(permissionId) && !isSecretary(user)) {
+            return false;
+        }
         return permissionIds(user).contains(permissionId);
+    }
+
+    public boolean isTreasurer(User user) {
+        return hasTenantRole(user, Set.of("treasurer", "sacco treasurer"));
+    }
+
+    public boolean isSecretary(User user) {
+        return hasTenantRole(user, Set.of("secretary", "sacco secretary"));
+    }
+
+    public boolean isChairperson(User user) {
+        return hasTenantRole(user, Set.of("chairperson", "sacco chairperson"));
+    }
+
+    private boolean hasTenantRole(User user, Set<String> acceptedNames) {
+        if (user == null || isPlatform(user)) return false;
+        Set<String> roleIds = userRoleRepository.findByIdUserIdAndTenantId(user.getId(), user.getTenantId()).stream()
+                .map(userRole -> userRole.getId().getRoleId())
+                .collect(Collectors.toSet());
+        if (roleIds.isEmpty()) return false;
+        return roleRepository.findAllById(roleIds).stream()
+                .filter(role -> user.getTenantId().equals(role.getTenantId()))
+                .map(Role::getName)
+                .map(name -> name == null ? "" : name.trim().toLowerCase())
+                .anyMatch(acceptedNames::contains);
+    }
+
+    public ResponseEntity<ApiErrorResponse> treasurerRequired() {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .body(ApiErrorResponse.of(403, "TREASURER_REQUIRED", "Only the Treasurer can post SACCO funds."));
+    }
+
+    public ResponseEntity<ApiErrorResponse> secretaryRequired() {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .body(ApiErrorResponse.of(
+                        403,
+                        "SECRETARY_REQUIRED",
+                        "Only the Secretary can send or schedule SACCO SMS messages."));
     }
 
     public Set<String> permissionIds(User user) {

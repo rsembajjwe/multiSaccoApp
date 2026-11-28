@@ -1,6 +1,7 @@
 package com.methaltech.sacco.identity;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.methaltech.sacco.tenant.TenantPurgeService;
 import org.junit.jupiter.api.AfterEach;
@@ -37,10 +38,12 @@ class DemoSeedDataSanitizerTest {
         jdbcTemplate.execute("""
                 CREATE TABLE members (
                     id VARCHAR(64) PRIMARY KEY,
+                    tenant_id VARCHAR(64),
                     membership_no VARCHAR(64) NOT NULL,
                     email VARCHAR(160),
                     password_salt VARCHAR(80) NOT NULL,
                     status VARCHAR(32) NOT NULL,
+                    linked_user_id VARCHAR(64),
                     updated_at TIMESTAMP
                 )
                 """);
@@ -72,7 +75,8 @@ class DemoSeedDataSanitizerTest {
         insertMember("member_live", "GREE-8244", "real.member@tereka.online", "live_salt", "active");
 
         int updates = new DemoSeedDataSanitizer(
-                jdbcTemplate, new TenantPurgeService(jdbcTemplate), false, false, false).sanitizeIfNeeded();
+                jdbcTemplate, new TenantPurgeService(jdbcTemplate), false, false, false,
+                DemoSeedDataSanitizer.REQUIRED_CONFIRMATION).sanitizeIfNeeded();
 
         assertEquals(2, updates);
         assertEquals("suspended", userStatus("user_platform_admin"));
@@ -88,12 +92,36 @@ class DemoSeedDataSanitizerTest {
         insertMember("member_green_amina", "GREE-0001", "amina@example.local", "member_seed_salt_2026", "active");
 
         int updates = new DemoSeedDataSanitizer(
-                jdbcTemplate, new TenantPurgeService(jdbcTemplate), true, false, false).sanitizeIfNeeded();
+                jdbcTemplate, new TenantPurgeService(jdbcTemplate), true, false, false,
+                DemoSeedDataSanitizer.REQUIRED_CONFIRMATION).sanitizeIfNeeded();
 
         assertEquals(0, updates);
         assertEquals("active", userStatus("user_platform_admin"));
         assertEquals("active", memberStatus("member_green_amina"));
         assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM audit_events", Integer.class));
+    }
+
+    @Test
+    void disabledDemoLoginsPreserveSeededMemberLinkedToLiveActiveStaff() {
+        jdbcTemplate.update("""
+                INSERT INTO users (id, tenant_id, email, password_salt, status)
+                VALUES ('user_hoima_chairperson', 'tenant_hoima', 'chairperson@tereka.online', 'live_salt', 'active')
+                """);
+        jdbcTemplate.update("""
+                INSERT INTO members (
+                    id, tenant_id, membership_no, email, password_salt, status, linked_user_id, updated_at
+                ) VALUES (
+                    'member_hoim_chair', 'tenant_hoima', 'HOIM-0001', 'chairperson@tereka.online',
+                    'member_seed_salt_2026', 'active', 'user_hoima_chairperson', CURRENT_TIMESTAMP
+                )
+                """);
+
+        int updates = new DemoSeedDataSanitizer(
+                jdbcTemplate, new TenantPurgeService(jdbcTemplate), false, false, false,
+                DemoSeedDataSanitizer.REQUIRED_CONFIRMATION).sanitizeIfNeeded();
+
+        assertEquals(0, updates);
+        assertEquals("active", memberStatus("member_hoim_chair"));
     }
 
     @Test
@@ -130,7 +158,8 @@ class DemoSeedDataSanitizerTest {
                 + "('u_live', 'tenant_platform', 'admin@tereka.online', 'live_salt', 'active')");
 
         new DemoSeedDataSanitizer(
-                jdbcTemplate, new TenantPurgeService(jdbcTemplate), false, false, false).sanitizeIfNeeded();
+                jdbcTemplate, new TenantPurgeService(jdbcTemplate), false, false, false,
+                DemoSeedDataSanitizer.REQUIRED_CONFIRMATION).sanitizeIfNeeded();
 
         // Demo tenants and everything they owned are gone.
         assertEquals(0, count("SELECT COUNT(*) FROM tenants WHERE id IN ('tenant_green', 'tenant_lake')"));
@@ -154,10 +183,25 @@ class DemoSeedDataSanitizerTest {
         jdbcTemplate.update("INSERT INTO tenants (id) VALUES ('tenant_lake')");
 
         int updates = new DemoSeedDataSanitizer(
-                jdbcTemplate, new TenantPurgeService(jdbcTemplate), false, false, true).sanitizeIfNeeded();
+                jdbcTemplate, new TenantPurgeService(jdbcTemplate), false, false, true,
+                DemoSeedDataSanitizer.REQUIRED_CONFIRMATION).sanitizeIfNeeded();
 
         assertEquals(0, updates);
         assertEquals(2, count("SELECT COUNT(*) FROM tenants WHERE id IN ('tenant_green', 'tenant_lake')"));
+    }
+
+    @Test
+    void refusesToMutateWithoutExactOperatorConfirmation() {
+        insertUser("user_platform_admin", "admin@platform.local", "platform_admin_seed_salt_2026", "active");
+        insertMember("member_green_amina", "GREE-0001", "amina@example.local", "member_seed_salt_2026", "active");
+
+        DemoSeedDataSanitizer sanitizer = new DemoSeedDataSanitizer(
+                jdbcTemplate, new TenantPurgeService(jdbcTemplate), false, false, false, "");
+
+        assertThrows(IllegalStateException.class, sanitizer::sanitizeIfNeeded);
+        assertEquals("active", userStatus("user_platform_admin"));
+        assertEquals("active", memberStatus("member_green_amina"));
+        assertEquals(0, count("SELECT COUNT(*) FROM audit_events"));
     }
 
     private int count(String sql) {

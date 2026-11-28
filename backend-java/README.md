@@ -45,7 +45,8 @@ cd backend-java
 - `/api/v1/member-auth/notifications` for authenticated-member-only in-app notification history.
 - `/api/v1/member-auth/mobile-dashboard` and `/api/v1/member-auth/mobile-loans` for server-confirmed member mobile balances, loans, notifications, pending guarantor requests, and mobile loan applications.
 - `/api/v1/subscription-packages`, `/api/v1/subscriptions`, and `/api/v1/subscriptions/{subscriptionId}/payments` for tiered annual billing, tenant-scoped subscription visibility, platform payment posting, and subscription payment journals.
-- `/api/v1/financial-products` for tenant-scoped savings, shares, and welfare product setup.
+- `/api/v1/fund-types` exposes the fixed Savings, Shares, and Welfare fund sources.
+- `/api/v1/financial-products` configures SACCO-specific products such as School Fees and Development under one of those sources.
 - `/api/v1/financial-accounts` for linking active members to configured savings, shares, and welfare products.
 - `/api/v1/welfare-claims` for welfare claim submission, approval/rejection, payment, balance reduction, and journal projection.
 - `/api/v1/financial-transactions` for savings, shares, welfare, and withdrawal posting workflows.

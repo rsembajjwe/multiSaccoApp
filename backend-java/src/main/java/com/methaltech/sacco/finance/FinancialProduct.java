@@ -26,6 +26,10 @@ class FinancialProduct {
     private String productType;
 
     private String code;
+
+    @Column(name = "ledger_code")
+    private String ledgerCode;
+
     private String name;
 
     @Column(name = "contribution_amount")
@@ -53,6 +57,7 @@ class FinancialProduct {
             String tenantId,
             String productType,
             String code,
+            String ledgerCode,
             String name,
             BigDecimal contributionAmount,
             BigDecimal minimumBalance,
@@ -62,6 +67,7 @@ class FinancialProduct {
         this.tenantId = tenantId;
         this.productType = productType;
         this.code = code;
+        this.ledgerCode = ledgerCode;
         this.name = name;
         this.contributionAmount = contributionAmount;
         this.minimumBalance = minimumBalance;

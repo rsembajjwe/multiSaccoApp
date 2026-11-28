@@ -30,6 +30,9 @@ public class SavingsTransfer {
     @Column(name = "source_member_id")
     private String sourceMemberId;
 
+    @Column(name = "source_fund_code")
+    private String sourceFundCode;
+
     private BigDecimal amount;
 
     @Column(name = "destination_type")
@@ -83,6 +86,7 @@ public class SavingsTransfer {
             String id,
             String tenantId,
             String sourceMemberId,
+            String sourceFundCode,
             BigDecimal amount,
             String destinationType,
             String destinationFundCode,
@@ -97,6 +101,9 @@ public class SavingsTransfer {
         this.id = id;
         this.tenantId = tenantId;
         this.sourceMemberId = sourceMemberId;
+        this.sourceFundCode = sourceFundCode == null || sourceFundCode.isBlank()
+                ? "savings"
+                : sourceFundCode.trim().toLowerCase();
         this.amount = amount;
         this.destinationType = destinationType;
         this.destinationFundCode = destinationFundCode;

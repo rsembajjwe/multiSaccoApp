@@ -28,4 +28,4 @@ The production proprietor username is `rsembajjwe@gmail.com`. The password is th
 
 ## Release signing
 
-Configure `TEREKA_PROPRIETOR_UPLOAD_STORE_FILE`, `TEREKA_PROPRIETOR_UPLOAD_STORE_PASSWORD`, `TEREKA_PROPRIETOR_UPLOAD_KEY_ALIAS`, and `TEREKA_PROPRIETOR_UPLOAD_KEY_PASSWORD`. Local builds fall back to the Android debug key and must not be uploaded to an app store.
+Configure `TEREKA_PROPRIETOR_UPLOAD_STORE_FILE`, `TEREKA_PROPRIETOR_UPLOAD_STORE_PASSWORD`, `TEREKA_PROPRIETOR_UPLOAD_KEY_ALIAS`, and `TEREKA_PROPRIETOR_UPLOAD_KEY_PASSWORD`. Release builds fail when any value is absent; debug-key fallback is prohibited.
