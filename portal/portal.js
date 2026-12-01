@@ -64,9 +64,8 @@
       button.classList.toggle("active", selected);
       button.setAttribute("aria-pressed", String(selected));
     });
-    byId("saccoIdField").hidden = member;
-    byId("saccoCode").disabled = member;
-    byId("identifierLabel").textContent = member ? "SACCO member ID" : "Email, phone or username";
+    byId("saccoCode").placeholder = member ? "e.g. HOIM" : "e.g. HOIM or PLATFORM";
+    byId("identifierLabel").textContent = member ? "Member username" : "Email, phone or username";
     byId("identifier").placeholder = member ? "e.g. HOIM-0001" : "";
   }
 
@@ -82,9 +81,7 @@
     const identifier = byId("identifier").value.trim();
     const password = byId("password").value;
     const accountType = state.accountType;
-    const saccoCode = accountType === "member"
-      ? /^([a-z]{4})-\d+$/i.exec(identifier)?.[1]?.toUpperCase()
-      : byId("saccoCode").value.trim();
+    const saccoCode = byId("saccoCode").value.trim();
     setPasswordVisible(false);
     try {
       const result = await api(accountType === "member" ? "/member-auth/login" : "/auth/login", {
