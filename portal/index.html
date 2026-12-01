@@ -7,7 +7,7 @@
   <meta name="description" content="Tereka Online subscriptions and SMS credits portal">
   <title>Tereka Online Portal</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/portal/portal.css?v=20261201-1">
+  <link rel="stylesheet" href="/portal/portal.css?v=20261201-2">
 </head>
 <body class="portal-sign-in">
   <div class="portal-shell">
@@ -67,16 +67,16 @@
             <small id="profileContext">Subscription portal</small>
           </div>
           <nav class="portal-nav" aria-label="Portal navigation">
-            <button class="active" type="button" data-view="overview"><span>Overview</span><small>Account status</small></button>
-            <button type="button" data-view="subscriptions"><span>Subscriptions</span><small>Access and capacity</small></button>
-            <button type="button" data-view="sms"><span>SMS credits</span><small>Messaging balance</small></button>
+            <button class="active" type="button" data-view="overview" aria-current="page"><span>Overview</span></button>
+            <button type="button" data-view="subscriptions"><span>Subscriptions</span></button>
+            <button type="button" data-view="sms"><span>SMS credits</span></button>
           </nav>
           <div class="support-note"><strong>Need assistance?</strong><span>Contact Tereka support with your SACCO code and payment reference.</span></div>
         </aside>
 
         <section class="workspace">
           <div class="workspace-heading">
-            <div><span id="viewEyebrow" class="eyebrow">Account overview</span><h1 id="viewTitle">Welcome back</h1></div>
+            <div><span id="viewEyebrow" class="eyebrow">Account overview</span><h1 id="viewTitle" tabindex="-1">Welcome back</h1></div>
             <button id="refreshButton" class="button ghost" type="button">Refresh</button>
           </div>
           <div id="statusMessage" class="message" role="status" hidden></div>
@@ -88,11 +88,11 @@
 
   <dialog id="purchaseDialog" class="purchase-dialog">
     <form id="purchaseForm" method="dialog" class="form-stack">
-      <div class="dialog-heading"><div><span class="eyebrow">Pesapal checkout</span><h2 id="purchaseTitle">Purchase</h2></div><button class="icon-button" value="cancel" aria-label="Close">&times;</button></div>
+      <div class="dialog-heading"><div><span class="eyebrow">Pesapal checkout</span><h2 id="purchaseTitle">Purchase</h2></div><button class="icon-button" type="button" data-close-purchase aria-label="Close">&times;</button></div>
       <p id="purchaseDescription" class="muted"></p>
       <div id="purchaseFields"></div>
       <div id="purchaseMessage" class="message" role="alert" hidden></div>
-      <div class="dialog-actions"><button class="button ghost" value="cancel">Cancel</button><button id="purchaseSubmit" class="button primary" type="submit" value="default">Continue to Pesapal</button></div>
+      <div class="dialog-actions"><button class="button ghost" type="button" data-close-purchase>Cancel</button><button id="purchaseSubmit" class="button primary" type="submit" value="default">Continue to Pesapal</button></div>
     </form>
   </dialog>
 
@@ -106,6 +106,6 @@
     </form>
   </dialog>
 
-  <script src="/portal/portal.js?v=20261201-1"></script>
+  <script src="/portal/portal.js?v=20261201-2"></script>
 </body>
 </html>

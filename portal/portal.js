@@ -46,6 +46,10 @@
     byId("logoutButton").addEventListener("click", logout);
     byId("refreshButton").addEventListener("click", refresh);
     byId("purchaseForm").addEventListener("submit", submitPurchase);
+    const purchaseDialog = byId("purchaseDialog");
+    purchaseDialog.querySelectorAll("[data-close-purchase]").forEach((button) => {
+      button.addEventListener("click", () => purchaseDialog.close());
+    });
     byId("mfaForm").addEventListener("submit", verifyMfa);
     byId("mfaCancel").addEventListener("click", () => byId("mfaDialog").close());
     byId("workspaceContent").addEventListener("click", handleWorkspaceAction);
@@ -203,8 +207,14 @@
 
   function setView(view) {
     state.currentView = ["overview", "subscriptions", "sms"].includes(view) ? view : "overview";
-    document.querySelectorAll("[data-view]").forEach((button) => button.classList.toggle("active", button.dataset.view === state.currentView));
+    document.querySelectorAll("[data-view]").forEach((button) => {
+      const selected = button.dataset.view === state.currentView;
+      button.classList.toggle("active", selected);
+      if (selected) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    });
     render();
+    byId("viewTitle").focus();
   }
 
   function render() {
@@ -359,10 +369,28 @@
   }
   function subscriptionTable(rows) {
     if (!rows.length) return empty("No subscriptions found.");
-    return `<div class="table-wrap"><table><thead><tr><th>SACCO</th><th>Status</th><th>Members</th><th>Balance due</th><th>Expiry</th></tr></thead><tbody>${rows.map((row) => `<tr><td>${escapeHtml(subscriptionName(row))}</td><td>${escapeHtml(label(row.lifecycleState || row.status))}</td><td>${integer.format(number(row.billableMembers || row.memberCount))}</td><td>${money.format(Math.max(0, number(row.amount) - number(row.paid)))}</td><td>${date(row.expiry)}</td></tr>`).join("")}</tbody></table></div>`;
+    const headings = ["SACCO", "Status", "Members", "Balance due", "Expiry"];
+    const records = rows.map((row) => [
+      escapeHtml(subscriptionName(row)),
+      statusPill(row.lifecycleState || row.status),
+      integer.format(number(row.billableMembers || row.memberCount)),
+      money.format(Math.max(0, number(row.amount) - number(row.paid))),
+      date(row.expiry)
+    ]);
+    return `
+      <div class="table-wrap subscription-table">
+        <table aria-label="SACCO subscriptions">
+          <thead><tr>${headings.map((heading) => `<th scope="col">${heading}</th>`).join("")}</tr></thead>
+          <tbody>${records.map((values) => `<tr>${values.map((value) => `<td>${value}</td>`).join("")}</tr>`).join("")}</tbody>
+        </table>
+      </div>
+      <div class="subscription-details">
+        ${records.map((values) => `<dl>${values.map((value, index) => `
+          <div class="detail-row"><dt>${headings[index]}</dt><dd>${value}</dd></div>`).join("")}</dl>`).join("")}
+      </div>`;
   }
 
-  function metric(name, value, note) { return `<article class="metric-card"><span>${name}</span><strong>${value}</strong><small>${note}</small></article>`; }
+  function metric(name, value, note) { return `<article class="metric-card${name === "Balance due" ? " metric-balance" : ""}"><span>${name}</span><strong>${value}</strong><small>${note}</small></article>`; }
   function statusPill(status) { const value = String(status || "pending").toLowerCase(); const tone = ["active", "trial"].includes(value) ? "active" : ["expired", "pending_payment", "expiring", "grace"].includes(value) ? "warning" : ""; return `<span class="pill ${tone}">${escapeHtml(label(value))}</span>`; }
   function empty(message) { return `<div class="empty-state">${escapeHtml(message)}</div>`; }
   function number(value) { const parsed = Number(value); return Number.isFinite(parsed) ? parsed : 0; }
