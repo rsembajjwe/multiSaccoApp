@@ -587,6 +587,26 @@ class AdminRepository {
     return SaccoProfile.fromJson(data);
   }
 
+  Future<({bool kycRequired, bool ninRequired, bool canManage})>
+      memberKycPolicy() async {
+    final data = await _api.get('/member-kyc-policy');
+    return (
+      kycRequired: data['kycRequired'] == true,
+      ninRequired: data['ninRequired'] == true,
+      canManage: data['canManage'] == true,
+    );
+  }
+
+  Future<void> updateMemberKycPolicy({
+    required bool kycRequired,
+    required bool ninRequired,
+  }) async {
+    await _api.patch('/member-kyc-policy', {
+      'kycRequired': kycRequired,
+      'ninRequired': ninRequired,
+    });
+  }
+
   Future<SaccoProfile> updateSaccoProfile(
     String tenantId, {
     num? loanInterestRate,

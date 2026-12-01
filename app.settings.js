@@ -21,7 +21,7 @@ function settingsView() {
       ${saccoSettingsControlPanel(branches, products, accounts, model.missingProducts)}
       ${settingsReadinessPanel(model.readiness)}
     ` : ""}
-    ${tab === "membership" ? membershipCalendarSettingsPanel() : ""}
+    ${tab === "membership" ? membershipCalendarSettingsPanel() + memberKycPolicyPanel() : ""}
     ${tab === "branding" ? saccoLogoSettingsPanel() : ""}
     ${tab === "mobile-approval" ? mobileNumberApprovalSettingsPanel() : ""}
     ${tab === "branches" ? branchSetupPanel() : ""}
@@ -288,6 +288,56 @@ function downloadSettingsFile(filename, content, type) {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function memberKycPolicyPanel() {
+  const policy = state.data.memberKycPolicy;
+  return `
+    <section class="panel">
+      <div class="panel-heading"><div><h2>Member KYC</h2>
+        <p>Choose which checks are required before activating members. Telephone is always required.</p>
+      </div></div>
+      ${policy ? `<form id="memberKycPolicyForm" class="form-grid">
+        <label><span>Member KYC review</span>
+          <select name="kycRequired" ${policy.canManage ? "" : "disabled"}>
+            <option value="false" ${policy.kycRequired ? "" : "selected"}>Optional</option>
+            <option value="true" ${policy.kycRequired ? "selected" : ""}>Required</option>
+          </select>
+        </label>
+        <label><span>National Identification Number</span>
+          <select name="ninRequired" ${policy.canManage ? "" : "disabled"}>
+            <option value="false" ${policy.ninRequired ? "" : "selected"}>Optional — accept other approved identity evidence</option>
+            <option value="true" ${policy.ninRequired ? "selected" : ""}>Required</option>
+          </select>
+        </label>
+        ${policy.canManage ? '<div class="form-actions"><button class="button primary" type="submit">Save member KYC policy</button></div>' : "<p>Only the Chairperson can change this setting.</p>"}
+        <p data-member-kyc-feedback role="status"></p>
+      </form>` : "<p>Member KYC policy is unavailable. Refresh to try again.</p>"}
+    </section>`;
+}
+
+async function saveMemberKycPolicy(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = form.querySelector("button[type=submit]");
+  const feedback = form.querySelector("[data-member-kyc-feedback]");
+  if (!submit || submit.disabled) return;
+  submit.disabled = true;
+  feedback.textContent = "";
+  try {
+    state.data.memberKycPolicy = await api("/member-kyc-policy", {
+      method: "PATCH",
+      body: JSON.stringify({
+        kycRequired: form.elements.kycRequired.value === "true",
+        ninRequired: form.elements.ninRequired.value === "true"
+      })
+    });
+    feedback.textContent = "Member KYC policy saved.";
+  } catch (error) {
+    feedback.textContent = error.message || "Unable to save member KYC policy.";
+  } finally {
+    submit.disabled = false;
+  }
 }
 
 function membershipCalendarSettingsPanel() {

@@ -376,6 +376,87 @@ class _KycRequirementCard extends StatelessWidget {
   }
 }
 
+class _MemberKycPolicyTile extends ConsumerStatefulWidget {
+  const _MemberKycPolicyTile({super.key});
+
+  @override
+  ConsumerState<_MemberKycPolicyTile> createState() =>
+      _MemberKycPolicyTileState();
+}
+
+class _MemberKycPolicyTileState extends ConsumerState<_MemberKycPolicyTile> {
+  late var _policy = ref.read(adminRepositoryProvider).memberKycPolicy();
+  bool _saving = false;
+
+  void _reload() {
+    setState(() => _policy = ref.read(adminRepositoryProvider).memberKycPolicy());
+  }
+
+  Future<void> _save({required bool kycRequired, required bool ninRequired}) async {
+    setState(() => _saving = true);
+    try {
+      await ref.read(adminRepositoryProvider).updateMemberKycPolicy(
+            kycRequired: kycRequired,
+            ninRequired: ninRequired,
+          );
+      if (mounted) _reload();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not save member KYC policy: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder(
+      future: _policy,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return ListTile(
+            title: const Text('Member KYC policy unavailable'),
+            trailing: TextButton(onPressed: _reload, child: const Text('Retry')),
+          );
+        }
+        final policy = snapshot.data;
+        if (policy == null) {
+          return const ListTile(title: Text('Loading member KYC policy…'));
+        }
+        final canChange = policy.canManage &&
+            !_saving &&
+            snapshot.connectionState == ConnectionState.done;
+        return Column(
+          children: [
+            SwitchListTile(
+              title: const Text('Require member KYC review'),
+              subtitle: Text(policy.canManage
+                  ? 'Telephone is always required'
+                  : 'Only the Chairperson can change this setting'),
+              value: policy.kycRequired,
+              onChanged: canChange
+                  ? (value) => _save(
+                      kycRequired: value, ninRequired: policy.ninRequired)
+                  : null,
+            ),
+            SwitchListTile(
+              title: const Text('Require NIN for individual members'),
+              value: policy.ninRequired,
+              onChanged: canChange
+                  ? (value) => _save(
+                      kycRequired: policy.kycRequired, ninRequired: value)
+                  : null,
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
 class _SaccoControlsScreen extends ConsumerWidget {
   const _SaccoControlsScreen({required this.session});
 
@@ -416,6 +497,8 @@ class _SaccoControlsScreen extends ConsumerWidget {
               builder: (_) => const _OrganizationKycScreen(),
             )),
           ),
+          if (session.tenantId.isNotEmpty)
+            _MemberKycPolicyTile(key: ValueKey(session.tenantId)),
           _SettingsTile(
             icon: Icons.account_balance_outlined,
             title: 'Bank account verification',

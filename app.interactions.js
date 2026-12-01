@@ -1256,6 +1256,7 @@ function bindEvents() {
   });
   document.querySelector("[data-send-sacco-message]")?.addEventListener("click", () => sendSaccoMessage());
   document.querySelector("[data-save-membership-calendar]")?.addEventListener("click", () => saveMembershipCalendar());
+  document.getElementById("memberKycPolicyForm")?.addEventListener("submit", saveMemberKycPolicy);
   document.querySelector("[data-save-sacco-logo]")?.addEventListener("click", () => saveSaccoLogoSettings(false));
   document.querySelector("[data-clear-sacco-logo]")?.addEventListener("click", () => saveSaccoLogoSettings(true));
   document.querySelector("[data-download-mobile-approval]")?.addEventListener("click", () => downloadMobileNumberApprovalForm());

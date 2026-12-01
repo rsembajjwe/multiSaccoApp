@@ -439,7 +439,10 @@ async function refreshAll() {
   if (state.user?.tenantId && (hasPermission("tenants:view") || hasPermission("tenants:manage") || hasPermission("sacco-profile:manage"))) {
     endpoints.push(["saccoProfile", `/tenants/${encodeURIComponent(state.user.tenantId)}/profile`]);
   }
-  if (!isPlatform()) endpoints.push(["saccoPaymentAccounts", "/sacco-payment-accounts"]);
+  if (!isPlatform()) {
+    endpoints.push(["saccoPaymentAccounts", "/sacco-payment-accounts"]);
+    endpoints.push(["memberKycPolicy", "/member-kyc-policy"]);
+  }
   if (hasPermission("finance-source:view")) endpoints.push(["fundingSources", "/funding-sources"]);
   if (hasPermission("fund-types:view")) endpoints.push(["fundTypes", "/fund-types"]);
   if (!isPlatform() && hasPermission("members:view")) endpoints.push(["memberFundBalances", "/members/fund-balances"]);
@@ -454,7 +457,7 @@ async function refreshAll() {
   if (canAccessView("notifications")) endpoints.push(["providerJobRuns", "/notifications/provider-job-runs"]);
   if (canAccessView("notifications")) endpoints.push(["messages", "/notifications/messages"]);
   if (canAccessView("notifications")) endpoints.push(["notificationChannels", "/notification-channels"]);
-  const objectKeys = new Set(["operations", "regulatoryReport", "reconciliation", "securitySummary", "platformSecurityPolicy", "notificationIntegrationConfig", "mobileMoneyIntegrationConfig", "providerOperationalEvidence", "notificationChannels", "saccoProfile", "fleetSummary", "platformPaymentApprovalSummary"]);
+  const objectKeys = new Set(["operations", "regulatoryReport", "reconciliation", "securitySummary", "platformSecurityPolicy", "notificationIntegrationConfig", "mobileMoneyIntegrationConfig", "providerOperationalEvidence", "notificationChannels", "saccoProfile", "memberKycPolicy", "fleetSummary", "platformPaymentApprovalSummary"]);
   const results = await Promise.all(endpoints.map(async ([key, path]) => {
     const resolvedPath = pagedEndpointPath(key, path);
     return [key, await optionalApi(resolvedPath, objectKeys.has(key) ? null : [])];

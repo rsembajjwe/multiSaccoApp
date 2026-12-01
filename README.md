@@ -25,6 +25,7 @@ The production backend path is Java/Spring Boot in `backend-java`. The Node serv
 - Pesapal-only proprietor wallet settings with encrypted merchant credentials, sandbox/live environments, IPN readiness, callback configuration, and consolidated SMS wallet policy access.
 - Pesapal setup and integration boundary: `docs/pesapal-proprietor-wallet.md`.
 - Dedicated responsive billing portal at `/portal` for proprietor, SACCO and member accounts. The portal owns subscription and SMS-credit checkout; mobile apps show status only and do not open an embedded or external checkout.
+- A SACCO chairperson can choose whether to require member KYC review and a National Identification Number (NIN) under web **Settings → Membership → Member KYC** or staff app **Settings → SACCO setup**. Both are optional by default. Telephone is required to register and activate members.
 - Reports, compliance snapshot, and audit trail.
 - Proprietor SMS broadcasts to all or selected SACCO leadership, restricted to verified telephone numbers and fully delivery-audited.
 - Proprietor SMS inventory management with live AfroSMS monetary balance, configurable supply cost and SACCO selling rate, customer-credit liability tracking, margin reporting, and low-stock/overcommitment warnings.

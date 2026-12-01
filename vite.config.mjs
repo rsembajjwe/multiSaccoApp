@@ -6,6 +6,7 @@ import { transform } from "esbuild";
 
 const root = process.cwd();
 const outDir = "dist-vite";
+const classicBundleVersion = "20261201-member-kyc";
 
 export default defineConfig({
   root,
@@ -125,14 +126,14 @@ async function classicBundle(scriptSources) {
 function bundledIndex(indexHtml) {
   return indexHtml
     .replace(/<script\s+[^>]*src=["']app(?:\.[^"']+)?\.js(?:\?[^"']*)?["'][^>]*><\/script>\s*/g, "")
-    .replace("</body>", '  <script src="tereka-classic-app.js?v=20260810-vite-bundle-1"></script>\n</body>');
+    .replace("</body>", `  <script src="tereka-classic-app.js?v=${classicBundleVersion}"></script>\n</body>`);
 }
 
 function bundledServiceWorker(serviceWorker) {
   return serviceWorker
-    .replace(/tereka-shell-v[^"]+/, "tereka-shell-v20260810-vite-bundle-1")
+    .replace(/tereka-shell-v[^"]+/, `tereka-shell-v${classicBundleVersion}`)
     .replace(
       /\n\s*"\/app\.i18n\.js\?v=[^"]+",\s*\n\s*"\/app\.js\?v=[^"]+",/,
-      '\n  "/tereka-classic-app.js?v=20260810-vite-bundle-1",'
+      `\n  "/tereka-classic-app.js?v=${classicBundleVersion}",`
     );
 }

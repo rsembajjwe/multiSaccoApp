@@ -14,6 +14,7 @@ import com.methaltech.sacco.money.Money;
 import com.methaltech.sacco.notification.NotificationProviderException;
 import com.methaltech.sacco.notification.NotificationService;
 import com.methaltech.sacco.security.PasswordHasher;
+import com.methaltech.sacco.tenant.SaccoSettingsService;
 import com.methaltech.sacco.tenant.TenantService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -151,6 +152,7 @@ class MemberController {
     private final PasswordHasher passwordHasher;
     private final DocumentStorageService documentStorageService;
     private final MemberSubscriptionService memberSubscriptionService;
+    private final SaccoSettingsService saccoSettingsService;
 
     MemberController(
             MemberRepository memberRepository,
@@ -169,7 +171,8 @@ class MemberController {
             NotificationService notificationService,
             PasswordHasher passwordHasher,
             DocumentStorageService documentStorageService,
-            MemberSubscriptionService memberSubscriptionService) {
+            MemberSubscriptionService memberSubscriptionService,
+            SaccoSettingsService saccoSettingsService) {
         this.memberRepository = memberRepository;
         this.memberDocumentRepository = memberDocumentRepository;
         this.memberNextOfKinRepository = memberNextOfKinRepository;
@@ -187,6 +190,7 @@ class MemberController {
         this.passwordHasher = passwordHasher;
         this.documentStorageService = documentStorageService;
         this.memberSubscriptionService = memberSubscriptionService;
+        this.saccoSettingsService = saccoSettingsService;
     }
 
     @GetMapping
@@ -1534,12 +1538,15 @@ class MemberController {
         return memberRepository.findById(memberId)
                 .<ResponseEntity<?>>map(member -> {
                     if (!canAccessMember(currentSession, member)) return memberAccessDenied(currentSession, member);
-                    if ("active".equals(status) && !member.hasCurrentVerifiedKyc(LocalDate.now())) {
-                        return ResponseEntity.status(HttpStatus.CONFLICT)
-                                .body(ApiErrorResponse.of(
-                                        409,
-                                        "MEMBER_KYC_REQUIRED",
-                                        "Complete evidence-backed KYC with a current review date before activating the member."));
+                    if ("active".equals(status)) {
+                        if (member.getPhone() == null || member.getPhone().isBlank()) return phoneRequiredResponse();
+                        var policy = saccoSettingsService.memberKycPolicy(member.getTenantId());
+                        if (policy.kycRequired() && !member.hasCurrentVerifiedKyc(LocalDate.now())) {
+                            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                                    409, "MEMBER_KYC_REQUIRED",
+                                    "This SACCO requires a current KYC review before activating the member."));
+                        }
+                        if (policy.ninRequired() && lacksNin(member)) return ninRequiredResponse();
                     }
                     if (!"active".equals(status) && hasActiveLinkedStaff(member)) {
                         return ResponseEntity.status(HttpStatus.CONFLICT)
@@ -1607,6 +1614,13 @@ class MemberController {
                                             "KYC_MANUAL_ATTESTATION_REQUIRED",
                                             "Confirm consent, presence, original document inspection, identity details and photo match before approving member KYC."));
                         }
+                        if ("pending_approval".equals(member.getStatus())
+                                && (member.getPhone() == null || member.getPhone().isBlank())) {
+                            return phoneRequiredResponse();
+                        }
+                        if (saccoSettingsService.memberKycPolicy(member.getTenantId()).ninRequired() && lacksNin(member)) {
+                            return ninRequiredResponse();
+                        }
                         if ("individual".equals(member.getMemberType()) && member.getNationalId().isBlank()) {
                             return ResponseEntity.status(HttpStatus.CONFLICT)
                                     .body(ApiErrorResponse.of(409, "KYC_IDENTITY_NUMBER_REQUIRED", "Enter the member's National ID, passport number, or other approved identity number before verification."));
@@ -1656,6 +1670,22 @@ class MemberController {
                 })
                 .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
                         .body(ApiErrorResponse.of(404, "MEMBER_NOT_FOUND", "Member not found.")));
+    }
+
+    private boolean lacksNin(Member member) {
+        String number = member.getNationalId();
+        return "individual".equals(member.getMemberType())
+                && (number == null || !number.matches("(?i)C[MF][A-Z0-9]{12}"));
+    }
+
+    private ResponseEntity<ApiErrorResponse> phoneRequiredResponse() {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                409, "MEMBER_PHONE_REQUIRED", "Enter the member's telephone number before activating the membership."));
+    }
+
+    private ResponseEntity<ApiErrorResponse> ninRequiredResponse() {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                409, "KYC_NIN_REQUIRED", "This SACCO requires a 14-character NIN starting with CM or CF. Check the number against the original National ID evidence."));
     }
 
     private boolean hasActiveLinkedStaff(Member member) {
