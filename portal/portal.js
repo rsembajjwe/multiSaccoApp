@@ -42,6 +42,7 @@
     document.querySelectorAll("[data-account-type]").forEach((button) => button.addEventListener("click", () => setAccountType(button.dataset.accountType)));
     document.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => setView(button.dataset.view)));
     byId("loginForm").addEventListener("submit", login);
+    byId("passwordToggle").addEventListener("click", () => setPasswordVisible(byId("password").type === "password"));
     byId("logoutButton").addEventListener("click", logout);
     byId("refreshButton").addEventListener("click", refresh);
     byId("purchaseForm").addEventListener("submit", submitPurchase);
@@ -52,8 +53,17 @@
 
   function setAccountType(type) {
     state.accountType = type === "member" ? "member" : "staff";
-    document.querySelectorAll("[data-account-type]").forEach((button) => button.classList.toggle("active", button.dataset.accountType === state.accountType));
+    document.querySelectorAll("[data-account-type]").forEach((button) => {
+      const selected = button.dataset.accountType === state.accountType;
+      button.classList.toggle("active", selected);
+      button.setAttribute("aria-pressed", String(selected));
+    });
     byId("identifierLabel").textContent = state.accountType === "member" ? "Membership number, phone or email" : "Email, phone or username";
+  }
+
+  function setPasswordVisible(visible) {
+    byId("password").type = visible ? "text" : "password";
+    byId("passwordToggle").setAttribute("aria-pressed", String(visible));
   }
 
   async function login(event) {
@@ -63,13 +73,16 @@
     const saccoCode = byId("saccoCode").value.trim();
     const identifier = byId("identifier").value.trim();
     const password = byId("password").value;
+    const accountType = state.accountType;
+    setPasswordVisible(false);
     try {
-      const result = await api(state.accountType === "member" ? "/member-auth/login" : "/auth/login", {
+      const result = await api(accountType === "member" ? "/member-auth/login" : "/auth/login", {
         method: "POST",
-        body: state.accountType === "member"
+        body: accountType === "member"
           ? { saccoCode, identifier, password }
           : { code: saccoCode, saccoCode, username: identifier, password }
       }, "");
+      byId("password").value = "";
       if (result.passwordChangeRequired) throw new Error("Complete your first-login password change in the Staff app before using this portal.");
       if (result.mfaRequired) {
         state.challengeId = result.challengeId;
@@ -77,11 +90,11 @@
         byId("mfaCode").focus();
         return;
       }
-      await completeLogin(result, state.accountType === "member" ? "member" : "staff");
+      await completeLogin(result, accountType);
     } catch (error) {
       showMessage(byId("loginMessage"), error.message, "error");
     } finally {
-      setBusy(byId("loginButton"), false, "Sign in securely");
+      setBusy(byId("loginButton"), false, "Sign in");
     }
   }
 
@@ -153,6 +166,7 @@
   }
 
   function showLogin(message = "") {
+    document.body.classList.add("portal-sign-in");
     byId("loginView").hidden = false;
     byId("appView").hidden = true;
     byId("sessionActions").hidden = true;
@@ -160,6 +174,7 @@
   }
 
   function showApp() {
+    document.body.classList.remove("portal-sign-in");
     byId("loginView").hidden = true;
     byId("appView").hidden = false;
     byId("sessionActions").hidden = false;

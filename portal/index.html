@@ -7,9 +7,9 @@
   <meta name="description" content="Tereka Online subscriptions and SMS credits portal">
   <title>Tereka Online Portal</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/portal/portal.css?v=20261127-1">
+  <link rel="stylesheet" href="/portal/portal.css?v=20261201-1">
 </head>
-<body>
+<body class="portal-sign-in">
   <div class="portal-shell">
     <header class="topbar">
       <a class="brand" href="/portal/" aria-label="Tereka Online portal home">
@@ -25,32 +25,36 @@
     <main>
       <section id="loginView" class="login-layout">
         <div class="login-copy">
-          <span class="eyebrow">Secure web payments</span>
-          <h1>Manage access without purchasing inside the mobile apps.</h1>
-          <p>Proprietors, SACCO officials and members can review subscriptions and purchase SMS credits through one protected portal.</p>
-          <div class="trust-list">
-            <span>Tenant-isolated accounts</span>
-            <span>Pesapal verified payments</span>
-            <span>Automatic entitlement updates</span>
+          <div class="login-intro">
+            <p class="login-kicker">Payment portal</p>
+            <h1>Manage subscriptions <span>and SMS credits.</span></h1>
           </div>
+          <p class="login-provider">Payments processed by <strong>Pesapal</strong></p>
         </div>
 
-        <section class="card login-card" aria-labelledby="loginTitle">
+        <section class="login-card" aria-labelledby="loginTitle">
           <div>
-            <span class="eyebrow">Account access</span>
             <h2 id="loginTitle">Sign in</h2>
-            <p class="muted">Use the same credentials issued for your Tereka account.</p>
+            <p class="login-hint">Use your existing Tereka account.</p>
           </div>
           <div class="account-switch" role="group" aria-label="Account type">
-            <button class="active" type="button" data-account-type="staff">Proprietor / SACCO</button>
-            <button type="button" data-account-type="member">Member</button>
+            <button class="active" type="button" data-account-type="staff" aria-pressed="true">Proprietor / SACCO</button>
+            <button type="button" data-account-type="member" aria-pressed="false">Member</button>
           </div>
           <form id="loginForm" class="form-stack">
             <label><span>SACCO or platform code</span><input id="saccoCode" name="saccoCode" autocomplete="organization" required placeholder="e.g. HOIM or PLATFORM"></label>
             <label><span id="identifierLabel">Email, phone or username</span><input id="identifier" name="identifier" autocomplete="username" required></label>
-            <label><span>Password</span><input id="password" name="password" type="password" autocomplete="current-password" required></label>
+            <div class="password-field">
+              <label for="password"><span>Password</span></label>
+              <div class="password-input">
+                <input id="password" name="password" type="password" autocomplete="current-password" required>
+                <button id="passwordToggle" type="button" aria-label="Show password" aria-controls="password" aria-pressed="false">
+                  <span class="password-eye" aria-hidden="true"></span>
+                </button>
+              </div>
+            </div>
             <div id="loginMessage" class="message" role="alert" hidden></div>
-            <button id="loginButton" class="button primary" type="submit">Sign in securely</button>
+            <button id="loginButton" class="button primary" type="submit">Sign in</button>
           </form>
         </section>
       </section>
@@ -102,6 +106,6 @@
     </form>
   </dialog>
 
-  <script src="/portal/portal.js?v=20261127-1"></script>
+  <script src="/portal/portal.js?v=20261201-1"></script>
 </body>
 </html>
