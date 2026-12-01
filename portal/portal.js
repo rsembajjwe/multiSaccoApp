@@ -296,10 +296,15 @@
 
   function memberSmsCard(wide = false) {
     const wallet = state.smsWallet || {};
+    const actions = `<div class="action-row">
+      <button type="button" class="button primary" data-action="member-sms">Buy SMS credits for myself</button>
+      <button type="button" class="button ghost" data-action="gift-sms">Buy SMS credits for another member</button>
+      ${state.smsWalletRestriction ? '<button type="button" class="button ghost" data-action="view-subscriptions">View subscriptions</button>' : ""}
+    </div>`;
     if (state.smsWalletRestriction) {
-      return `<article class="content-card ${wide ? "wide" : ""}"><div class="card-heading"><div><h2>Personal SMS credits</h2><p class="muted">An active subscription is required to view your SMS wallet.</p></div></div><div class="action-row"><button class="button ghost" data-action="view-subscriptions">View subscriptions</button><button class="button primary" data-action="member-sms">Buy SMS credits</button></div></article>`;
+      return `<article class="content-card ${wide ? "wide" : ""}"><div class="card-heading"><div><h2>Personal SMS credits</h2><p class="muted">An active subscription is required to view your SMS wallet.</p></div></div>${actions}</article>`;
     }
-    return `<article class="content-card ${wide ? "wide" : ""}"><div class="card-heading"><div><h2>Personal SMS credits</h2><p class="muted">Credits can be purchased for yourself or another active member.</p></div><span class="pill active">${integer.format(number(wallet.balance))} available</span></div><div class="detail-list"><div class="detail-row"><span>Current balance</span><strong>${integer.format(number(wallet.balance))} SMS</strong></div><div class="detail-row"><span>Price per credit</span><strong>${money.format(number(wallet.unitPrice))}</strong></div></div><div class="action-row"><button class="button primary" data-action="member-sms">Buy SMS credits</button></div></article>`;
+    return `<article class="content-card ${wide ? "wide" : ""}"><div class="card-heading"><div><h2>Personal SMS credits</h2><p class="muted">Credits can be purchased for yourself or another active member.</p></div><span class="pill active">${integer.format(number(wallet.balance))} available</span></div><div class="detail-list"><div class="detail-row"><span>Current balance</span><strong>${integer.format(number(wallet.balance))} SMS</strong></div><div class="detail-row"><span>Price per credit</span><strong>${money.format(number(wallet.unitPrice))}</strong></div></div>${actions}</article>`;
   }
 
   function renderStaffView() {
@@ -335,6 +340,7 @@
     if (action === "member-subscription" && !ownSubscriptionPaid()) return openPurchase("member_subscription");
     if (action === "gift-subscription") return openPurchase("member_subscription", "", true);
     if (action === "member-sms") return openPurchase("member_sms");
+    if (action === "gift-sms") return openPurchase("member_sms", "", true);
     if (action === "sacco-subscription") return openPurchase("sacco_subscription", button.dataset.id);
     if (action === "sacco-sms") return openPurchase("sacco_sms", byId("smsTenant")?.value || ownTenantId());
     if (action === "staff-member-sms") return openPurchase("staff_member_sms", byId("memberSmsTenant")?.value || ownTenantId());
@@ -345,11 +351,13 @@
     const fields = byId("purchaseFields");
     const definitions = {
       member_subscription: forAnotherMember
-        ? ["Subscribe for another member", "Enter the membership number of an active member in your SACCO whose subscription is unpaid.", beneficiaryField(true)]
+        ? ["Subscribe for another member", "Enter the membership number of an active member in your SACCO whose subscription is unpaid.", beneficiaryField()]
         : ["Purchase my subscription", "Pay the balance for your current subscription cycle.", ""],
-      member_sms: ["Personal SMS credits", "Choose the number of credits and beneficiary.", `${smsCountField()}${beneficiaryField()}`],
+      member_sms: forAnotherMember
+        ? ["Buy SMS credits for another member", "Enter the membership number of an active member in your SACCO.", `${smsCountField()}${beneficiaryField()}`]
+        : ["Buy SMS credits for myself", "Choose how many credits to add to your SMS wallet.", smsCountField()],
       sacco_sms: ["SACCO SMS credits", "Credits are added only after Pesapal verifies payment.", smsCountField("100")],
-      staff_member_sms: ["Member SMS credits", "Enter an active membership number in the selected SACCO.", `${smsCountField("100")}${beneficiaryField(true)}`],
+      staff_member_sms: ["Member SMS credits", "Enter an active membership number in the selected SACCO.", `${smsCountField("100")}${beneficiaryField()}`],
       sacco_subscription: ["SACCO subscription", "Pay the outstanding balance or add paid member capacity.", `<label><span>Additional member slots (optional)</span><input id="memberSlots" inputmode="numeric" placeholder="Leave blank to pay the balance"></label>`]
     };
     const [title, description, html] = definitions[type];
@@ -360,7 +368,7 @@
     byId("purchaseDialog").showModal();
   }
 
-  function beneficiaryField(required = false) { return `<label><span>Beneficiary membership number${required ? "" : " (optional)"}</span><input id="beneficiaryMembershipNo" ${required ? "required" : ""} placeholder="${required ? "Enter membership number" : "Leave blank for yourself"}"></label>`; }
+  function beneficiaryField() { return `<label><span>Beneficiary membership number</span><input id="beneficiaryMembershipNo" required placeholder="Enter membership number"></label>`; }
   function smsCountField(value = "20") { return `<label><span>Number of SMS credits</span><input id="smsCount" value="${value}" inputmode="numeric" required></label>`; }
 
   async function submitPurchase(event) {
@@ -378,11 +386,11 @@
         const slots = positiveInteger(byId("memberSlots")?.value);
         body = slots ? { memberSlots: slots } : {};
       } else if (state.kind === "member") {
-        if (type === "member_subscription") {
-          if (!forAnotherMember && ownSubscriptionPaid()) throw new Error("Your subscription is already paid.");
-          if (forAnotherMember && (!membershipNo || membershipNo.toUpperCase() === state.session?.member?.membershipNo?.toUpperCase())) {
-            throw new Error("Enter another member’s membership number.");
-          }
+        if (type === "member_subscription" && !forAnotherMember && ownSubscriptionPaid()) {
+          throw new Error("Your subscription is already paid.");
+        }
+        if (forAnotherMember && (!membershipNo || membershipNo.toUpperCase() === state.session?.member?.membershipNo?.toUpperCase())) {
+          throw new Error("Enter another member’s membership number.");
         }
         path = "/member-auth/pesapal-checkouts";
         body = { purchaseType: type, smsCount: positiveInteger(byId("smsCount")?.value), beneficiaryMembershipNo: membershipNo };
