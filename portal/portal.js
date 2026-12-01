@@ -14,6 +14,7 @@
     tenants: [],
     membership: null,
     smsWallet: null,
+    smsWalletRestriction: "",
     currentView: "overview",
     purchase: null,
     challengeId: ""
@@ -57,12 +58,16 @@
 
   function setAccountType(type) {
     state.accountType = type === "member" ? "member" : "staff";
+    const member = state.accountType === "member";
     document.querySelectorAll("[data-account-type]").forEach((button) => {
       const selected = button.dataset.accountType === state.accountType;
       button.classList.toggle("active", selected);
       button.setAttribute("aria-pressed", String(selected));
     });
-    byId("identifierLabel").textContent = state.accountType === "member" ? "Membership number, phone or email" : "Email, phone or username";
+    byId("saccoIdField").hidden = member;
+    byId("saccoCode").disabled = member;
+    byId("identifierLabel").textContent = member ? "SACCO member ID" : "Email, phone or username";
+    byId("identifier").placeholder = member ? "e.g. HOIM-0001" : "";
   }
 
   function setPasswordVisible(visible) {
@@ -74,10 +79,12 @@
     event.preventDefault();
     setBusy(byId("loginButton"), true, "Signing in...");
     showMessage(byId("loginMessage"), "");
-    const saccoCode = byId("saccoCode").value.trim();
     const identifier = byId("identifier").value.trim();
     const password = byId("password").value;
     const accountType = state.accountType;
+    const saccoCode = accountType === "member"
+      ? /^([a-z]{4})-\d+$/i.exec(identifier)?.[1]?.toUpperCase()
+      : byId("saccoCode").value.trim();
     setPasswordVisible(false);
     try {
       const result = await api(accountType === "member" ? "/member-auth/login" : "/auth/login", {
@@ -137,16 +144,26 @@
     state.subscriptions = [];
     state.membership = null;
     state.smsWallet = null;
+    state.smsWalletRestriction = "";
+    state.currentView = "overview";
     sessionStorage.removeItem(TOKEN_KEY);
     sessionStorage.removeItem(SESSION_KIND_KEY);
   }
 
   async function loadPortalData() {
     if (state.kind === "member") {
-      [state.membership, state.smsWallet] = await Promise.all([
+      const [membership, wallet] = await Promise.all([
         optionalApi("/member-auth/membership", null),
         optionalApi("/member-auth/sms/wallet", null)
+          .then((data) => ({ data, restriction: "" }))
+          .catch((error) => {
+            if (error.status !== 402 || !["MEMBER_APP_SUBSCRIPTION_REQUIRED", "SACCO_SUBSCRIPTION_REQUIRED"].includes(error.code)) throw error;
+            return { data: null, restriction: error.code };
+          })
       ]);
+      state.membership = membership;
+      state.smsWallet = wallet.data;
+      state.smsWalletRestriction = wallet.restriction;
       return;
     }
     [state.subscriptions, state.packages, state.tenants] = await Promise.all([
@@ -187,7 +204,7 @@
     byId("profileName").textContent = identity.name;
     byId("profileContext").textContent = identity.context;
     byId("profileInitial").textContent = identity.name.slice(0, 1).toUpperCase();
-    render();
+    setView(state.smsWalletRestriction === "MEMBER_APP_SUBSCRIPTION_REQUIRED" ? "subscriptions" : state.currentView);
   }
 
   function identityDetails() {
@@ -238,7 +255,9 @@
       <div class="metric-grid">
         ${metric("Subscription", label(membership.lifecycleState || membership.status || "not active"), membership.expiry ? `Expires ${date(membership.expiry)}` : "Annual member access")}
         ${metric("Balance due", money.format(number(membership.balanceDue)), "Member app subscription")}
-        ${metric("SMS credits", integer.format(number(wallet.balance)), `${money.format(number(wallet.unitPrice))} per credit`)}
+        ${state.smsWalletRestriction
+          ? metric("SMS credits", "Unavailable", "Subscription required to view balance")
+          : metric("SMS credits", integer.format(number(wallet.balance)), `${money.format(number(wallet.unitPrice))} per credit`)}
         ${metric("SACCO", escapeHtml(state.session?.tenant?.name || "-"), escapeHtml(state.session?.member?.membershipNo || "Member"))}
       </div>
       <div class="content-grid">
@@ -253,11 +272,36 @@
 
   function memberSubscriptionCard(wide = false) {
     const row = state.membership || {};
-    return `<article class="content-card ${wide ? "wide" : ""}"><div class="card-heading"><div><h2>Member subscription</h2><p class="muted">Annual access for yourself or another active member.</p></div>${statusPill(row.lifecycleState || row.status)}</div><div class="detail-list"><div class="detail-row"><span>Plan</span><strong>${escapeHtml(row.planName || "Member annual access")}</strong></div><div class="detail-row"><span>Amount</span><strong>${money.format(number(row.amount))}</strong></div><div class="detail-row"><span>Paid</span><strong>${money.format(number(row.paid))}</strong></div><div class="detail-row"><span>Expiry</span><strong>${date(row.expiry)}</strong></div></div><div class="action-row"><button class="button primary" data-action="member-subscription">Purchase subscription</button></div></article>`;
+    const paid = ownSubscriptionPaid();
+    return `<article class="content-card ${wide ? "wide" : ""}">
+      <div class="card-heading"><div><h2>Member subscription</h2><p class="muted">${paid ? "Your subscription is paid for the current cycle." : "Annual access for yourself or another active member."}</p></div>${statusPill(row.lifecycleState || row.status)}</div>
+      <div class="detail-list">
+        <div class="detail-row"><span>Plan</span><strong>${escapeHtml(row.planName || "Member annual access")}</strong></div>
+        <div class="detail-row"><span>Amount</span><strong>${money.format(number(row.amount))}</strong></div>
+        <div class="detail-row"><span>Paid</span><strong>${money.format(number(row.paid))}</strong></div>
+        <div class="detail-row"><span>Expiry</span><strong>${date(row.expiry)}</strong></div>
+      </div>
+      <div class="action-row">
+        <button type="button" class="button primary" data-action="member-subscription" ${paid ? "disabled" : ""}>Purchase my subscription</button>
+        <button type="button" class="button ${paid ? "primary" : "ghost"}" data-action="gift-subscription">Subscribe for another member</button>
+      </div>
+    </article>`;
+  }
+
+  function ownSubscriptionPaid() {
+    const subscription = state.membership;
+    if (!subscription) return false;
+    const balanceDue = subscription.balanceDue ?? (
+      subscription.amount == null ? null : Number(subscription.amount) - Number(subscription.paid ?? 0)
+    );
+    return balanceDue != null && Number(balanceDue) <= 0;
   }
 
   function memberSmsCard(wide = false) {
     const wallet = state.smsWallet || {};
+    if (state.smsWalletRestriction) {
+      return `<article class="content-card ${wide ? "wide" : ""}"><div class="card-heading"><div><h2>Personal SMS credits</h2><p class="muted">An active subscription is required to view your SMS wallet.</p></div></div><div class="action-row"><button class="button ghost" data-action="view-subscriptions">View subscriptions</button><button class="button primary" data-action="member-sms">Buy SMS credits</button></div></article>`;
+    }
     return `<article class="content-card ${wide ? "wide" : ""}"><div class="card-heading"><div><h2>Personal SMS credits</h2><p class="muted">Credits can be purchased for yourself or another active member.</p></div><span class="pill active">${integer.format(number(wallet.balance))} available</span></div><div class="detail-list"><div class="detail-row"><span>Current balance</span><strong>${integer.format(number(wallet.balance))} SMS</strong></div><div class="detail-row"><span>Price per credit</span><strong>${money.format(number(wallet.unitPrice))}</strong></div></div><div class="action-row"><button class="button primary" data-action="member-sms">Buy SMS credits</button></div></article>`;
   }
 
@@ -291,18 +335,21 @@
     const action = button.dataset.action;
     if (action === "view-subscriptions") return setView("subscriptions");
     if (action === "view-sms") return setView("sms");
-    if (action === "member-subscription") return openPurchase("member_subscription");
+    if (action === "member-subscription" && !ownSubscriptionPaid()) return openPurchase("member_subscription");
+    if (action === "gift-subscription") return openPurchase("member_subscription", "", true);
     if (action === "member-sms") return openPurchase("member_sms");
     if (action === "sacco-subscription") return openPurchase("sacco_subscription", button.dataset.id);
     if (action === "sacco-sms") return openPurchase("sacco_sms", byId("smsTenant")?.value || ownTenantId());
     if (action === "staff-member-sms") return openPurchase("staff_member_sms", byId("memberSmsTenant")?.value || ownTenantId());
   }
 
-  function openPurchase(type, targetId = "") {
-    state.purchase = { type, targetId };
+  function openPurchase(type, targetId = "", forAnotherMember = false) {
+    state.purchase = { type, targetId, forAnotherMember };
     const fields = byId("purchaseFields");
     const definitions = {
-      member_subscription: ["Member subscription", "Purchase annual access for yourself or another active member.", beneficiaryField()],
+      member_subscription: forAnotherMember
+        ? ["Subscribe for another member", "Enter the membership number of an active member in your SACCO whose subscription is unpaid.", beneficiaryField(true)]
+        : ["Purchase my subscription", "Pay the balance for your current subscription cycle.", ""],
       member_sms: ["Personal SMS credits", "Choose the number of credits and beneficiary.", `${smsCountField()}${beneficiaryField()}`],
       sacco_sms: ["SACCO SMS credits", "Credits are added only after Pesapal verifies payment.", smsCountField("100")],
       staff_member_sms: ["Member SMS credits", "Enter an active membership number in the selected SACCO.", `${smsCountField("100")}${beneficiaryField(true)}`],
@@ -325,7 +372,8 @@
     setBusy(byId("purchaseSubmit"), true, "Preparing checkout...");
     showMessage(byId("purchaseMessage"), "");
     try {
-      const { type, targetId } = state.purchase;
+      const { type, targetId, forAnotherMember } = state.purchase;
+      const membershipNo = byId("beneficiaryMembershipNo")?.value.trim() || "";
       let path;
       let body;
       if (type === "sacco_subscription") {
@@ -333,8 +381,14 @@
         const slots = positiveInteger(byId("memberSlots")?.value);
         body = slots ? { memberSlots: slots } : {};
       } else if (state.kind === "member") {
+        if (type === "member_subscription") {
+          if (!forAnotherMember && ownSubscriptionPaid()) throw new Error("Your subscription is already paid.");
+          if (forAnotherMember && (!membershipNo || membershipNo.toUpperCase() === state.session?.member?.membershipNo?.toUpperCase())) {
+            throw new Error("Enter another member’s membership number.");
+          }
+        }
         path = "/member-auth/pesapal-checkouts";
-        body = { purchaseType: type, smsCount: positiveInteger(byId("smsCount")?.value), beneficiaryMembershipNo: byId("beneficiaryMembershipNo")?.value.trim() || "" };
+        body = { purchaseType: type, smsCount: positiveInteger(byId("smsCount")?.value), beneficiaryMembershipNo: membershipNo };
       } else {
         path = "/members/pesapal-checkouts";
         body = {
