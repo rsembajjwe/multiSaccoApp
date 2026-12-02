@@ -7,6 +7,7 @@ import com.methaltech.sacco.member.MemberSubscriptionService;
 import com.methaltech.sacco.money.Money;
 import com.methaltech.sacco.notification.MemberSmsWalletService;
 import com.methaltech.sacco.notification.SmsWalletService;
+import com.methaltech.sacco.tenant.TenantService;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.Locale;
@@ -26,11 +27,12 @@ class PesapalMemberPurchaseService {
     private final MemberSmsWalletService memberSmsWallet;
     private final SmsWalletService saccoSmsWallet;
     private final TransactionTemplate transactions;
+    private final TenantService tenants;
 
     PesapalMemberPurchaseService(PesapalMemberPurchaseOrderRepository orders, PesapalGatewayClient gateway,
             MemberSubscriptionService subscriptions, MemberSubscriptionRepository subscriptionRepository,
             MemberSmsWalletService memberSmsWallet, SmsWalletService saccoSmsWallet,
-            TransactionTemplate transactions) {
+            TransactionTemplate transactions, TenantService tenants) {
         this.orders = orders;
         this.gateway = gateway;
         this.subscriptions = subscriptions;
@@ -38,6 +40,7 @@ class PesapalMemberPurchaseService {
         this.memberSmsWallet = memberSmsWallet;
         this.saccoSmsWallet = saccoSmsWallet;
         this.transactions = transactions;
+        this.tenants = tenants;
     }
 
     PurchaseResponse create(Member beneficiary, String tenantId, PurchaseRequest request,
@@ -75,7 +78,10 @@ class PesapalMemberPurchaseService {
             if (amount.signum() <= 0) throw new IllegalStateException("The proprietor SMS selling rate is not configured.");
         }
 
-        String reference = "TPM-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
+        String saccoId = tenants.findById(tenantId).orElseThrow(
+                () -> new IllegalArgumentException("SACCO account not found.")).abbreviation();
+        String memberId = beneficiary == null ? null : beneficiary.getMembershipNo();
+        String reference = PesapalPaymentNarration.reference("TPM", saccoId, memberId);
         PesapalMemberPurchaseOrder order = orders.save(new PesapalMemberPurchaseOrder(
                 "pesapal_member_order_" + UUID.randomUUID(), key, reference, tenantId,
                 beneficiary == null ? null : beneficiary.getId(), subscription == null ? null : subscription.getId(),
@@ -83,7 +89,7 @@ class PesapalMemberPurchaseService {
         String[] names = names(payerName);
         try {
             var submitted = gateway.submitOrder(new PesapalGatewayClient.SubmitOrder(
-                    reference, amount, "UGX", description(type, beneficiary, smsCount),
+                    reference, amount, "UGX", PesapalPaymentNarration.description(saccoId, memberId, purpose(type, smsCount)),
                     payerEmail, payerPhone, "UG", names[0], names[1]));
             order.submitted(submitted.orderTrackingId(), submitted.redirectUrl());
             return response(orders.save(order));
@@ -145,12 +151,11 @@ class PesapalMemberPurchaseService {
                 order.getCreatedAt(), order.getCompletedAt());
     }
 
-    private String description(String type, Member member, Integer smsCount) {
-        String beneficiary = member == null ? "SACCO" : member.getMembershipNo();
+    private String purpose(String type, Integer smsCount) {
         return switch (type) {
-            case "member_subscription" -> "Tereka member subscription - " + beneficiary;
-            case "member_sms" -> "Tereka personal SMS credits " + smsCount + " - " + beneficiary;
-            default -> "Tereka SACCO SMS credits " + smsCount;
+            case "member_subscription" -> "Member sub";
+            case "member_sms" -> "SMS " + smsCount;
+            default -> "SACCO SMS " + smsCount;
         };
     }
 
