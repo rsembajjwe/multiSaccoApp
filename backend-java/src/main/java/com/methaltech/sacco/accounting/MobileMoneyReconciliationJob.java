@@ -27,6 +27,7 @@ public class MobileMoneyReconciliationJob {
     private final MobileMoneyPaymentRequestRepository paymentRequestRepository;
     private final MobileMoneyProviderRouter mobileMoneyRouter;
     private final IntegrationJobRunRepository jobRunRepository;
+    private final MobileMoneyController mobileMoneyController;
     private final AtomicReference<MobileMoneyReconciliationSummary> lastSummary =
             new AtomicReference<>(MobileMoneyReconciliationSummary.empty());
 
@@ -51,6 +52,15 @@ public class MobileMoneyReconciliationJob {
         int updated = 0;
         int failed = 0;
         for (MobileMoneyPaymentRequestEntity request : requests) {
+            if (RelworxMobileMoneyProvider.ID.equals(request.getProvider())) {
+                try {
+                    if (mobileMoneyController.reconcileRelworxRequest(request.getId())) updated++;
+                    else failed++;
+                } catch (MobileMoneyProviderException exception) {
+                    failed++;
+                }
+                continue;
+            }
             try {
                 MobileMoneyProviderStatusResult result = mobileMoneyRouter.resolve(request.getProvider()).queryPaymentStatus(request);
                 request.syncProviderStatus(result);

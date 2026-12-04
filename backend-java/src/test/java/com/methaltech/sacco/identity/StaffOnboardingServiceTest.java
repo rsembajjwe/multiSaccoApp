@@ -64,6 +64,48 @@ class StaffOnboardingServiceTest {
     }
 
     @Test
+    void rejectsLegacyPhoneFormatOnlyInTheTargetSacco() {
+        UserRepository users = mock(UserRepository.class);
+        OnboardingNotificationService notifications = mock(OnboardingNotificationService.class);
+        TenantService tenants = mock(TenantService.class);
+        when(users.existsByTenantIdAndPhone("tenant_one", "0772123456")).thenReturn(true);
+        when(users.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        TenantResponse tenant = mock(TenantResponse.class);
+        when(tenants.findById("tenant_two")).thenReturn(Optional.of(tenant));
+        StaffOnboardingService service = new StaffOnboardingService(users, new PasswordHasher(), notifications, tenants);
+
+        org.junit.jupiter.api.Assertions.assertThrows(org.springframework.dao.DataIntegrityViolationException.class,
+                () -> service.createUser("tenant_one", "Official", null, "+256772123456", "sms"));
+        org.mockito.Mockito.verifyNoInteractions(notifications);
+
+        User created = service.createUser("tenant_two", "Official", null, "0772 123456", "sms");
+        assertEquals("+256772123456", created.getPhone());
+        verify(notifications).sendTemporaryPassword(eq("sms"), eq("+256772123456"), eq("Official"),
+                any(), any(), any());
+    }
+
+    @Test
+    void sendsTheSameTemporaryPasswordToThePhoneAndEmailOnSave() {
+        UserRepository users = mock(UserRepository.class);
+        OnboardingNotificationService notifications = mock(OnboardingNotificationService.class);
+        TenantService tenants = mock(TenantService.class);
+        when(users.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        TenantResponse tenant = mock(TenantResponse.class);
+        when(tenant.name()).thenReturn("Village Savers");
+        when(tenant.abbreviation()).thenReturn("VILL");
+        when(tenants.findById("tenant_village")).thenReturn(Optional.of(tenant));
+        StaffOnboardingService service = new StaffOnboardingService(users, new PasswordHasher(), notifications, tenants);
+
+        service.createUser("tenant_village", "Treasurer", "staff@example.org", "0772 123-456", "email");
+
+        ArgumentCaptor<String> password = ArgumentCaptor.forClass(String.class);
+        verify(notifications).sendTemporaryPassword(eq("email"), eq("staff@example.org"),
+                eq("Treasurer"), eq("Village Savers"), eq("VILL"), password.capture());
+        verify(notifications).sendTemporaryPassword("sms", "+256772123456",
+                "Treasurer", "Village Savers", "VILL", password.getValue());
+    }
+
+    @Test
     void completingFirstLoginVerifiesOnlySelectedContact() {
         User user = new User(
                 "user_one", "tenant_green", "SMS User", null, "+256700000001",

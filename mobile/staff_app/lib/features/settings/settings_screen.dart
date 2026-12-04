@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+
+import 'withdrawal_fee_screen.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:file_selector/file_selector.dart';
 
@@ -376,6 +378,87 @@ class _KycRequirementCard extends StatelessWidget {
   }
 }
 
+class _MemberKycPolicyTile extends ConsumerStatefulWidget {
+  const _MemberKycPolicyTile({super.key});
+
+  @override
+  ConsumerState<_MemberKycPolicyTile> createState() =>
+      _MemberKycPolicyTileState();
+}
+
+class _MemberKycPolicyTileState extends ConsumerState<_MemberKycPolicyTile> {
+  late var _policy = ref.read(adminRepositoryProvider).memberKycPolicy();
+  bool _saving = false;
+
+  void _reload() {
+    setState(() => _policy = ref.read(adminRepositoryProvider).memberKycPolicy());
+  }
+
+  Future<void> _save({required bool kycRequired, required bool ninRequired}) async {
+    setState(() => _saving = true);
+    try {
+      await ref.read(adminRepositoryProvider).updateMemberKycPolicy(
+            kycRequired: kycRequired,
+            ninRequired: ninRequired,
+          );
+      if (mounted) _reload();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not save member KYC policy: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder(
+      future: _policy,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return ListTile(
+            title: const Text('Member KYC policy unavailable'),
+            trailing: TextButton(onPressed: _reload, child: const Text('Retry')),
+          );
+        }
+        final policy = snapshot.data;
+        if (policy == null) {
+          return const ListTile(title: Text('Loading member KYC policy…'));
+        }
+        final canChange = policy.canManage &&
+            !_saving &&
+            snapshot.connectionState == ConnectionState.done;
+        return Column(
+          children: [
+            SwitchListTile(
+              title: const Text('Require member KYC review'),
+              subtitle: Text(policy.canManage
+                  ? 'Telephone is always required'
+                  : 'Only the Chairperson can change this setting'),
+              value: policy.kycRequired,
+              onChanged: canChange
+                  ? (value) => _save(
+                      kycRequired: value, ninRequired: policy.ninRequired)
+                  : null,
+            ),
+            SwitchListTile(
+              title: const Text('Require NIN for individual members'),
+              value: policy.ninRequired,
+              onChanged: canChange
+                  ? (value) => _save(
+                      kycRequired: policy.kycRequired, ninRequired: value)
+                  : null,
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
 class _SaccoControlsScreen extends ConsumerWidget {
   const _SaccoControlsScreen({required this.session});
 
@@ -416,6 +499,8 @@ class _SaccoControlsScreen extends ConsumerWidget {
               builder: (_) => const _OrganizationKycScreen(),
             )),
           ),
+          if (session.tenantId.isNotEmpty)
+            _MemberKycPolicyTile(key: ValueKey(session.tenantId)),
           _SettingsTile(
             icon: Icons.account_balance_outlined,
             title: 'Bank account verification',
@@ -439,14 +524,23 @@ class _SaccoControlsScreen extends ConsumerWidget {
             onTap: () =>
                 _showInterestDialog(context, ref, session, profileAsync),
           ),
+          if (session.roleNames.any((role) =>
+              const {'chairperson', 'sacco chairperson'}.contains(role.trim().toLowerCase())))
+            _SettingsTile(
+              icon: Icons.request_quote_outlined,
+              title: 'Default loan charge',
+              subtitle: 'Set the fixed charge applied to each new loan',
+              enabled: session.tenantId.isNotEmpty,
+              onTap: () => _showDefaultLoanCharge(context, ref),
+            ),
           _SettingsTile(
             icon: Icons.policy_outlined,
             title: 'Loan credit policy',
             subtitle: profileAsync?.maybeWhen(
                   data: (profile) =>
-                      'DSR ${profile.loanMaxDsrPercent}% · single ${Fmt.money(profile.loanApprovalSingleMax)} · dual ${Fmt.money(profile.loanApprovalDualMax)}',
+                      'DSR ${profile.loanMaxDsrPercent}%',
                   orElse: () =>
-                      'Configure DSR, approval thresholds, interest method and penalties',
+                      'Configure DSR, interest method and penalties',
                 ) ??
                 'Configure DSR, approval thresholds, interest method and penalties',
             enabled: canManageTerms && session.tenantId.isNotEmpty,
@@ -457,6 +551,17 @@ class _SaccoControlsScreen extends ConsumerWidget {
               profileAsync?.asData?.value,
             ),
           ),
+          if (session.roleNames.any((name) =>
+              const {'chairperson', 'sacco chairperson'}.contains(name.trim().toLowerCase())))
+            _SettingsTile(
+              icon: Icons.price_change_outlined,
+              title: 'Withdrawal fees',
+              enabled: session.tenantId.isNotEmpty,
+              subtitle: 'Set fees by payout amount',
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => const WithdrawalFeeScreen(),
+              )),
+            ),
           _SettingsTile(
             icon: Icons.event_repeat_outlined,
             title: 'Savings cycle and withdrawals',
@@ -552,6 +657,62 @@ class _SaccoControlsScreen extends ConsumerWidget {
     }
   }
 
+  Future<void> _showDefaultLoanCharge(BuildContext context, WidgetRef ref) async {
+    try {
+      final repository = ref.read(adminRepositoryProvider);
+      final amount = await repository.loanDefaultCharge();
+      if (!context.mounted) return;
+      final charge = TextEditingController(text: amount.toString());
+      final form = GlobalKey<FormState>();
+      try {
+        final value = await showDialog<num>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('Default loan charge'),
+            content: Form(
+              key: form,
+              child: TextFormField(
+                controller: charge,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(labelText: 'Fixed charge per new loan'),
+                validator: (value) {
+                  final parsed = num.tryParse((value ?? '').trim().replaceAll(',', ''));
+                  return parsed == null || !parsed.isFinite || parsed < 0
+                      ? 'Enter a nonnegative amount.'
+                      : null;
+                },
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
+              FilledButton(
+                onPressed: () {
+                  if (form.currentState!.validate()) {
+                    Navigator.pop(dialogContext, num.parse(charge.text.trim().replaceAll(',', '')));
+                  }
+                },
+                child: const Text('Save charge'),
+              ),
+            ],
+          ),
+        );
+        if (value == null || !context.mounted) return;
+        await repository.setLoanDefaultCharge(value);
+        if (!context.mounted) return;
+        ref.invalidate(loanDefaultChargeProvider);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Default loan charge saved.')),
+        );
+      } finally {
+        charge.dispose();
+      }
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+      }
+    }
+  }
+
   Future<void> _showLoanCreditPolicyDialog(
     BuildContext context,
     WidgetRef ref,
@@ -560,9 +721,6 @@ class _SaccoControlsScreen extends ConsumerWidget {
   ) async {
     if (profile == null) return;
     final dsr = TextEditingController(text: '${profile.loanMaxDsrPercent}');
-    final single =
-        TextEditingController(text: '${profile.loanApprovalSingleMax}');
-    final dual = TextEditingController(text: '${profile.loanApprovalDualMax}');
     final penalty = TextEditingController(text: '${profile.loanPenaltyRate}');
     var method = profile.loanInterestMethod;
     String? error;
@@ -580,16 +738,6 @@ class _SaccoControlsScreen extends ConsumerWidget {
                     keyboardType: TextInputType.number,
                     decoration: const InputDecoration(
                         labelText: 'Maximum DSR percent')),
-                TextField(
-                    controller: single,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                        labelText: 'Single approval maximum')),
-                TextField(
-                    controller: dual,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                        labelText: 'Dual approval maximum')),
                 DropdownButtonFormField<String>(
                   initialValue: method,
                   decoration:
@@ -621,20 +769,14 @@ class _SaccoControlsScreen extends ConsumerWidget {
             FilledButton(
               onPressed: () {
                 final maxDsr = int.tryParse(dsr.text.trim());
-                final singleMax = num.tryParse(single.text.trim());
-                final dualMax = num.tryParse(dual.text.trim());
                 final penaltyRate = num.tryParse(penalty.text.trim());
                 if (maxDsr == null ||
                     maxDsr < 1 ||
-                    singleMax == null ||
-                    singleMax <= 0 ||
-                    dualMax == null ||
-                    dualMax < singleMax ||
                     penaltyRate == null ||
                     penaltyRate < 0 ||
                     penaltyRate > 100) {
                   setDialogState(() =>
-                      error = 'Enter valid DSR, thresholds and penalty rate.');
+                      error = 'Enter valid DSR and penalty rate.');
                   return;
                 }
                 Navigator.pop(context, true);
@@ -650,8 +792,6 @@ class _SaccoControlsScreen extends ConsumerWidget {
         await ref.read(adminRepositoryProvider).updateSaccoProfile(
               session.tenantId,
               loanMaxDsrPercent: int.parse(dsr.text.trim()),
-              loanApprovalSingleMax: num.parse(single.text.trim()),
-              loanApprovalDualMax: num.parse(dual.text.trim()),
               loanInterestMethod: method,
               loanPenaltyRate: num.parse(penalty.text.trim()),
             );
@@ -669,8 +809,6 @@ class _SaccoControlsScreen extends ConsumerWidget {
       }
     }
     dsr.dispose();
-    single.dispose();
-    dual.dispose();
     penalty.dispose();
   }
 

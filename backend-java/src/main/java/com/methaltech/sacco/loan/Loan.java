@@ -416,14 +416,18 @@ public class Loan {
     }
 
     void disburse(String actorUserId) {
+        recordDisbursed(actorUserId, Instant.now());
+    }
+
+    void recordDisbursed(String actorUserId, Instant paidAt) {
         this.status = "active";
         this.stage = "Disbursed";
         this.balance = this.totalPayable == null || this.totalPayable.compareTo(BigDecimal.ZERO) == 0
                 ? this.amount
                 : this.totalPayable;
         this.disbursedByUserId = actorUserId;
-        this.disbursedAt = Instant.now();
-        this.updatedAt = this.disbursedAt;
+        this.disbursedAt = paidAt;
+        this.updatedAt = Instant.now();
     }
 
     void setDisbursementChannel(String channel) {

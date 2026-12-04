@@ -14,6 +14,8 @@ import com.methaltech.sacco.money.Money;
 import com.methaltech.sacco.notification.NotificationProviderException;
 import com.methaltech.sacco.notification.NotificationService;
 import com.methaltech.sacco.security.PasswordHasher;
+import com.methaltech.sacco.tenant.SaccoSettingsService;
+import com.methaltech.sacco.finance.FinancialProductSourceService;
 import com.methaltech.sacco.tenant.TenantService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -151,6 +153,8 @@ class MemberController {
     private final PasswordHasher passwordHasher;
     private final DocumentStorageService documentStorageService;
     private final MemberSubscriptionService memberSubscriptionService;
+    private final SaccoSettingsService saccoSettingsService;
+    private final FinancialProductSourceService financialProductSourceService;
 
     MemberController(
             MemberRepository memberRepository,
@@ -169,7 +173,9 @@ class MemberController {
             NotificationService notificationService,
             PasswordHasher passwordHasher,
             DocumentStorageService documentStorageService,
-            MemberSubscriptionService memberSubscriptionService) {
+            MemberSubscriptionService memberSubscriptionService,
+            SaccoSettingsService saccoSettingsService,
+            FinancialProductSourceService financialProductSourceService) {
         this.memberRepository = memberRepository;
         this.memberDocumentRepository = memberDocumentRepository;
         this.memberNextOfKinRepository = memberNextOfKinRepository;
@@ -187,6 +193,8 @@ class MemberController {
         this.passwordHasher = passwordHasher;
         this.documentStorageService = documentStorageService;
         this.memberSubscriptionService = memberSubscriptionService;
+        this.saccoSettingsService = saccoSettingsService;
+        this.financialProductSourceService = financialProductSourceService;
     }
 
     @GetMapping
@@ -1534,12 +1542,15 @@ class MemberController {
         return memberRepository.findById(memberId)
                 .<ResponseEntity<?>>map(member -> {
                     if (!canAccessMember(currentSession, member)) return memberAccessDenied(currentSession, member);
-                    if ("active".equals(status) && !member.hasCurrentVerifiedKyc(LocalDate.now())) {
-                        return ResponseEntity.status(HttpStatus.CONFLICT)
-                                .body(ApiErrorResponse.of(
-                                        409,
-                                        "MEMBER_KYC_REQUIRED",
-                                        "Complete evidence-backed KYC with a current review date before activating the member."));
+                    if ("active".equals(status)) {
+                        if (member.getPhone() == null || member.getPhone().isBlank()) return phoneRequiredResponse();
+                        var policy = saccoSettingsService.memberKycPolicy(member.getTenantId());
+                        if (policy.kycRequired() && !member.hasCurrentVerifiedKyc(LocalDate.now())) {
+                            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                                    409, "MEMBER_KYC_REQUIRED",
+                                    "This SACCO requires a current KYC review before activating the member."));
+                        }
+                        if (policy.ninRequired() && lacksNin(member)) return ninRequiredResponse();
                     }
                     if (!"active".equals(status) && hasActiveLinkedStaff(member)) {
                         return ResponseEntity.status(HttpStatus.CONFLICT)
@@ -1607,6 +1618,13 @@ class MemberController {
                                             "KYC_MANUAL_ATTESTATION_REQUIRED",
                                             "Confirm consent, presence, original document inspection, identity details and photo match before approving member KYC."));
                         }
+                        if ("pending_approval".equals(member.getStatus())
+                                && (member.getPhone() == null || member.getPhone().isBlank())) {
+                            return phoneRequiredResponse();
+                        }
+                        if (saccoSettingsService.memberKycPolicy(member.getTenantId()).ninRequired() && lacksNin(member)) {
+                            return ninRequiredResponse();
+                        }
                         if ("individual".equals(member.getMemberType()) && member.getNationalId().isBlank()) {
                             return ResponseEntity.status(HttpStatus.CONFLICT)
                                     .body(ApiErrorResponse.of(409, "KYC_IDENTITY_NUMBER_REQUIRED", "Enter the member's National ID, passport number, or other approved identity number before verification."));
@@ -1656,6 +1674,22 @@ class MemberController {
                 })
                 .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
                         .body(ApiErrorResponse.of(404, "MEMBER_NOT_FOUND", "Member not found.")));
+    }
+
+    private boolean lacksNin(Member member) {
+        String number = member.getNationalId();
+        return "individual".equals(member.getMemberType())
+                && (number == null || !number.matches("(?i)C[MF][A-Z0-9]{12}"));
+    }
+
+    private ResponseEntity<ApiErrorResponse> phoneRequiredResponse() {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                409, "MEMBER_PHONE_REQUIRED", "Enter the member's telephone number before activating the membership."));
+    }
+
+    private ResponseEntity<ApiErrorResponse> ninRequiredResponse() {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                409, "KYC_NIN_REQUIRED", "This SACCO requires a 14-character NIN starting with CM or CF. Check the number against the original National ID evidence."));
     }
 
     private boolean hasActiveLinkedStaff(Member member) {
@@ -2193,8 +2227,9 @@ class MemberController {
     }
 
     private MemberStatementResponse statementFor(Member member, LocalDate from, LocalDate to) {
+        var products = financialProductSourceService.fundProducts(member.getTenantId());
         List<FinancialTransaction> postedTransactions = financialTransactionRepository
-                .findByMemberIdAndStatusOrderByPostedAtAscCreatedAtAsc(member.getId(), "posted")
+                .findByTenantIdAndMemberIdAndStatusOrderByPostedAtAscCreatedAtAsc(member.getTenantId(), member.getId(), "posted")
                 .stream()
                 .sorted(Comparator.comparing(this::effectivePostedAt))
                 .toList();
@@ -2202,15 +2237,15 @@ class MemberController {
                 .filter(transaction -> inStatementRange(transaction, from, to))
                 .toList();
 
-        BigDecimal openingSavings = member.getSavingsBalance().subtract(netMovement(postedTransactions, "savings"));
-        BigDecimal openingShares = member.getSharesBalance().subtract(netMovement(postedTransactions, "shares"));
-        BigDecimal openingWelfare = member.getWelfareBalance().subtract(netMovement(postedTransactions, "welfare"));
+        BigDecimal openingSavings = member.getSavingsBalance().subtract(netMovement(postedTransactions, "savings", products));
+        BigDecimal openingShares = member.getSharesBalance().subtract(netMovement(postedTransactions, "shares", products));
+        BigDecimal openingWelfare = member.getWelfareBalance().subtract(netMovement(postedTransactions, "welfare", products));
         for (FinancialTransaction transaction : postedTransactions.stream()
                 .filter(transaction -> beforeStatementRange(transaction, from))
                 .toList()) {
-            openingSavings = openingSavings.add(movement(transaction, "savings"));
-            openingShares = openingShares.add(movement(transaction, "shares"));
-            openingWelfare = openingWelfare.add(movement(transaction, "welfare"));
+            openingSavings = openingSavings.add(movement(transaction, "savings", products));
+            openingShares = openingShares.add(movement(transaction, "shares", products));
+            openingWelfare = openingWelfare.add(movement(transaction, "welfare", products));
         }
 
         BigDecimal savings = openingSavings;
@@ -2218,9 +2253,11 @@ class MemberController {
         BigDecimal welfare = openingWelfare;
         List<MemberStatementResponse.MemberStatementLine> lines = new java.util.ArrayList<>();
         for (FinancialTransaction transaction : includedTransactions) {
-            BigDecimal savingsMovement = movement(transaction, "savings");
-            BigDecimal sharesMovement = movement(transaction, "shares");
-            BigDecimal welfareMovement = movement(transaction, "welfare");
+            BigDecimal savingsMovement = movement(transaction, "savings", products);
+            BigDecimal sharesMovement = movement(transaction, "shares", products);
+            BigDecimal welfareMovement = movement(transaction, "welfare", products);
+            String fundCode = MemberFundBalanceService.fundCodeForType(transaction.getType());
+            var product = fundCode == null ? null : products.get(fundCode);
             savings = savings.add(savingsMovement);
             shares = shares.add(sharesMovement);
             welfare = welfare.add(welfareMovement);
@@ -2238,7 +2275,11 @@ class MemberController {
                     welfare,
                     transaction.getNarration(),
                     transaction.getOriginalTransactionId(),
-                    effectivePostedAt(transaction)));
+                    effectivePostedAt(transaction),
+                    fundCode,
+                    fundSource(fundCode, product),
+                    product == null ? fundCode : product.name(),
+                    transaction.getWithdrawalFee()));
         }
 
         MemberStatementResponse.StatementBalances opening = new MemberStatementResponse.StatementBalances(openingSavings, openingShares, openingWelfare);
@@ -2253,20 +2294,33 @@ class MemberController {
                 opening,
                 closing,
                 lines,
-                statementCsv(member, opening, closing, lines));
+                statementCsv(member, opening, closing, lines),
+                financialTransactionRepository.findByTenantIdAndMemberIdAndStatusOrderByPostedAtAscCreatedAtAsc(
+                                member.getTenantId(), member.getId(), "pending_approval").stream()
+                        .filter(transaction -> transaction.getWithdrawalAuthorizationReference() != null)
+                        .filter(transaction -> inStatementRange(transaction, from, to))
+                        .map(transaction -> new MemberStatementResponse.PendingWithdrawal(
+                                transaction.getReference(), transaction.getAmount(), transaction.getWithdrawalFee(), transaction.getCreatedAt()))
+                        .toList());
     }
 
-    private BigDecimal netMovement(List<FinancialTransaction> transactions, String account) {
-        return transactions.stream().map(transaction -> movement(transaction, account)).reduce(BigDecimal.ZERO, BigDecimal::add);
+    private BigDecimal netMovement(List<FinancialTransaction> transactions, String account,
+            Map<String, FinancialProductSourceService.FundProduct> products) {
+        return transactions.stream().map(transaction -> movement(transaction, account, products)).reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
-    private BigDecimal movement(FinancialTransaction transaction, String account) {
-        BigDecimal amount = transaction.getOriginalTransactionId() == null ? transaction.getAmount() : transaction.getAmount().negate();
-        if ("savings".equals(account) && "savings_deposit".equals(transaction.getType())) return amount;
-        if ("savings".equals(account) && "withdrawal".equals(transaction.getType())) return amount.negate();
-        if ("shares".equals(account) && "share_purchase".equals(transaction.getType())) return amount;
-        if ("welfare".equals(account) && "welfare_contribution".equals(transaction.getType())) return amount;
-        return BigDecimal.ZERO;
+    private BigDecimal movement(FinancialTransaction transaction, String account,
+            Map<String, FinancialProductSourceService.FundProduct> products) {
+        BigDecimal amount = transaction.getOriginalTransactionId() == null ? transaction.getTotalDebit() : transaction.getTotalDebit().negate();
+        String code = MemberFundBalanceService.fundCodeForType(transaction.getType());
+        if (code == null || !account.equals(fundSource(code, products.get(code)))) return BigDecimal.ZERO;
+        return "withdrawal".equals(transaction.getType()) ? amount.negate() : amount;
+    }
+
+    private String fundSource(String code, FinancialProductSourceService.FundProduct product) {
+        if (code == null) return null;
+        if (Set.of("savings", "shares", "welfare").contains(code)) return code;
+        return product == null ? null : product.category();
     }
 
     private boolean inStatementRange(FinancialTransaction transaction, LocalDate from, LocalDate to) {
@@ -2290,7 +2344,7 @@ class MemberController {
             MemberStatementResponse.StatementBalances closing,
             List<MemberStatementResponse.MemberStatementLine> lines) {
         List<String> rows = new java.util.ArrayList<>();
-        rows.add("membershipNo,memberName,reference,type,channel,amount,savingsMovement,sharesMovement,welfareMovement,savingsBalance,sharesBalance,welfareBalance,postedAt");
+        rows.add("membershipNo,memberName,reference,type,channel,amount,savingsMovement,sharesMovement,welfareMovement,savingsBalance,sharesBalance,welfareBalance,postedAt,fundCode,fundSource,fundName");
         rows.add(String.join(",",
                 csv(member.getMembershipNo()),
                 csv(member.getFullName()),
@@ -2304,7 +2358,7 @@ class MemberController {
                 opening.savings().toPlainString(),
                 opening.shares().toPlainString(),
                 opening.welfare().toPlainString(),
-                ""));
+                "", "", "", ""));
         for (MemberStatementResponse.MemberStatementLine line : lines) {
             rows.add(String.join(",",
                     csv(member.getMembershipNo()),
@@ -2319,7 +2373,10 @@ class MemberController {
                     line.savingsBalance().toPlainString(),
                     line.sharesBalance().toPlainString(),
                     line.welfareBalance().toPlainString(),
-                    line.postedAt().toString()));
+                    line.postedAt().toString(),
+                    csv(line.fundCode()),
+                    csv(line.fundSource()),
+                    csv(line.fundName())));
         }
         rows.add(String.join(",",
                 csv(member.getMembershipNo()),
@@ -2334,7 +2391,7 @@ class MemberController {
                 closing.savings().toPlainString(),
                 closing.shares().toPlainString(),
                 closing.welfare().toPlainString(),
-                ""));
+                "", "", "", ""));
         return String.join("\n", rows) + "\n";
     }
 

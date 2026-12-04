@@ -45,6 +45,17 @@ public class SaccoOfficialOnboardingService {
             Branch branch,
             List<OfficialInput> officials,
             String createdByUserId) {
+        return onboard(tenantId, saccoCode, address, branch, officials, createdByUserId, false);
+    }
+
+    @Transactional
+    public List<Member> onboardSelfRegistered(String tenantId, String saccoCode, String address,
+                                             Branch branch, List<OfficialInput> officials) {
+        return onboard(tenantId, saccoCode, address, branch, officials, null, true);
+    }
+
+    private List<Member> onboard(String tenantId, String saccoCode, String address, Branch branch,
+                                List<OfficialInput> officials, String createdByUserId, boolean selfRegistered) {
         validate(officials);
         long sequence = memberRepository.countByTenantId(tenantId) + 1;
         java.util.ArrayList<Member> created = new java.util.ArrayList<>();
@@ -67,7 +78,7 @@ public class SaccoOfficialOnboardingService {
                     "",
                     memberPassword.hash(),
                     memberPassword.salt(),
-                    "pending_approval",
+                    selfRegistered ? "active" : "pending_approval",
                     "pending_verification",
                     LocalDate.now());
             member.recordCreatedBy(createdByUserId);
@@ -78,7 +89,10 @@ public class SaccoOfficialOnboardingService {
                     input.office().trim().toLowerCase(Locale.ROOT),
                     member.getId(),
                     createdByUserId));
-            User user = staffAccountService.create(
+            User user = selfRegistered
+                    ? staffAccountService.createForSelfRegistration(tenantId, input.office(), input.fullName().trim(),
+                            email.isBlank() ? null : email, phone)
+                    : staffAccountService.create(
                     tenantId,
                     input.office(),
                     input.fullName().trim(),
@@ -112,9 +126,12 @@ public class SaccoOfficialOnboardingService {
             if (!email.isBlank() && !email.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
                 throw new IllegalArgumentException("Every supplied official email address must be valid.");
             }
+            if (!phone.isBlank() && !PhoneNumberNormalizer.isUgandanMobile(phone)) {
+                throw new IllegalArgumentException("Every supplied official phone must be a valid Ugandan mobile number.");
+            }
             if (!Set.of("email", "sms").contains(channel)
                     || ("email".equals(channel) && email.isBlank())
-                    || ("sms".equals(channel) && !phone.matches("^\\+[1-9]\\d{7,14}$"))) {
+                    || ("sms".equals(channel) && phone.isBlank())) {
                 throw new IllegalArgumentException("Each official needs a valid temporary-password delivery channel.");
             }
             if (!email.isBlank() && !emails.add(email)) {

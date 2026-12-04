@@ -76,6 +76,22 @@ class _FullStatementScreenState extends ConsumerState<FullStatementScreen> {
         data: (st) {
           final lines = [...st.lines]
             ..sort((a, b) => b.postedAt.compareTo(a.postedAt));
+          final totals =
+              <(String, String), ({String name, num credit, num debit})>{};
+          final sourceTotals = <String, num>{};
+          for (final line in lines) {
+            if (line.fundSource.isEmpty || line.fundMovement == 0) continue;
+            final key = (line.fundSource, line.fundCode);
+            final previous = totals[key];
+            final movement = line.fundMovement;
+            sourceTotals.update(line.fundSource, (sum) => sum + movement,
+                ifAbsent: () => movement);
+            totals[key] = (
+              name: line.fundName,
+              credit: (previous?.credit ?? 0) + (movement > 0 ? movement : 0),
+              debit: (previous?.debit ?? 0) + (movement < 0 ? -movement : 0),
+            );
+          }
           return RefreshIndicator(
             onRefresh: () async =>
                 ref.invalidate(memberFullStatementProvider(_key)),
@@ -141,6 +157,48 @@ class _FullStatementScreenState extends ConsumerState<FullStatementScreen> {
                   ),
                 ),
                 const SizedBox(height: 4),
+                if (st.pendingWithdrawals.isNotEmpty)
+                  Card(
+                    child: Column(
+                      children: [
+                        const ListTile(
+                            title: Text(
+                                'Withdrawals awaiting Chairperson approval')),
+                        for (final withdrawal in st.pendingWithdrawals)
+                          ListTile(
+                            title: Text(withdrawal.reference),
+                            subtitle: withdrawal.fee > 0
+                                ? Text('Payout ${Fmt.money(withdrawal.amount)} · Fee ${Fmt.money(withdrawal.fee)}')
+                                : null,
+                            trailing: Text(Fmt.money(withdrawal.amount + withdrawal.fee)),
+                          ),
+                      ],
+                    ),
+                  ),
+                if (totals.isNotEmpty)
+                  Card(
+                    child: Column(
+                      children: [
+                        const ListTile(title: Text('Posted movements by fund')),
+                        for (final source in sourceTotals.entries)
+                          ListTile(
+                            title:
+                                Text('${Fmt.label(source.key)} net movement'),
+                            trailing: Text(Fmt.money(source.value)),
+                          ),
+                        for (final entry in totals.entries)
+                          ListTile(
+                            title: Text(
+                                '${Fmt.label(entry.key.$1)} · ${entry.value.name}'),
+                            subtitle: Text(
+                              'Credits ${Fmt.money(entry.value.credit)} · Debits ${Fmt.money(entry.value.debit)}',
+                            ),
+                            trailing: Text(Fmt.money(
+                                entry.value.credit - entry.value.debit)),
+                          ),
+                      ],
+                    ),
+                  ),
                 Text('${lines.length} transaction(s)',
                     style: Theme.of(context).textTheme.bodySmall),
                 const SizedBox(height: 8),
@@ -198,7 +256,8 @@ class _LineTile extends StatelessWidget {
     } else {
       fund = 'welfare';
     }
-    final move = line.movementFor(fund);
+    if (line.fundSource.isNotEmpty) fund = line.fundSource;
+    final move = line.fundMovement == 0 ? line.amount : line.fundMovement;
     final credit = move >= 0;
     final color = credit ? const Color(0xFF15803D) : const Color(0xFFB91C1C);
     final title =
@@ -227,9 +286,11 @@ class _LineTile extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontWeight: FontWeight.w600)),
+                  if (line.withdrawalFee > 0)
+                    Text('Payout ${Fmt.money(line.amount.abs())} · Fee ${Fmt.money(line.withdrawalFee)}'),
                   const SizedBox(height: 2),
                   Text(
-                      '${fund[0].toUpperCase()}${fund.substring(1)} · ${Fmt.dateTime(line.postedAt)}',
+                      '${line.fundSource.isEmpty && line.fundMovement == 0 ? Fmt.label(line.type) : Fmt.label(fund)}${line.fundName.isEmpty ? "" : " · ${line.fundName}"} · ${Fmt.dateTime(line.postedAt)}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -245,9 +306,10 @@ class _LineTile extends StatelessWidget {
                     style:
                         TextStyle(fontWeight: FontWeight.w800, color: color)),
                 const SizedBox(height: 2),
-                Text('Bal ${Fmt.money(line.balanceFor(fund))}',
-                    style: TextStyle(
-                        fontSize: 11, color: scheme.onSurfaceVariant)),
+                if (line.fundMovement != 0)
+                  Text('Bal ${Fmt.money(line.balanceFor(fund))}',
+                      style: TextStyle(
+                          fontSize: 11, color: scheme.onSurfaceVariant)),
               ],
             ),
           ],

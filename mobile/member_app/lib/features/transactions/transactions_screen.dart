@@ -15,12 +15,23 @@ class TransactionsScreen extends ConsumerWidget {
   final String? category;
   final String? title;
 
-  bool _matches(StatementLine l) {
+  FundBalance? _product(StatementLine line, Map<String, FundBalance> products) {
+    final code = line.type
+        .toLowerCase()
+        .replaceFirst(RegExp(r'_(contribution|deposit)$'), '');
+    return products[code];
+  }
+
+  bool _matches(StatementLine l, Map<String, FundBalance> products) {
     if (category == null) return true;
     final t = l.type.toLowerCase();
+    final productCategory = _product(l, products)?.category;
+    if (productCategory != null) return productCategory == category;
     switch (category) {
       case 'savings':
-        return t.contains('saving') || t == 'withdrawal' || t.contains('deposit');
+        return t.contains('saving') ||
+            t == 'withdrawal' ||
+            t.contains('deposit');
       case 'shares':
         return t.contains('share');
       case 'welfare':
@@ -35,31 +46,50 @@ class TransactionsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final async = ref.watch(statementProvider);
+    final funds = ref.watch(fundBalancesProvider).asData?.value ?? const [];
+    final products = {
+      for (final fund in funds) fund.fundCode.toLowerCase(): fund
+    };
     return Scaffold(
       appBar: AppBar(title: Text(title ?? 'Transactions')),
       body: async.when(
         loading: () => const ListSkeleton(),
-        error: (e, _) => _ErrorView(onRetry: () => ref.invalidate(statementProvider)),
+        error: (e, _) =>
+            _ErrorView(onRetry: () => ref.invalidate(statementProvider)),
         data: (all) {
-          final lines = all.where(_matches).toList();
-          if (lines.isEmpty) {
-            return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Text(category == null
-                    ? 'No transactions yet.'
-                    : 'No ${title ?? category} transactions yet.'),
-              ),
-            );
-          }
+          final lines = all.where((line) => _matches(line, products)).toList();
           return RefreshIndicator(
-            onRefresh: () async => ref.invalidate(statementProvider),
-            child: ListView.separated(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              itemCount: lines.length,
-              separatorBuilder: (_, __) => const Divider(height: 1),
-              itemBuilder: (_, i) => TransactionTile(line: lines[i]),
-            ),
+            onRefresh: () async {
+              await Future.wait([
+                ref.refresh(statementProvider.future),
+                ref.refresh(dashboardProvider.future),
+                ref.refresh(fundBalancesProvider.future),
+              ]);
+            },
+            child: lines.isEmpty
+                ? ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Center(
+                          child: Text(category == null
+                              ? 'No transactions yet.'
+                              : 'No ${title ?? category} transactions yet.'),
+                        ),
+                      ),
+                    ],
+                  )
+                : ListView.separated(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    itemCount: lines.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (_, i) => TransactionTile(
+                      line: lines[i],
+                      productName: _product(lines[i], products)?.productName,
+                    ),
+                  ),
           );
         },
       ),
@@ -68,31 +98,40 @@ class TransactionsScreen extends ConsumerWidget {
 }
 
 class TransactionTile extends StatelessWidget {
-  const TransactionTile({super.key, required this.line});
+  const TransactionTile({super.key, required this.line, this.productName});
 
   final StatementLine line;
+  final String? productName;
 
   @override
   Widget build(BuildContext context) {
     final money = NumberFormat.currency(symbol: 'UGX ', decimalDigits: 0);
-    final signed = line.isDebit ? line.debit : line.credit;
-    final color = line.isDebit ? Colors.red.shade600 : Colors.green.shade700;
-    final sign = line.isDebit ? '-' : '+';
-    final when =
-        line.postedAt == null ? '' : DateFormat('d MMM y, HH:mm').format(line.postedAt!);
-    final title = line.description.isNotEmpty
-        ? line.description
-        : _prettyType(line.type);
+    final pending = line.status == 'pending_approval';
+    final signed = pending
+        ? line.amount + line.withdrawalFee
+        : (line.isDebit ? line.debit : line.credit);
+    final color = pending
+        ? Theme.of(context).colorScheme.onSurfaceVariant
+        : (line.isDebit ? Colors.red.shade600 : Colors.green.shade700);
+    final sign = pending || line.isDebit ? '-' : '+';
+    final when = line.postedAt == null
+        ? ''
+        : DateFormat('d MMM y, HH:mm').format(line.postedAt!);
+    final title =
+        line.description.isNotEmpty ? line.description : _prettyType(line.type);
     final subtitleParts = <String>[
-      _prettyType(line.type),
+      productName ?? _prettyType(line.type),
       if (line.channel.isNotEmpty) line.channel,
+      if (line.withdrawalFee > 0) 'Fee ${money.format(line.withdrawalFee)}',
       if (when.isNotEmpty) when,
     ];
     return ListTile(
       leading: CircleAvatar(
         backgroundColor: color.withValues(alpha: 0.12),
         child: Icon(
-          line.isDebit ? Icons.arrow_upward : Icons.arrow_downward,
+          pending
+              ? Icons.schedule
+              : (line.isDebit ? Icons.arrow_upward : Icons.arrow_downward),
           color: color,
           size: 20,
         ),
@@ -106,7 +145,8 @@ class TransactionTile extends StatelessWidget {
           Text('$sign${money.format(signed)}',
               style: TextStyle(color: color, fontWeight: FontWeight.w600)),
           const SizedBox(height: 2),
-          Text('Bal ${money.format(line.runningBalance)}',
+          Text(
+              pending ? 'Reserved' : 'Bal ${money.format(line.runningBalance)}',
               style: Theme.of(context).textTheme.bodySmall),
         ],
       ),

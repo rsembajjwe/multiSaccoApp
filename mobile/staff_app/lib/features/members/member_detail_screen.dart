@@ -340,12 +340,39 @@ class _MemberBalanceBoard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final funds =
         ref.watch(fundTypesProvider).asData?.value ?? const <FundType>[];
-    final balances = ref.watch(memberFundBalancesProvider).asData?.value ??
-        const <MemberFundBalance>[];
+    final balancesAsync = ref.watch(memberFundBalancesProvider);
+    final balances = balancesAsync.asData?.value ?? const <MemberFundBalance>[];
     final byCode = {
-      for (final b in balances.where((b) => b.memberId == member.id))
-        b.fundCode: b.balance
+      for (final balance in balances.where((item) => item.memberId == member.id))
+        balance.fundCode: balance.balance,
     };
+    final productsAsync = ref.watch(financialProductsProvider);
+    final products = productsAsync.asData?.value ?? const <FinancialProduct>[];
+    final productGroups = <String, List<({String name, num balance})>>{};
+    for (final product in products) {
+      final amount = byCode[product.ledgerCode] ?? 0;
+      if (const {'savings', 'shares', 'welfare'}.contains(product.productType) &&
+          !const {'savings', 'shares', 'welfare'}.contains(product.ledgerCode) &&
+          byCode.containsKey(product.ledgerCode)) {
+        (productGroups[product.productType] ??= []).add(
+          (name: product.name, balance: amount),
+        );
+      }
+    }
+    if (balancesAsync.hasValue && productsAsync.hasValue) {
+      final savingsProducts = productGroups['savings'] ?? [];
+      final allocated = savingsProducts.fold<num>(0, (sum, row) => sum + row.balance);
+      final ordinarySavings = member.savings - allocated;
+      if (ordinarySavings != 0) {
+        final ordinary = products.where((product) => product.ledgerCode == 'savings').firstOrNull;
+        (productGroups['savings'] ??= []).insert(0, (
+          name: ordinarySavings < 0
+              ? 'Unallocated savings adjustment'
+              : (ordinary?.name ?? 'General Savings'),
+          balance: ordinarySavings,
+        ));
+      }
+    }
     final activeFunds = funds.where((f) => f.active).toList();
     final visibleFunds = activeFunds.isEmpty
         ? const [
@@ -383,14 +410,7 @@ class _MemberBalanceBoard extends ConsumerWidget {
         : activeFunds;
     final cards = [
       ...visibleFunds.map((f) {
-        final value = byCode[f.code] ??
-            (f.code == 'savings'
-                ? member.savings
-                : f.code == 'shares'
-                    ? member.shares
-                    : f.code == 'welfare'
-                        ? member.welfare
-                        : 0);
+        final value = member.balanceForFund(f.code, byCode);
         return BalanceCard(
           label: f.code == 'savings' ? 'Total savings' : f.name,
           value: Fmt.money(value),
@@ -417,7 +437,10 @@ class _MemberBalanceBoard extends ConsumerWidget {
         initialStatus: member.loanStatus,
       ),
     ];
-    return GridView.count(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        GridView.count(
       crossAxisCount: 2,
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
@@ -425,6 +448,22 @@ class _MemberBalanceBoard extends ConsumerWidget {
       crossAxisSpacing: 10,
       childAspectRatio: 1.25,
       children: cards,
+        ),
+        for (final category in productGroups.entries) ...[
+          Padding(
+            padding: const EdgeInsets.only(top: 16),
+            child: Text(
+              '${Fmt.label(category.key)} products',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+          ),
+          for (final product in category.value)
+            ListTile(
+              title: Text(product.name),
+              trailing: Text(Fmt.money(product.balance)),
+            ),
+        ],
+      ],
     );
   }
 }

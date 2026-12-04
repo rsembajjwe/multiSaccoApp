@@ -39,6 +39,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HashMap;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -49,6 +50,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.interceptor.TransactionAspectSupport;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -104,6 +106,7 @@ class FinancialTransactionController {
     private final TreasuryCashPostingService treasuryCashPostingService;
     private final SavingsWithdrawalPolicyService savingsWithdrawalPolicyService;
     private final LoanGuaranteeLiabilityService loanGuaranteeLiabilityService;
+    private final WithdrawalFeeService withdrawalFees;
 
     FinancialTransactionController(
             FinancialTransactionRepository transactionRepository,
@@ -123,7 +126,7 @@ class FinancialTransactionController {
             MobileMoneyFinancialDecisionService mobileMoneyFinancialDecisionService,
             TreasuryCashPostingService treasuryCashPostingService,
             SavingsWithdrawalPolicyService savingsWithdrawalPolicyService,
-            LoanGuaranteeLiabilityService loanGuaranteeLiabilityService) {
+            LoanGuaranteeLiabilityService loanGuaranteeLiabilityService, WithdrawalFeeService withdrawalFees) {
         this.transactionRepository = transactionRepository;
         this.memberRepository = memberRepository;
         this.branchRepository = branchRepository;
@@ -142,6 +145,7 @@ class FinancialTransactionController {
         this.treasuryCashPostingService = treasuryCashPostingService;
         this.savingsWithdrawalPolicyService = savingsWithdrawalPolicyService;
         this.loanGuaranteeLiabilityService = loanGuaranteeLiabilityService;
+        this.withdrawalFees = withdrawalFees;
     }
 
     /** A product contribution type ({@code <ledgerCode>_contribution}) whose product is active. */
@@ -254,7 +258,13 @@ class FinancialTransactionController {
         String tenantId = tenantScope(currentSession, body.tenantId());
         if (tenantId == null) return tenantAccessDenied();
 
-        Member member = memberRepository.findById(body.memberId().trim())
+        boolean withdrawal = "withdrawal".equals(body.type().trim());
+        if (withdrawal && !authService.isTreasurer(currentSession.user())) {
+            return withdrawalError(403, "TREASURER_REQUIRED", "Only the Treasurer can submit a withdrawal.");
+        }
+        Member member = (withdrawal
+                ? memberRepository.lockWithdrawalMember(body.memberId().trim(), tenantId)
+                : memberRepository.findById(body.memberId().trim()))
                 .filter(candidate -> candidate.getTenantId().equals(tenantId))
                 .orElse(null);
         if (member == null) {
@@ -301,6 +311,15 @@ class FinancialTransactionController {
                     .body(ApiErrorResponse.of(400, "INVALID_TRANSACTION_AMOUNT", "Amount must be greater than zero."));
         }
 
+        if (withdrawal) {
+            String form = body.authorizationReference() == null ? "" : body.authorizationReference().trim();
+            if (!validWithdrawalForm(form)) return missingWithdrawalForm();
+            if (!WithdrawalFeeService.money(body.amount(), withdrawalCurrencyDigits(tenantId))) return invalidWithdrawalAmount();
+            var quote = WithdrawalFeeService.quote(withdrawalFees.tiers(tenantId), amount);
+            if (!feeMatches(body.expectedFee(), quote.fee())) return withdrawalQuoteChanged();
+            return submitWithdrawal(member, channel, quote, form, body.narration(), currentSession, request);
+        }
+
         String reference = referenceForTenant(tenantId);
         FinancialTransaction transaction = new FinancialTransaction(
                 "txn_" + UUID.randomUUID(),
@@ -321,25 +340,10 @@ class FinancialTransactionController {
         }
         transaction = transactionRepository.save(transaction);
         if (cashTransaction) {
-            if ("withdrawal".equals(type)) {
-                treasuryCashPostingService.recordMemberPayout(
-                        tenantId,
-                        member.getId(),
-                        amount,
-                        reference,
-                        "Member withdrawal - " + member.getFullName(),
-                        currentSession.user(),
-                        request.getRemoteAddr());
-            } else {
-                treasuryCashPostingService.recordCollection(
-                        tenantId,
-                        member.getId(),
-                        amount,
-                        reference,
-                        type.replace('_', ' ') + " - " + member.getFullName(),
-                        currentSession.user(),
-                        request.getRemoteAddr());
-            }
+            treasuryCashPostingService.recordCollection(
+                    tenantId, member.getId(), amount, reference,
+                    type.replace('_', ' ') + " - " + member.getFullName(),
+                    currentSession.user(), request.getRemoteAddr());
         }
 
         auditService.record(
@@ -351,6 +355,233 @@ class FinancialTransactionController {
                 request.getRemoteAddr());
 
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(FinancialTransactionResponse.from(transaction)));
+    }
+
+    @GetMapping("/withdrawals/fees")
+    ResponseEntity<?> withdrawalFeeSchedule(
+            @RequestHeader(name = "Authorization", required = false) String authorization) {
+        var session = authService.currentSession(authorization);
+        if (session == null) return authService.authRequired();
+        if (!authService.isChairperson(session.user()) && !authService.isTreasurer(session.user())) {
+            return withdrawalError(403, "WITHDRAWAL_FEE_ACCESS_DENIED", "Only the Chairperson or Treasurer can view this schedule.");
+        }
+        return ResponseEntity.ok(ApiResponse.of(withdrawalFees.tiers(session.user().getTenantId())));
+    }
+
+    @org.springframework.web.bind.annotation.PutMapping("/withdrawals/fees")
+    @Transactional
+    ResponseEntity<?> updateWithdrawalFeeSchedule(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @RequestBody WithdrawalFeeSchedule body, HttpServletRequest request) {
+        var session = authService.currentSession(authorization);
+        if (session == null) return authService.authRequired();
+        if (!authService.isChairperson(session.user())) {
+            return withdrawalError(403, "CHAIRPERSON_REQUIRED", "Only the Chairperson can change withdrawal fees.");
+        }
+        String tenantId = session.user().getTenantId();
+        List<WithdrawalFeeService.Tier> updated;
+        try {
+            updated = withdrawalFees.replace(tenantId, body.tiers(), withdrawalCurrencyDigits(tenantId));
+        } catch (IllegalArgumentException invalid) {
+            return withdrawalError(400, "INVALID_WITHDRAWAL_FEE_SCHEDULE", invalid.getMessage());
+        }
+        auditService.record(tenantId, session.user(), "Updated withdrawal fee schedule (" + updated.size() + " ranges)",
+                "withdrawal_fee_schedule", tenantId, request.getRemoteAddr());
+        return ResponseEntity.ok(ApiResponse.of(new WithdrawalFeeSchedule(updated)));
+    }
+
+    @GetMapping("/withdrawals/quote")
+    ResponseEntity<?> withdrawalQuote(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @RequestParam BigDecimal amount) {
+        var session = authService.currentSession(authorization);
+        ResponseEntity<?> access = withdrawalTreasurerAccess(session);
+        if (access != null) return access;
+        String tenantId = session.user().getTenantId();
+        if (!WithdrawalFeeService.money(amount, withdrawalCurrencyDigits(tenantId)) || amount.signum() == 0) {
+            return invalidWithdrawalAmount();
+        }
+        return ResponseEntity.ok(ApiResponse.of(WithdrawalFeeService.quote(withdrawalFees.tiers(tenantId), amount)));
+    }
+
+    private int withdrawalCurrencyDigits(String tenantId) {
+        return tenantService.findById(tenantId).map(tenant -> Math.max(0, Math.min(tenant.currencyDigits(), 2))).orElse(0);
+    }
+
+    private static ResponseEntity<?> invalidWithdrawalAmount() {
+        return withdrawalError(400, "INVALID_WITHDRAWAL_AMOUNT", "Enter a positive amount using the SACCO currency precision.");
+    }
+
+    private static boolean feeMatches(BigDecimal expected, BigDecimal fee) {
+        return (expected == null ? BigDecimal.ZERO : expected).compareTo(fee) == 0;
+    }
+
+    private static ResponseEntity<?> withdrawalQuoteChanged() {
+        return withdrawalError(409, "WITHDRAWAL_PREVIEW_CHANGED", "Balances or fees have changed. Refresh and review the withdrawal.");
+    }
+
+    record WithdrawalFeeSchedule(List<WithdrawalFeeService.Tier> tiers) {}
+
+    @GetMapping("/withdrawals/preview")
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    ResponseEntity<?> withdrawalPreview(
+            @RequestHeader(name = "Authorization", required = false) String authorization) {
+        AuthService.CurrentSession session = authService.currentSession(authorization);
+        ResponseEntity<?> access = withdrawalTreasurerAccess(session);
+        if (access != null) return access;
+        String tenantId = session.user().getTenantId();
+        var tiers = withdrawalFees.tiers(tenantId);
+        int digits = withdrawalCurrencyDigits(tenantId);
+        var funds = financialProductSourceService.fundProducts(tenantId);
+        var balancesByMember = memberFundBalanceService.balancesByMember(tenantId);
+        return ResponseEntity.ok(ApiResponse.of(withdrawalMembers(session).stream().map(member -> {
+            var quote = WithdrawalFeeService.maximum(tiers, availableForWithdrawal(member), digits);
+            return new WithdrawalPreview(member.getId(), member.getMembershipNo(), member.getFullName(),
+                    member.getSavingsBalance(), quote.payout(), quote.fee(), quote.totalDebit(),
+                    member.getSharesBalance(), member.getWelfareBalance(),
+                    WithdrawalProductBalances.forMember(member, funds,
+                            balancesByMember.getOrDefault(member.getId(), List.of())));
+        }).toList()));
+    }
+
+    @PostMapping("/withdrawals/bulk")
+    @Transactional
+    ResponseEntity<?> bulkWithdrawals(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @RequestBody BulkWithdrawalRequest body,
+            HttpServletRequest request) {
+        AuthService.CurrentSession session = authService.currentSession(authorization);
+        ResponseEntity<?> access = withdrawalTreasurerAccess(session);
+        if (access != null) return access;
+        String tenantId = session.user().getTenantId();
+        String form = body.authorizationReference() == null ? "" : body.authorizationReference().trim();
+        if (!validWithdrawalForm(form)) return missingWithdrawalForm();
+        if (!"cash".equals(body.channel()) && !"bank".equals(body.channel())) {
+            return withdrawalError(400, "INVALID_PAYMENT_CHANNEL", "Select cash or bank for bulk withdrawals.");
+        }
+        ResponseEntity<?> window = withdrawalAccessCheck(tenantId);
+        if (window != null) return window;
+        var tiers = withdrawalFees.tiers(tenantId);
+        int digits = withdrawalCurrencyDigits(tenantId);
+        var selected = new LinkedHashMap<Member, WithdrawalFeeService.Quote>();
+        List<String> branches = branchScope(session, tenantId);
+        List<String> ids = branches.isEmpty() ? memberRepository.withdrawalMemberIds(tenantId)
+                : memberRepository.withdrawalMemberIdsForBranches(tenantId, branches);
+        for (String id : ids) {
+            Member member = memberRepository.lockWithdrawalMember(id, tenantId).orElseThrow();
+            if (!branches.isEmpty() && !branches.contains(member.getBranchId())) {
+                return branchAccessDenied();
+            }
+            var quote = WithdrawalFeeService.maximum(tiers, availableForWithdrawal(member), digits);
+            if (quote.payout().signum() > 0) selected.put(member, quote);
+        }
+        if (body.expectedAmounts() == null || selected.size() != body.expectedAmounts().size()
+                || selected.entrySet().stream().anyMatch(entry -> {
+                    String id = entry.getKey().getId();
+                    var quote = entry.getValue();
+                    BigDecimal expectedFee = body.expectedFees() == null ? null : body.expectedFees().get(id);
+                    return !feeMatches(body.expectedAmounts().get(id), quote.payout()) || !feeMatches(expectedFee, quote.fee());
+                })) {
+            return withdrawalQuoteChanged();
+        }
+        if (selected.isEmpty()) {
+            return withdrawalError(409, "NO_WITHDRAWABLE_SAVINGS", "No members have savings available to withdraw.");
+        }
+        for (var row : selected.entrySet()) {
+            ResponseEntity<?> submitted = submitWithdrawal(row.getKey(), body.channel(), row.getValue(),
+                    form, "Bulk savings withdrawal", session, request);
+            if (submitted.getStatusCode() == HttpStatus.OK) {
+                TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+                return withdrawalError(409, "AUTHORIZATION_ALREADY_USED", "This signed register has already been used for an included member.");
+            }
+            if (!submitted.getStatusCode().is2xxSuccessful()) {
+                TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+                return submitted;
+            }
+        }
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(Map.of("submitted", selected.size())));
+    }
+
+    private List<Member> withdrawalMembers(AuthService.CurrentSession session) {
+        String tenantId = session.user().getTenantId();
+        List<String> branches = branchScope(session, tenantId);
+        return branches.isEmpty()
+                ? memberRepository.findByTenantIdOrderByMembershipNoAsc(tenantId)
+                : memberRepository.findByTenantIdAndBranchIdInOrderByMembershipNoAsc(tenantId, branches);
+    }
+
+    private ResponseEntity<?> withdrawalTreasurerAccess(AuthService.CurrentSession session) {
+        if (session == null) return authService.authRequired();
+        if (!authService.isTreasurer(session.user()) || session.user().getTenantId() == null) {
+            return withdrawalError(403, "TREASURER_REQUIRED", "Only the Treasurer can submit withdrawals.");
+        }
+        return postingAuthorization(session);
+    }
+
+    private BigDecimal availableForWithdrawal(Member member) {
+        if (!"active".equals(member.getStatus()) || memberPostingAccessCheck(member) != null
+                || transactionRepository.existsByTenantIdAndMemberIdAndTypeAndStatus(
+                        member.getTenantId(), member.getId(), "withdrawal", "pending_approval")) {
+            return BigDecimal.ZERO;
+        }
+        return loanGuaranteeLiabilityService.withdrawableSavings(member);
+    }
+
+    private ResponseEntity<?> submitWithdrawal(Member member, String channel, WithdrawalFeeService.Quote quote, String form,
+            String narration, AuthService.CurrentSession session, HttpServletRequest request) {
+        String tenantId = member.getTenantId();
+        if (!"cash".equals(channel) && !"bank".equals(channel)) {
+            return withdrawalError(400, "INVALID_PAYMENT_CHANNEL", "Select cash or bank for a withdrawal.");
+        }
+        BigDecimal amount = quote.payout();
+        var existing = transactionRepository.findByTenantIdAndMemberIdAndWithdrawalAuthorizationReference(
+                tenantId, member.getId(), form);
+        if (existing.isPresent()) {
+            FinancialTransaction previous = existing.get();
+            if (!previous.getChannel().equals(channel) || previous.getAmount().compareTo(amount) != 0 || previous.getWithdrawalFee().compareTo(quote.fee()) != 0) {
+                return withdrawalError(409, "AUTHORIZATION_ALREADY_USED", "This signed form reference has already been used.");
+            }
+            return ResponseEntity.ok(ApiResponse.of(FinancialTransactionResponse.from(previous)));
+        }
+        ResponseEntity<?> channelCheck = ensureCollectionChannelAllowed(tenantId, channel);
+        if (channelCheck != null) return channelCheck;
+        if (quote.totalDebit().compareTo(availableForWithdrawal(member)) > 0) {
+            return withdrawalError(409, "INSUFFICIENT_WITHDRAWABLE_SAVINGS",
+                    "The member cannot cover the payout and fee after holds and guarantees, or already has a pending withdrawal.");
+        }
+        FinancialTransaction transaction = new FinancialTransaction("txn_" + UUID.randomUUID(), tenantId,
+                member.getBranchId(), member.getId(), "withdrawal", channel, amount, referenceForTenant(tenantId),
+                narration == null ? "" : narration.trim(), session.user().getId());
+        transaction.recordWithdrawalAuthorization(form, quote.fee());
+        member.placeSavingsHold(quote.totalDebit());
+        transactionRepository.save(transaction);
+        auditService.record(tenantId, session.user(), "Submitted signed withdrawal " + transaction.getReference(),
+                "financial_transaction", transaction.getId(), request.getRemoteAddr());
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(FinancialTransactionResponse.from(transaction)));
+    }
+
+    private static boolean validWithdrawalForm(String form) {
+        return !form.isBlank() && form.length() <= 120;
+    }
+
+    private static ResponseEntity<?> missingWithdrawalForm() {
+        return withdrawalError(400, "SIGNED_AUTHORIZATION_REQUIRED",
+                "Enter the signed withdrawal authorization reference (up to 120 characters).");
+    }
+
+    private static ResponseEntity<?> withdrawalError(int status, String code, String message) {
+        return ResponseEntity.status(status).body(ApiErrorResponse.of(status, code, message));
+    }
+
+    record WithdrawalPreview(String memberId, String membershipNo, String memberName,
+            BigDecimal savingsBalance, BigDecimal maximumWithdrawal, BigDecimal fee, BigDecimal totalDebit,
+            BigDecimal sharesBalance, BigDecimal welfareBalance, List<WithdrawalProductBalances.Balance> products) {}
+
+    record BulkWithdrawalRequest(String authorizationReference, String channel,
+            Map<String, BigDecimal> expectedAmounts, Map<String, BigDecimal> expectedFees) {
+        BulkWithdrawalRequest(String authorizationReference, String channel, Map<String, BigDecimal> expectedAmounts) {
+            this(authorizationReference, channel, expectedAmounts, null);
+        }
     }
 
     @GetMapping("/approval-queue")
@@ -420,7 +651,7 @@ class FinancialTransactionController {
                 transactionRepository.countByStatusAndMakerUserIdNot(pending, currentSession.user().getId()),
                 transactionRepository.sumAmountByStatus(pending),
                 transactionRepository.oldestCreatedAtByStatus(pending),
-                authService.isTreasurer(currentSession.user()))));
+                authService.canPostSaccoFunds(currentSession.user()))));
     }
 
     private ResponseEntity<?> memberDepositAccessCheck(Member member) {
@@ -650,8 +881,6 @@ class FinancialTransactionController {
             HttpServletRequest request) {
         AuthService.CurrentSession currentSession = authService.currentSession(authorization);
         if (currentSession == null) return authService.authRequired();
-        ResponseEntity<?> postingAuthorization = postingAuthorization(currentSession);
-        if (postingAuthorization != null) return postingAuthorization;
 
         String status = body.status().trim();
         if (!DECISION_STATUSES.contains(status)) {
@@ -662,7 +891,7 @@ class FinancialTransactionController {
                             "Financial transactions can only be posted or rejected from the approval queue."));
         }
 
-        return transactionRepository.findById(transactionId)
+        return transactionRepository.lockDecision(transactionId)
                 .<ResponseEntity<?>>map(transaction -> decideTransaction(transaction, status, body.reason(), currentSession, request))
                 .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
                         .body(ApiErrorResponse.of(404, "TRANSACTION_NOT_FOUND", "Financial transaction not found.")));
@@ -675,6 +904,14 @@ class FinancialTransactionController {
             AuthService.CurrentSession currentSession,
             HttpServletRequest request) {
         if (!canAccessTransaction(currentSession, transaction)) return transactionAccessDenied(currentSession, transaction);
+        boolean withdrawal = "withdrawal".equals(transaction.getType());
+        if (withdrawal && !authService.isChairperson(currentSession.user())) {
+            return withdrawalError(403, "CHAIRPERSON_REQUIRED", "Only the Chairperson can decide withdrawals.");
+        }
+        if (!withdrawal) {
+            ResponseEntity<?> authorization = postingAuthorization(currentSession);
+            if (authorization != null) return authorization;
+        }
         if (!"pending_approval".equals(transaction.getStatus())) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiErrorResponse.of(
@@ -699,14 +936,35 @@ class FinancialTransactionController {
                             "Your staff account is linked to this member, so you cannot approve or reject your own transaction. Another officer must handle it."));
         }
 
+        boolean reserved = withdrawal && transaction.getWithdrawalAuthorizationReference() != null;
+        Member withdrawalMember = withdrawal
+                ? memberRepository.lockWithdrawalMember(transaction.getMemberId(), transaction.getTenantId()).orElse(null)
+                : null;
+        if (withdrawal && withdrawalMember == null) {
+            return withdrawalError(409, "INVALID_MEMBER", "The withdrawal member could not be found.");
+        }
+        if (withdrawal && !reserved && "posted".equals(status)) {
+            return withdrawalError(409, "SIGNED_AUTHORIZATION_REQUIRED",
+                    "Reject this legacy request and resubmit using the signed withdrawal form.");
+        }
+        if (reserved) withdrawalMember.releaseSavingsHold(transaction.getTotalDebit());
+
         if ("posted".equals(status)) {
-            Member member = memberRepository.findById(transaction.getMemberId()).orElse(null);
+            Member member = withdrawal ? withdrawalMember : memberRepository.findById(transaction.getMemberId()).orElse(null);
             if (member == null) {
                 return ResponseEntity.badRequest()
                         .body(ApiErrorResponse.of(400, "INVALID_MEMBER", "Member does not exist for this tenant."));
             }
             ResponseEntity<?> postingCheck = postTransaction(transaction, member, currentSession);
-            if (postingCheck != null) return postingCheck;
+            if (postingCheck != null) {
+                if (reserved) withdrawalMember.placeSavingsHold(transaction.getTotalDebit());
+                return postingCheck;
+            }
+            if (withdrawal && "cash".equals(transaction.getChannel())) {
+                treasuryCashPostingService.recordMemberPayout(transaction.getTenantId(), member.getId(),
+                        transaction.getAmount(), transaction.getReference(), "Member withdrawal - " + member.getFullName(),
+                        currentSession.user(), request.getRemoteAddr());
+            }
         } else {
             transaction.reject(currentSession.user().getId(), reason == null ? "" : reason.trim());
         }
@@ -732,10 +990,6 @@ class FinancialTransactionController {
             AuthService.CurrentSession currentSession) {
         ResponseEntity<?> memberAccess = memberPostingAccessCheck(member);
         if (memberAccess != null) return memberAccess;
-        if ("withdrawal".equals(transaction.getType())) {
-            ResponseEntity<?> withdrawalAccess = withdrawalAccessCheck(transaction.getTenantId());
-            if (withdrawalAccess != null) return withdrawalAccess;
-        }
         ResponseEntity<?> channelCheck = ensureCollectionChannelAllowed(transaction.getTenantId(), transaction.getChannel());
         if (channelCheck != null) return channelCheck;
         Instant postingDate = Instant.now();
@@ -747,13 +1001,13 @@ class FinancialTransactionController {
                             "Accounting period " + periodService.periodKey(postingDate) + " is closed."));
         }
         if ("withdrawal".equals(transaction.getType())
-                && member.getAvailableSavings().compareTo(transaction.getAmount()) < 0) {
+                && member.getAvailableSavings().compareTo(transaction.getTotalDebit()) < 0) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiErrorResponse.of(409, "INSUFFICIENT_SAVINGS",
                             "This withdrawal exceeds the member's available savings."));
         }
         if ("withdrawal".equals(transaction.getType())
-                && loanGuaranteeLiabilityService.withdrawableSavings(member).compareTo(transaction.getAmount()) < 0) {
+                && loanGuaranteeLiabilityService.withdrawableSavings(member).compareTo(transaction.getTotalDebit()) < 0) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiErrorResponse.of(409, "INSUFFICIENT_WITHDRAWABLE_SAVINGS",
                             "This withdrawal exceeds savings available after loan collateral and guarantee liabilities."));
@@ -775,9 +1029,9 @@ class FinancialTransactionController {
         }
         String sourceType = financialProductSourceService.sourceTransactionType(
                 transaction.getTenantId(), transaction.getType());
-        member.applyPostedTransaction(sourceType, transaction.getAmount());
+        member.applyPostedTransaction(sourceType, transaction.getTotalDebit());
         memberRepository.save(member);
-        memberFundBalanceService.applyPosted(transaction.getTenantId(), member.getId(), transaction.getType(), transaction.getAmount());
+        memberFundBalanceService.applyPosted(transaction.getTenantId(), member.getId(), transaction.getType(), transaction.getTotalDebit());
         transaction.post(currentSession.user().getId());
         if (isContributionType(transaction.getType())) {
             notificationService.notifyFundDepositPosted(
@@ -930,9 +1184,9 @@ class FinancialTransactionController {
                     .body(ApiErrorResponse.of(409, "INSUFFICIENT_BALANCE_FOR_REVERSAL", "Member balance is too low to reverse this transaction."));
         }
 
-        member.applyReversal(sourceType, original.getAmount());
+        member.applyReversal(sourceType, original.getTotalDebit());
         memberRepository.save(member);
-        memberFundBalanceService.applyReversal(original.getTenantId(), member.getId(), original.getType(), original.getAmount());
+        memberFundBalanceService.applyReversal(original.getTenantId(), member.getId(), original.getType(), original.getTotalDebit());
         if ("loan_repayment".equals(original.getType())) {
             reverseLoanRepayment(original, currentSession.user().getId());
         }
@@ -1254,8 +1508,8 @@ class FinancialTransactionController {
     }
 
     private ResponseEntity<?> postingAuthorization(AuthService.CurrentSession currentSession) {
-        if (!authService.isTreasurer(currentSession.user())) {
-            return authService.treasurerRequired();
+        if (!authService.canPostSaccoFunds(currentSession.user())) {
+            return authService.fundPostingOfficialRequired();
         }
         if (!authService.hasPermission(currentSession.user(), "transactions:create")) {
             return authService.permissionRequired("transactions:create");
@@ -1341,7 +1595,12 @@ class FinancialTransactionController {
             @NotBlank String type,
             @NotBlank String channel,
             @NotNull BigDecimal amount,
-            String narration) {
+            String narration,
+            String authorizationReference, BigDecimal expectedFee) {
+        CreateTransactionRequest(String tenantId, String branchId, String memberId, String type,
+                String channel, BigDecimal amount, String narration) {
+            this(tenantId, branchId, memberId, type, channel, amount, narration, null, null);
+        }
     }
 
     record UpdateTransactionStatusRequest(@NotBlank String status, String reason) {

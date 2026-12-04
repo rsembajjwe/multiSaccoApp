@@ -9,6 +9,11 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface MemberRepository extends JpaRepository<Member, String> {
+
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @org.springframework.data.jpa.repository.Query("select e from Member e where e.id = :id and e.tenantId = :tenantId")
+    java.util.Optional<Member> lockWithdrawalMember(@org.springframework.data.repository.query.Param("id") String id, @org.springframework.data.repository.query.Param("tenantId") String tenantId);
+
     interface MemberKycCountView {
         String getTenantId();
         long getTotalMembers();
@@ -55,6 +60,13 @@ public interface MemberRepository extends JpaRepository<Member, String> {
     List<MemberKycCountView> summarizeKycByTenant();
 
     List<Member> findAllByOrderByTenantIdAscMembershipNoAsc();
+    @Query("select m.id from Member m where m.tenantId = :tenantId order by m.id")
+    List<String> withdrawalMemberIds(@Param("tenantId") String tenantId);
+
+    @Query("select m.id from Member m where m.tenantId = :tenantId and m.branchId in :branches order by m.id")
+    List<String> withdrawalMemberIdsForBranches(@Param("tenantId") String tenantId,
+            @Param("branches") List<String> branches);
+
     List<Member> findByTenantIdOrderByMembershipNoAsc(String tenantId);
     // One sample member for import templates (avoids loading the whole tenant).
     Optional<Member> findFirstByTenantIdOrderByMembershipNoAsc(String tenantId);

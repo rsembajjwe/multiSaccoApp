@@ -21,6 +21,26 @@ class HomeShell extends ConsumerStatefulWidget {
 
 class _HomeShellState extends ConsumerState<HomeShell> {
   int _index = 0;
+  late final AppLifecycleListener _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onResume: _refreshBalances);
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  void _refreshBalances() {
+    ref.invalidate(dashboardProvider);
+    ref.invalidate(fundBalancesProvider);
+    ref.invalidate(statementProvider);
+    ref.invalidate(loansProvider);
+  }
 
   static const _pages = <Widget>[
     DashboardScreen(),
@@ -38,7 +58,10 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       body: IndexedStack(index: _index, children: _pages),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
-        onDestinationSelected: (i) => setState(() => _index = i),
+        onDestinationSelected: (i) {
+          if (i == 0) _refreshBalances();
+          setState(() => _index = i);
+        },
         destinations: [
           const NavigationDestination(
               icon: Icon(Icons.home_outlined),

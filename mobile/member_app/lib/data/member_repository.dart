@@ -43,12 +43,21 @@ class MemberRepository {
     );
   }
 
-  Future<({String reference, String organizationCode})> registerGroup({
+  Future<bool> isGroupNameAvailable(String name) async {
+    final data = await _api.get(
+      '${ApiPaths.groupRegistrations}/name-availability?name=${Uri.encodeQueryComponent(name.trim())}',
+    );
+    return data['available'] == true;
+  }
+
+  Future<({String reference, String organizationCode, String status})>
+      registerGroup({
     required String groupName,
     required String address,
     required Map<String, String> chairman,
     required Map<String, String> secretary,
     required Map<String, String> treasurer,
+    required Map<String, String> viceChairPerson,
   }) async {
     final data = await _api.post(ApiPaths.groupRegistrations, {
       'groupName': groupName,
@@ -56,10 +65,12 @@ class MemberRepository {
       'chairman': chairman,
       'secretary': secretary,
       'treasurer': treasurer,
+      'viceChairPerson': viceChairPerson,
     });
     return (
       reference: '${data['reference'] ?? ''}',
       organizationCode: '${data['organizationCode'] ?? ''}',
+      status: '${data['status'] ?? ''}',
     );
   }
 

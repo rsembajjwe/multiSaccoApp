@@ -8,6 +8,24 @@ class PaymentRepository {
 
   final ApiClient _api;
 
+  Future<SaccoPaymentOptions> options() async {
+    final data = await _api.get('/integrations/mobile-money/payment-options');
+    final networks = data['networks'] as List;
+    final funds = (data['funds'] as List).cast<Map<String, dynamic>>();
+    return SaccoPaymentOptions(
+      MobileMoneyNetwork.values
+          .where((n) => networks.contains(n.value))
+          .toList(),
+      funds
+          .map((fund) => (
+                purpose: fund['purpose'] as String,
+                name: fund['name'] as String,
+                category: fund['category'] as String,
+              ))
+          .toList(),
+    );
+  }
+
   Future<List<MobileMoneyPayment>> history() async {
     final rows = await _api.getList(ApiPaths.mobileMoneyPaymentRequests);
     return rows.map(MobileMoneyPayment.fromJson).toList();
@@ -17,7 +35,7 @@ class PaymentRepository {
   /// (MTN/Airtel/M-Pesa) and returns a pending request; the STK push happens
   /// on the payer's phone. Poll [history] for status.
   Future<MobileMoneyPayment> request({
-    required PaymentPurpose purpose,
+    required String purpose,
     required num amount,
     required MobileMoneyNetwork network,
     String? payerPhone,
@@ -34,7 +52,7 @@ class PaymentRepository {
       if (networkError != null) throw ApiException(networkError);
     }
     final data = await _api.post(ApiPaths.mobileMoneyPaymentRequests, {
-      'purpose': purpose.value,
+      'purpose': purpose,
       'amount': amount,
       'provider': network.value,
       if (normalizedPhone != null) 'payerPhone': normalizedPhone,

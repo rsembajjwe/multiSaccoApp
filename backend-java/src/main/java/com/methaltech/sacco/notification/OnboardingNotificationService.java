@@ -9,9 +9,11 @@ import org.springframework.stereotype.Service;
 public class OnboardingNotificationService {
 
     private final List<NotificationProvider> providers;
+    private final SmsInventoryService inventory;
 
-    OnboardingNotificationService(List<NotificationProvider> providers) {
+    OnboardingNotificationService(List<NotificationProvider> providers, SmsInventoryService inventory) {
         this.providers = providers;
+        this.inventory = inventory;
     }
 
     public DeliveryReceipt sendTemporaryPassword(
@@ -23,6 +25,7 @@ public class OnboardingNotificationService {
             String temporaryPassword) {
         NotificationProvider provider = providers.stream()
                 .filter(candidate -> candidate.channel().equalsIgnoreCase(channel))
+                .filter(candidate -> candidate.enabledForRecipient(recipient))
                 .findFirst()
                 .orElseThrow(() -> new OnboardingDeliveryException("The selected onboarding channel is not configured."));
 
@@ -33,7 +36,20 @@ public class OnboardingNotificationService {
                 + "Your staff account has been created. Your temporary password is: " + temporaryPassword + "\n\n"
                 + "Sign in with your SACCO code and this temporary password. You must choose a new password before access is granted. "
                 + "Do not share this password.\n\nTereka Online";
-        NotificationSendResult result = provider.sendTo(recipient, title, message);
+        boolean sms = "sms".equalsIgnoreCase(channel);
+        if (sms) {
+            message = "Tereka " + organizationCode + ": Temporary password " + temporaryPassword
+                    + ". Change it at first sign-in. Do not share it.";
+            if (!"demo_sms".equals(provider.providerId())) {
+                inventory.requireProprietorReserve(SmsMessageSegments.count(message));
+            }
+        }
+        NotificationSendResult result;
+        try {
+            result = provider.sendTo(recipient, title, message);
+        } catch (RuntimeException error) {
+            throw new OnboardingDeliveryException("The temporary password could not be delivered through " + channel + ".");
+        }
         if (!"sent".equalsIgnoreCase(result.status())) {
             throw new OnboardingDeliveryException("The temporary password could not be delivered through " + channel + ".");
         }

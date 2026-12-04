@@ -46,7 +46,7 @@ class _MemberReportsScreenState extends ConsumerState<MemberReportsScreen> {
           .where((fund) => fund.active)
           .map((fund) => MemberFundReportItem(
                 fund.name,
-                memberBalances[fund.code] ?? _legacyBalance(fund.code),
+                widget.member.balanceForFund(fund.code, memberBalances),
               ))
           .toList();
       if (funds.isEmpty) {
@@ -144,19 +144,6 @@ class _MemberReportsScreenState extends ConsumerState<MemberReportsScreen> {
       );
     } finally {
       if (mounted) setState(() => busyReport = null);
-    }
-  }
-
-  num _legacyBalance(String code) {
-    switch (code) {
-      case 'savings':
-        return widget.member.savings;
-      case 'shares':
-        return widget.member.shares;
-      case 'welfare':
-        return widget.member.welfare;
-      default:
-        return 0;
     }
   }
 

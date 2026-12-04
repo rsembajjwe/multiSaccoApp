@@ -284,16 +284,21 @@ function guarantorsView() {
   `;
 }
 
+function canRecordPaidLoan() {
+  return (state.roleNames || []).some(role =>
+    ["treasurer", "sacco treasurer", "chairperson", "sacco chairperson"].includes(String(role).trim().toLowerCase()));
+}
+
 function loanApplicationPanel() {
-  const canCreate = hasPermission("loans:create");
+  const canCreate = canRecordPaidLoan();
   const activeMembers = activeLoanMemberOptions(dataRows("members"));
   const products = loanProductOptions(dataRows("financialProducts"));
   return `
     <section class="panel">
       <div class="panel-heading">
         <div>
-          <h2>Loan application form</h2>
-          <p>Create a SACCO loan application with member eligibility checks and approval routing.</p>
+          <h2>Record signed paid loan</h2>
+          <p>Enter a signed form that confirms the borrower was paid.</p>
         </div>
       </div>
       ${state.loanFormMessage ? `<div class="notice compact"><strong>${escapeHtml(state.loanFormMessage)}</strong></div>` : ""}
@@ -304,13 +309,14 @@ function loanApplicationPanel() {
         <label><span>Loan product</span><select id="newLoanProduct" ${canCreate ? "" : "disabled"}>${products.map((product) => `<option value="${escapeHtml(product.name)}">${escapeHtml(product.label)}</option>`).join("")}</select></label>
         <label><span>Amount</span><input id="newLoanAmount" type="number" min="1" step="1" required value="500000" ${canCreate ? "" : "disabled"}></label>
         <label><span>Repayment period</span><input id="newLoanRepaymentMonths" type="number" min="1" max="60" step="1" required value="12" ${canCreate ? "" : "disabled"}></label>
-        <label><span>Application route</span><select id="newLoanApplicationSource" ${canCreate ? "" : "disabled"}><option value="staff_captured_signed_form">Staff captured from signed form</option><option value="staff_member_request">Staff captured before signing</option></select></label>
-        <label><span>Signed form received</span><input id="newLoanSignedFormReceivedAt" type="date" ${canCreate ? "" : "disabled"}></label>
+        <label><span>Signature and payment date</span><input id="newLoanSignedDisbursementOn" type="date" required ${canCreate ? "" : "disabled"}></label>
+        <label><span>Officer who signed payment</span><select id="newLoanPaperSigner" ${canCreate ? "" : "disabled"}><option value="chairperson">Chairperson</option><option value="secretary">Secretary</option><option value="vice-chairperson">Vice Chairperson</option></select></label>
+        <label><span>Payment channel used</span><select id="newLoanPaidChannel" ${canCreate ? "" : "disabled"}><option value="cash">Cash</option><option value="bank">Bank</option><option value="mobile_money">Mobile money</option></select></label>
         <label class="wide"><span>Purpose</span><input id="newLoanPurpose" placeholder="Business expansion, school fees, farming inputs..." ${canCreate ? "" : "disabled"}></label>
-        <label><span>Signed form reference</span><input id="newLoanSignedFormReference" placeholder="Physical file no. or minute reference" ${canCreate ? "" : "disabled"}></label>
-        <label><span>Attach signed form</span><input id="newLoanSignedFormFile" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" ${canCreate ? "" : "disabled"}><small class="hint">PDF/JPG/PNG/WEBP, max 1 MB.</small></label>
-        <div class="notice compact wide loan-capture-note"><strong>Loan capture workflow</strong><span>Use this when the member has already signed a paper form. Online member requests continue through the member portal.</span></div>
-        <div class="form-actions inline">${canCreate ? `<button class="button primary" type="submit">Submit loan application</button>` : `<span class="status pending">View only</span>`}</div>
+        <label><span>Signed form reference</span><input id="newLoanSignedFormReference" required maxlength="128" placeholder="Physical file no. or minute reference" ${canCreate ? "" : "disabled"}></label>
+        <label><span>Signed guarantors (select up to three)</span><select id="newLoanGuarantorIds" multiple ${canCreate ? "" : "disabled"}>${activeMembers.map((member) => `<option value="${escapeHtml(member.id)}">${escapeHtml(member.label)}</option>`).join("")}</select></label>
+        <label class="wide"><span>Required confirmation</span><input id="newLoanPaperConfirmed" type="checkbox" required ${canCreate ? "" : "disabled"}> The Treasurer checked eligibility, required guarantors signed, and payment was confirmed on the signed date.</label>
+        <div class="form-actions inline">${canCreate ? `<button class="button primary" type="submit">Record active loan</button>` : `<span class="status pending">View only</span>`}</div>
       </form>
     </section>
   `;

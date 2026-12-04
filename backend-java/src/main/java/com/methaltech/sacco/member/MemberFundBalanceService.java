@@ -47,6 +47,11 @@ public class MemberFundBalanceService {
         return repository.findByMemberIdOrderByFundCodeAsc(memberId);
     }
 
+    public java.util.Map<String, List<MemberFundBalance>> balancesByMember(String tenantId) {
+        return repository.findByTenantIdOrderByMemberIdAscFundCodeAsc(tenantId).stream()
+                .collect(java.util.stream.Collectors.groupingBy(MemberFundBalance::getMemberId));
+    }
+
     public boolean hasBalance(String memberId, String fundCode, BigDecimal amount) {
         if (fundCode == null || amount == null || amount.signum() <= 0) return false;
         return repository.findByMemberIdAndFundCode(memberId, fundCode)

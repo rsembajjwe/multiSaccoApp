@@ -47,6 +47,11 @@ final meetingsProvider = FutureProvider<List<Meeting>>(
 final loansProvider = FutureProvider<List<Loan>>(
     (ref) => ref.watch(loanRepositoryProvider).loans());
 
+final saccoPaymentOptionsProvider =
+    FutureProvider.autoDispose<SaccoPaymentOptions>(
+  (ref) => ref.watch(paymentRepositoryProvider).options(),
+);
+
 final paymentHistoryProvider = FutureProvider<List<MobileMoneyPayment>>(
   (ref) => ref.watch(paymentRepositoryProvider).history(),
 );

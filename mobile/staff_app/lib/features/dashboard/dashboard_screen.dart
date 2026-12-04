@@ -23,6 +23,7 @@ import '../search/global_search_screen.dart';
 import '../settings/settings_screen.dart';
 import '../subscription/subscriptions_hub_screen.dart';
 import '../users/users_screen.dart';
+import '../transactions/transactions_screen.dart';
 import '../welfare/welfare_screen.dart';
 import '../../domain/models.dart';
 import '../../providers.dart';
@@ -51,6 +52,9 @@ const _sections = <_Section>[
       Color(0xFF0F766E),
       'Balances, statements & KYC',
       category: 'Members'),
+  _Section('Transactions', Icons.receipt_long_outlined, ['transactions:view'],
+      Color(0xFF3730A3), 'Ledger, withdrawals and approvals',
+      category: 'Finance'),
   _Section('Match & reconcile', Icons.rule_outlined, ['accounting:view'],
       Color(0xFF0E7490), 'Match and reconcile member payments',
       category: 'Finance'),
@@ -506,6 +510,8 @@ Widget _screenFor(_Section s, StaffSession session) {
       return const MembersScreen();
     case 'Loans':
       return const LoansScreen();
+    case 'Transactions':
+      return const TransactionsScreen();
     case 'Match & reconcile':
       return PaymentsHubScreen(canManage: session.can('accounting:post'));
     case 'Subscriptions':

@@ -79,7 +79,8 @@ class OperationsController {
         financials.put("totalWelfare", fundBalance(memberFunds, "welfare"));
         financials.put("cashOnHand", sum("SELECT COALESCE(SUM(CASE WHEN direction = 'in' THEN amount ELSE -amount END), 0) FROM treasury_cash_entries", tenantId));
         financials.put("memberFunds", memberFunds);
-        financials.put("loanTaken", sum("SELECT COALESCE(SUM(amount), 0) FROM loans WHERE status NOT IN ('closed', 'rejected')", tenantId));
+        financials.put("loanTaken", sum("SELECT COALESCE(SUM(amount), 0) FROM loans"
+                + " WHERE (disbursed_at IS NOT NULL OR status IN ('active', 'overdue', 'paid', 'written_off'))", tenantId));
         financials.put("loanPortfolio", sum("SELECT COALESCE(SUM(balance), 0) FROM loans WHERE status NOT IN ('closed', 'rejected')", tenantId));
         if (!platformWide && tenantId != null) {
             financials.put("smsBalance", smsWalletService.balance(tenantId));

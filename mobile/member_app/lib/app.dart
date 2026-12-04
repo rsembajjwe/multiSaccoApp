@@ -7,6 +7,7 @@ import 'core/auth_events.dart';
 import 'core/theme.dart';
 import 'features/auth/lock_screen.dart';
 import 'features/auth/login_screen.dart';
+import 'features/auth/group_registration_screen.dart';
 import 'features/dashboard/dashboard_screen.dart';
 import 'features/loans/loans_screen.dart';
 import 'features/messages/messages_screen.dart';
@@ -34,6 +35,7 @@ class _SaccoMemberAppState extends ConsumerState<SaccoMemberApp>
       subscriptionPaymentRequiredNotifier,
     ]),
     redirect: (context, state) {
+      if (state.matchedLocation == '/register-group') return null;
       if (sessionExpiredNotifier.value && state.matchedLocation != '/login') {
         return '/login';
       }
@@ -48,6 +50,7 @@ class _SaccoMemberAppState extends ConsumerState<SaccoMemberApp>
       GoRoute(path: '/home', builder: (_, __) => const HomeShell()),
       GoRoute(path: '/lock', builder: (_, __) => const LockScreen()),
       GoRoute(path: '/login', builder: (_, __) => const LoginScreen()),
+      GoRoute(path: '/register-group', builder: (_, __) => const GroupRegistrationScreen()),
       GoRoute(path: '/dashboard', builder: (_, __) => const DashboardScreen()),
       GoRoute(path: '/loans', builder: (_, __) => const LoansScreen()),
       GoRoute(path: '/payments', builder: (_, __) => const PaymentsScreen()),

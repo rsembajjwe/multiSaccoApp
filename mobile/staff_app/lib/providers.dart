@@ -11,6 +11,9 @@ import 'data/push_service.dart';
 import 'data/session_store.dart';
 import 'domain/models.dart';
 
+final loanDefaultChargeProvider = FutureProvider.autoDispose<num>((ref) =>
+    ref.watch(adminRepositoryProvider).loanDefaultCharge());
+
 final sessionStoreProvider = Provider<SessionStore>((ref) => SessionStore());
 
 /// App theme preference (System / Light / Dark), persisted in [SessionStore].

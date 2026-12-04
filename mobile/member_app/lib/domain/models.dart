@@ -20,6 +20,7 @@ class DashboardSummary {
   const DashboardSummary({
     required this.memberName,
     required this.savings,
+    this.availableSavings,
     required this.shares,
     required this.welfare,
     required this.loanBalance,
@@ -47,6 +48,9 @@ class DashboardSummary {
     return DashboardSummary(
       memberName: (json['memberName'] ?? member?['fullName'] ?? '') as String,
       savings: _num(balances['savings']),
+      availableSavings: balances['availableSavings'] == null
+          ? null
+          : _num(balances['availableSavings']),
       shares: _num(balances['shares']),
       welfare: _num(balances['welfare']),
       loanBalance:
@@ -62,6 +66,7 @@ class DashboardSummary {
 
   final String memberName;
   final num savings;
+  final num? availableSavings;
   final num shares;
   final num welfare;
   final num loanBalance;
@@ -79,6 +84,8 @@ class StatementLine {
     required this.debit,
     required this.credit,
     required this.runningBalance,
+    this.status = 'posted',
+    this.withdrawalFee = 0,
     required this.description,
     required this.postedAt,
   });
@@ -92,6 +99,8 @@ class StatementLine {
         debit: _num(j['debit']),
         credit: _num(j['credit']),
         runningBalance: _num(j['runningBalance']),
+        status: '${j['status'] ?? 'posted'}',
+        withdrawalFee: _num(j['withdrawalFee']),
         description: '${j['description'] ?? j['narration'] ?? ''}',
         postedAt: DateTime.tryParse('${j['postedAt'] ?? j['createdAt'] ?? ''}'),
       );
@@ -104,6 +113,8 @@ class StatementLine {
   final num debit;
   final num credit;
   final num runningBalance;
+  final String status;
+  final num withdrawalFee;
   final String description;
   final DateTime? postedAt;
 
@@ -115,17 +126,23 @@ class FundBalance {
     required this.fundCode,
     required this.balance,
     required this.updatedAt,
+    this.productName,
+    this.category,
   });
 
   factory FundBalance.fromJson(Map<String, dynamic> j) => FundBalance(
         fundCode: '${j['fundCode'] ?? ''}',
         balance: _num(j['balance']),
         updatedAt: DateTime.tryParse('${j['updatedAt'] ?? ''}'),
+        productName: j['productName'] as String?,
+        category: j['category'] as String?,
       );
 
   final String fundCode;
   final num balance;
   final DateTime? updatedAt;
+  final String? productName;
+  final String? category;
 }
 
 class Loan {
@@ -239,6 +256,13 @@ enum PaymentPurpose {
   const PaymentPurpose(this.value, this.label);
   final String value;
   final String label;
+}
+
+class SaccoPaymentOptions {
+  const SaccoPaymentOptions(this.networks, this.funds);
+
+  final List<MobileMoneyNetwork> networks;
+  final List<({String purpose, String name, String category})> funds;
 }
 
 enum MobileMoneyNetwork {

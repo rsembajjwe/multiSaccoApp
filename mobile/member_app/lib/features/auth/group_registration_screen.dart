@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/mobile_money.dart';
 import '../../providers.dart';
 
 class GroupRegistrationScreen extends ConsumerStatefulWidget {
@@ -19,6 +20,9 @@ class _GroupRegistrationScreenState
   final _chairmanName = TextEditingController();
   final _chairmanPhone = TextEditingController();
   final _chairmanEmail = TextEditingController();
+  final _viceChairName = TextEditingController();
+  final _viceChairPhone = TextEditingController();
+  final _viceChairEmail = TextEditingController();
   final _secretaryName = TextEditingController();
   final _secretaryPhone = TextEditingController();
   final _secretaryEmail = TextEditingController();
@@ -27,6 +31,8 @@ class _GroupRegistrationScreenState
   final _treasurerEmail = TextEditingController();
   bool _busy = false;
   String? _error;
+  String? _nameFeedback;
+  bool _checkingName = false;
 
   @override
   void dispose() {
@@ -36,6 +42,9 @@ class _GroupRegistrationScreenState
       _chairmanName,
       _chairmanPhone,
       _chairmanEmail,
+      _viceChairName,
+      _viceChairPhone,
+      _viceChairEmail,
       _secretaryName,
       _secretaryPhone,
       _secretaryEmail,
@@ -48,23 +57,22 @@ class _GroupRegistrationScreenState
     super.dispose();
   }
 
-  String? _required(String? value) => value == null || value.trim().isEmpty
-      ? 'This field is required.'
-      : null;
+  String? _required(String? value) =>
+      value == null || value.trim().isEmpty ? 'This field is required.' : null;
 
   String? _phone(String? value) {
     final requiredError = _required(value);
     if (requiredError != null) return requiredError;
-    final compact = value!.replaceAll(' ', '');
-    return RegExp(r'^\+?[0-9]{7,40}$').hasMatch(compact)
+    final number = normalizeUgandanMobileNumber(value!);
+    return number != null && number.startsWith('+2567')
         ? null
-        : 'Enter a valid contact number.';
+        : 'Enter a Ugandan mobile number, such as 0772 123 456.';
   }
 
   String? _email(String? value) {
-    final requiredError = _required(value);
-    if (requiredError != null) return requiredError;
-    return RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(value!.trim())
+    final email = value?.trim() ?? '';
+    return email.isEmpty ||
+            RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)
         ? null
         : 'Enter a valid email address.';
   }
@@ -76,22 +84,35 @@ class _GroupRegistrationScreenState
       _error = null;
     });
     try {
-      final registration = await ref.read(memberRepositoryProvider).registerGroup(
-            groupName: _groupName.text.trim(),
-            address: _address.text.trim(),
-            chairman: _official(_chairmanName, _chairmanPhone, _chairmanEmail),
-            secretary: _official(_secretaryName, _secretaryPhone, _secretaryEmail),
-            treasurer: _official(_treasurerName, _treasurerPhone, _treasurerEmail),
-          );
+      final repository = ref.read(memberRepositoryProvider);
+      final name = _groupName.text.trim();
+      final available = await repository.isGroupNameAvailable(name);
+      if (!mounted || _groupName.text.trim() != name) return;
+      if (!available) {
+        setState(() => _error =
+            'That organization name is too similar to an existing SACCO. Choose a distinctive name.');
+        return;
+      }
+      final registration = await repository.registerGroup(
+        groupName: _groupName.text.trim(),
+        address: _address.text.trim(),
+        chairman: _official(_chairmanName, _chairmanPhone, _chairmanEmail),
+        secretary: _official(_secretaryName, _secretaryPhone, _secretaryEmail),
+        treasurer: _official(_treasurerName, _treasurerPhone, _treasurerEmail),
+        viceChairPerson:
+            _official(_viceChairName, _viceChairPhone, _viceChairEmail),
+      );
       if (!mounted) return;
       await showDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
           title: const Text('Registration submitted'),
           content: Text(
-            'Your group is awaiting platform approval. '
-            'Your organization code is ${registration.organizationCode}. '
-            'Keep this code for signing in. Reference: ${registration.reference}',
+            (registration.status == 'active'
+                    ? 'Your organization is active. Officials should check their SMS or email for temporary passwords. Mobile money requires proprietor approval. '
+                    : 'Your group is awaiting platform approval. ') +
+                'Your organization code is ${registration.organizationCode}. '
+                    'Keep this code for signing in. Reference: ${registration.reference}',
           ),
           actions: [
             FilledButton(
@@ -109,6 +130,29 @@ class _GroupRegistrationScreenState
     }
   }
 
+  Future<void> _checkName() async {
+    final name = _groupName.text.trim();
+    if (name.isEmpty) {
+      setState(() => _nameFeedback = 'Enter an organization name first.');
+      return;
+    }
+    setState(() => _checkingName = true);
+    try {
+      final available =
+          await ref.read(memberRepositoryProvider).isGroupNameAvailable(name);
+      if (!mounted || _groupName.text.trim() != name) return;
+      setState(() => _nameFeedback = available
+          ? 'Name is available.'
+          : 'Name is already in use or too similar. Choose a distinctive name.');
+    } catch (error) {
+      if (mounted && _groupName.text.trim() == name) {
+        setState(() => _nameFeedback = error.toString());
+      }
+    } finally {
+      if (mounted) setState(() => _checkingName = false);
+    }
+  }
+
   Map<String, String> _official(
     TextEditingController name,
     TextEditingController phone,
@@ -116,7 +160,7 @@ class _GroupRegistrationScreenState
   ) =>
       {
         'fullName': name.text.trim(),
-        'phone': phone.text.trim(),
+        'phone': normalizeUgandanMobileNumber(phone.text) ?? phone.text.trim(),
         'email': email.text.trim().toLowerCase(),
       };
 
@@ -127,65 +171,88 @@ class _GroupRegistrationScreenState
       body: SafeArea(
         child: Form(
           key: _formKey,
-          child: ListView(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(20),
-            children: [
-              TextFormField(
-                controller: _groupName,
-                decoration: const InputDecoration(
-                  labelText: 'Group or organization name',
-                  helperText: 'For a group, CBO, cooperative, or SACCO',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextFormField(
+                  controller: _groupName,
+                  onChanged: (_) => setState(() => _nameFeedback = null),
+                  decoration: const InputDecoration(
+                    labelText: 'Group or organization name',
+                    helperText: 'For a group, CBO, cooperative, or SACCO',
+                  ),
+                  validator: _required,
                 ),
-                validator: _required,
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _address,
-                decoration: const InputDecoration(labelText: 'Group address'),
-                maxLines: 2,
-                validator: _required,
-              ),
-              const SizedBox(height: 24),
-              _OfficialFields(
-                title: 'Chairman',
-                name: _chairmanName,
-                phone: _chairmanPhone,
-                email: _chairmanEmail,
-                validator: _phone,
-                emailValidator: _email,
-              ),
-              _OfficialFields(
-                title: 'Secretary',
-                name: _secretaryName,
-                phone: _secretaryPhone,
-                email: _secretaryEmail,
-                validator: _phone,
-                emailValidator: _email,
-              ),
-              _OfficialFields(
-                title: 'Treasurer',
-                name: _treasurerName,
-                phone: _treasurerPhone,
-                email: _treasurerEmail,
-                validator: _phone,
-                emailValidator: _email,
-              ),
-              if (_error != null) ...[
-                Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+                if (_nameFeedback != null) Text(_nameFeedback!),
+                TextButton(
+                  onPressed: _busy || _checkingName ? null : _checkName,
+                  child: Text(_checkingName ? 'Checking name…' : 'Check name'),
+                ),
                 const SizedBox(height: 12),
+                TextFormField(
+                  controller: _address,
+                  decoration: const InputDecoration(labelText: 'Group address'),
+                  maxLines: 2,
+                  validator: _required,
+                ),
+                const SizedBox(height: 24),
+                _OfficialFields(
+                  title: 'Chairperson',
+                  name: _chairmanName,
+                  phone: _chairmanPhone,
+                  email: _chairmanEmail,
+                  nameValidator: _required,
+                  phoneValidator: _phone,
+                  emailValidator: _email,
+                ),
+                _OfficialFields(
+                  title: 'Vice chairperson',
+                  name: _viceChairName,
+                  phone: _viceChairPhone,
+                  email: _viceChairEmail,
+                  nameValidator: _required,
+                  phoneValidator: _phone,
+                  emailValidator: _email,
+                ),
+                _OfficialFields(
+                  title: 'Secretary',
+                  name: _secretaryName,
+                  phone: _secretaryPhone,
+                  email: _secretaryEmail,
+                  nameValidator: _required,
+                  phoneValidator: _phone,
+                  emailValidator: _email,
+                ),
+                _OfficialFields(
+                  title: 'Treasurer',
+                  name: _treasurerName,
+                  phone: _treasurerPhone,
+                  email: _treasurerEmail,
+                  nameValidator: _required,
+                  phoneValidator: _phone,
+                  emailValidator: _email,
+                ),
+                if (_error != null) ...[
+                  Text(_error!,
+                      style: TextStyle(
+                          color: Theme.of(context).colorScheme.error)),
+                  const SizedBox(height: 12),
+                ],
+                FilledButton.icon(
+                  onPressed: _busy ? null : _submit,
+                  icon: _busy
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.group_add_outlined),
+                  label: const Text('Submit registration'),
+                ),
               ],
-              FilledButton.icon(
-                onPressed: _busy ? null : _submit,
-                icon: _busy
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.group_add_outlined),
-                label: const Text('Submit registration'),
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -199,7 +266,8 @@ class _OfficialFields extends StatelessWidget {
     required this.name,
     required this.phone,
     required this.email,
-    required this.validator,
+    required this.nameValidator,
+    required this.phoneValidator,
     required this.emailValidator,
   });
 
@@ -207,7 +275,8 @@ class _OfficialFields extends StatelessWidget {
   final TextEditingController name;
   final TextEditingController phone;
   final TextEditingController email;
-  final String? Function(String?) validator;
+  final String? Function(String?) nameValidator;
+  final String? Function(String?) phoneValidator;
   final String? Function(String?) emailValidator;
 
   @override
@@ -220,21 +289,22 @@ class _OfficialFields extends StatelessWidget {
         TextFormField(
           controller: name,
           decoration: const InputDecoration(labelText: 'Full name'),
-          validator: validator,
+          validator: nameValidator,
         ),
         const SizedBox(height: 12),
         TextFormField(
           controller: phone,
           keyboardType: TextInputType.phone,
           decoration: const InputDecoration(labelText: 'Contact number'),
-          validator: validator,
+          validator: phoneValidator,
         ),
         const SizedBox(height: 12),
         TextFormField(
           controller: email,
           keyboardType: TextInputType.emailAddress,
           autocorrect: false,
-          decoration: const InputDecoration(labelText: 'Email address'),
+          decoration:
+              const InputDecoration(labelText: 'Email address (optional)'),
           validator: emailValidator,
         ),
         const SizedBox(height: 20),

@@ -361,6 +361,15 @@ class Member {
 
   num get totalWorth => savings + shares + welfare;
 
+  num balanceForFund(String code, Map<String, num> fundBalances) {
+    return switch (code) {
+      'savings' => savings,
+      'shares' => shares,
+      'welfare' => welfare,
+      _ => fundBalances[code] ?? 0,
+    };
+  }
+
   factory Member.fromJson(Map<String, dynamic> j) => Member(
         id: _str(j['id'] ?? j['memberId']),
         branchId: _str(j['branchId']),
@@ -1090,11 +1099,15 @@ class InterestYear {
 /// A single line in a member statement (from GET /members/{id}/statement).
 class StatementLine {
   const StatementLine({
+    this.fundCode = '',
+    this.fundSource = '',
+    this.fundName = '',
     required this.type,
     required this.channel,
     required this.reference,
     required this.narration,
     required this.amount,
+    this.withdrawalFee = 0,
     required this.savingsMovement,
     required this.sharesMovement,
     required this.welfareMovement,
@@ -1109,6 +1122,7 @@ class StatementLine {
   final String reference;
   final String narration;
   final num amount;
+  final num withdrawalFee;
   final num savingsMovement;
   final num sharesMovement;
   final num welfareMovement;
@@ -1116,6 +1130,11 @@ class StatementLine {
   final num sharesBalance;
   final num welfareBalance;
   final String postedAt;
+  final String fundCode;
+  final String fundSource;
+  final String fundName;
+
+  num get fundMovement => savingsMovement + sharesMovement + welfareMovement;
 
   num movementFor(String fund) => fund == 'savings'
       ? savingsMovement
@@ -1130,11 +1149,15 @@ class StatementLine {
           : welfareBalance;
 
   factory StatementLine.fromJson(Map<String, dynamic> j) => StatementLine(
+        fundCode: _str(j['fundCode']),
+        fundSource: _str(j['fundSource']),
+        fundName: _str(j['fundName']),
         type: _str(j['type']),
         channel: _str(j['channel']),
         reference: _str(j['reference']),
         narration: _str(j['narration']),
         amount: _num(j['amount']),
+        withdrawalFee: _num(j['withdrawalFee']),
         savingsMovement: _num(j['savingsMovement']),
         sharesMovement: _num(j['sharesMovement']),
         welfareMovement: _num(j['welfareMovement']),
@@ -1156,6 +1179,7 @@ class MemberStatement {
     required this.closeWelfare,
     required this.lines,
     required this.csv,
+    this.pendingWithdrawals = const [],
   });
 
   final num openSavings;
@@ -1166,6 +1190,7 @@ class MemberStatement {
   final num closeWelfare;
   final List<StatementLine> lines;
   final String csv;
+  final List<({String reference, num amount, num fee})> pendingWithdrawals;
 
   num openingFor(String fund) => fund == 'savings'
       ? openSavings
@@ -1201,6 +1226,10 @@ class MemberStatement {
           .map(StatementLine.fromJson)
           .toList(),
       csv: _str(j['csv']),
+      pendingWithdrawals: ((j['pendingWithdrawals'] as List?) ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map((row) => (reference: _str(row['reference']), amount: _num(row['amount']), fee: _num(row['withdrawalFee'])))
+          .toList(),
     );
   }
 }
@@ -1234,6 +1263,7 @@ class FinancialTxn {
     required this.type,
     required this.channel,
     required this.amount,
+    this.withdrawalFee = 0,
     required this.status,
     required this.reference,
     required this.narration,
@@ -1243,6 +1273,7 @@ class FinancialTxn {
     required this.checkerUserId,
     required this.rejectionReason,
     required this.reversalReason,
+    this.withdrawalAuthorizationReference = '',
   });
 
   final String id;
@@ -1250,6 +1281,7 @@ class FinancialTxn {
   final String type;
   final String channel;
   final num amount;
+  final num withdrawalFee;
   final String status;
   final String reference;
   final String narration;
@@ -1259,6 +1291,7 @@ class FinancialTxn {
   final String checkerUserId;
   final String rejectionReason;
   final String reversalReason;
+  final String withdrawalAuthorizationReference;
 
   /// Whether this transaction reduces a member's funds (outflow).
   bool get isOutflow =>
@@ -1275,6 +1308,7 @@ class FinancialTxn {
         type: _str(j['type']),
         channel: _str(j['channel']),
         amount: _num(j['amount']),
+        withdrawalFee: _num(j['withdrawalFee']),
         status: _str(j['status']),
         reference: _str(j['reference']),
         narration: _str(j['narration']),
@@ -1284,6 +1318,7 @@ class FinancialTxn {
         checkerUserId: _str(j['checkerUserId']),
         rejectionReason: _str(j['rejectionReason']),
         reversalReason: _str(j['reversalReason']),
+        withdrawalAuthorizationReference: _str(j['withdrawalAuthorizationReference']),
       );
 }
 

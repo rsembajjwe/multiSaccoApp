@@ -28,4 +28,8 @@ public final class PhoneNumberNormalizer {
         }
         return List.copyOf(variants);
     }
+
+    public static boolean isUgandanMobile(String value) {
+        return value != null && normalizeUgandan(value).matches("^\\+2567[0-9]{8}$");
+    }
 }

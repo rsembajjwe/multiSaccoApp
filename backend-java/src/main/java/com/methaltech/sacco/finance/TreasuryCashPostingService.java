@@ -72,6 +72,12 @@ public class TreasuryCashPostingService {
                 TreasuryCashEntry.OUT, recordedBy, remoteAddress);
     }
 
+    public void recordPaidLoanForm(String tenantId, String memberId, BigDecimal amount,
+            String reference, LocalDate paidOn, User recordedBy, String remoteAddress) {
+        record(tenantId, memberId, amount, reference, "Cash loan disbursement recorded from signed form",
+                "loan_disbursement", TreasuryCashEntry.OUT, recordedBy, remoteAddress, paidOn);
+    }
+
     private void record(
             String tenantId,
             String memberId,
@@ -82,6 +88,13 @@ public class TreasuryCashPostingService {
             String direction,
             User recordedBy,
             String remoteAddress) {
+        record(tenantId, memberId, amount, reference, description, purpose, direction,
+                recordedBy, remoteAddress, LocalDate.now());
+    }
+
+    private void record(String tenantId, String memberId, BigDecimal amount, String reference,
+            String description, String purpose, String direction, User recordedBy, String remoteAddress,
+            LocalDate entryDate) {
         BigDecimal normalizedAmount = Money.normalize(amount);
         TreasuryCashEntry entry = repository.save(new TreasuryCashEntry(
                 "cash_" + UUID.randomUUID(),
@@ -92,7 +105,7 @@ public class TreasuryCashPostingService {
                 reference,
                 description,
                 memberId,
-                LocalDate.now(),
+                entryDate,
                 recordedBy.getId()));
         auditService.record(
                 tenantId,

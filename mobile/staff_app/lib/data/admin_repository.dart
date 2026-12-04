@@ -261,26 +261,42 @@ class AdminRepository {
     return rows.map(Loan.fromJson).toList();
   }
 
+  Future<num> loanDefaultCharge() async {
+    final data = await _api.get('/loans/default-charge');
+    return data['amount'] as num;
+  }
+
+  Future<void> setLoanDefaultCharge(num amount) async {
+    await _api.put('/loans/default-charge', {'amount': amount});
+  }
+
   Future<Loan> createLoan({
     required String memberId,
     required String product,
     required num amount,
     num? interestRate,
-    required num chargeFee,
+    num? chargeFee,
     required int repaymentMonths,
     required String purpose,
     required String signedFormReference,
     required List<String> guarantorMemberIds,
+    required DateTime signedDisbursementOn,
+    required String paperSignerOffice,
+    required String paidChannel,
   }) async {
     final data = await _api.post('/loans', {
       'memberId': memberId,
       'product': product,
       'amount': amount,
       if (interestRate != null) 'interestRate': interestRate,
-      'chargeFee': chargeFee,
+      if (chargeFee != null) 'chargeFee': chargeFee,
       'repaymentMonths': repaymentMonths,
       'purpose': purpose.trim(),
-      'applicationSource': 'staff_captured_signed_form',
+      'applicationSource': 'staff_recorded_paid_form',
+      'signedDisbursementOn': signedDisbursementOn.toIso8601String().split('T').first,
+      'paperSignerOffice': paperSignerOffice,
+      'paidChannel': paidChannel,
+      'treasurerConfirmedEligibility': true,
       'signedFormReference': signedFormReference.trim(),
       'guarantorMemberIds': guarantorMemberIds,
     });
@@ -375,14 +391,14 @@ class AdminRepository {
     required num amount,
     required int repaymentMonths,
     num? interestRate,
-    required num chargeFee,
+    num? chargeFee,
     required String reason,
   }) async {
     final data = await _api.post('/loans/$loanId/top-ups', {
       'amount': amount,
       'repaymentMonths': repaymentMonths,
       if (interestRate != null) 'interestRate': interestRate,
-      'chargeFee': chargeFee,
+      if (chargeFee != null) 'chargeFee': chargeFee,
       'reason': reason.trim(),
     });
     return Loan.fromJson(data);
@@ -549,23 +565,55 @@ class AdminRepository {
     return FinancialTxn.fromJson(data);
   }
 
-  /// Create a member withdrawal. Cash posts immediately; non-cash channels
-  /// (bank) are submitted for a second officer to post (transactions:approve).
   Future<FinancialTxn> createWithdrawal({
     required String memberId,
     required num amount,
     required String channel,
+    required String authorizationReference,
+    required num expectedFee,
     String? narration,
   }) async {
     final data = await _api.post('/financial-transactions', {
       'memberId': memberId,
       'type': 'withdrawal',
+      'expectedFee': expectedFee,
       'channel': channel,
       'amount': amount,
+      'authorizationReference': authorizationReference,
       if (narration != null && narration.trim().isNotEmpty)
         'narration': narration.trim(),
     });
     return FinancialTxn.fromJson(data);
+  }
+
+  Future<List<Map<String, dynamic>>> withdrawalPreview() =>
+      _api.getList('/financial-transactions/withdrawals/preview');
+
+  Future<void> submitBulkWithdrawals({
+    required String authorizationReference,
+    required String channel,
+    required Map<String, num> expectedAmounts,
+    required Map<String, num> expectedFees,
+  }) async {
+    await _api.post('/financial-transactions/withdrawals/bulk', {
+      'authorizationReference': authorizationReference,
+      'channel': channel,
+      'expectedAmounts': expectedAmounts,
+      'expectedFees': expectedFees,
+    });
+  }
+
+  Future<List<Map<String, dynamic>>> withdrawalFeeSchedule() =>
+      _api.getList('/financial-transactions/withdrawals/fees');
+
+  Future<void> saveWithdrawalFeeSchedule(List<Map<String, num?>> tiers) async {
+    await _api.put('/financial-transactions/withdrawals/fees', {'tiers': tiers});
+  }
+
+  Future<num> withdrawalFee(num payout) async {
+    final quote = await _api.get('/financial-transactions/withdrawals/quote',
+        query: {'amount': payout});
+    return quote['fee'] as num;
   }
 
   /// Post or reject a pending_approval financial transaction (checker step).
@@ -585,6 +633,26 @@ class AdminRepository {
   Future<SaccoProfile> saccoProfile(String tenantId) async {
     final data = await _api.get('/tenants/$tenantId/profile');
     return SaccoProfile.fromJson(data);
+  }
+
+  Future<({bool kycRequired, bool ninRequired, bool canManage})>
+      memberKycPolicy() async {
+    final data = await _api.get('/member-kyc-policy');
+    return (
+      kycRequired: data['kycRequired'] == true,
+      ninRequired: data['ninRequired'] == true,
+      canManage: data['canManage'] == true,
+    );
+  }
+
+  Future<void> updateMemberKycPolicy({
+    required bool kycRequired,
+    required bool ninRequired,
+  }) async {
+    await _api.patch('/member-kyc-policy', {
+      'kycRequired': kycRequired,
+      'ninRequired': ninRequired,
+    });
   }
 
   Future<SaccoProfile> updateSaccoProfile(

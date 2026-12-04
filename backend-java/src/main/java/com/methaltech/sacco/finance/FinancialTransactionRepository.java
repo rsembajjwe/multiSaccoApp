@@ -10,7 +10,18 @@ import java.math.BigDecimal;
 import java.time.Instant;
 
 public interface FinancialTransactionRepository extends JpaRepository<FinancialTransaction, String> {
+
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @org.springframework.data.jpa.repository.Query("select e from FinancialTransaction e where e.id = :id")
+    java.util.Optional<FinancialTransaction> lockDecision(@org.springframework.data.repository.query.Param("id") String id);
+
     List<FinancialTransaction> findAllByOrderByTenantIdAscCreatedAtDesc();
+
+    boolean existsByTenantIdAndMemberIdAndTypeAndStatus(String tenantId, String memberId, String type, String status);
+
+    java.util.Optional<FinancialTransaction> findByTenantIdAndMemberIdAndWithdrawalAuthorizationReference(
+            String tenantId, String memberId, String withdrawalAuthorizationReference);
+
     List<FinancialTransaction> findByTenantIdOrderByCreatedAtDesc(String tenantId);
     List<FinancialTransaction> findByTenantIdAndBranchIdInOrderByCreatedAtDesc(String tenantId, List<String> branchIds);
     Page<FinancialTransaction> findByTenantId(String tenantId, Pageable pageable);
@@ -80,6 +91,9 @@ public interface FinancialTransactionRepository extends JpaRepository<FinancialT
             @Param("search") String search,
             Pageable pageable);
     List<FinancialTransaction> findByMemberIdAndStatusOrderByPostedAtAscCreatedAtAsc(String memberId, String status);
+
+    List<FinancialTransaction> findByTenantIdAndMemberIdAndStatusOrderByPostedAtAscCreatedAtAsc(
+            String tenantId, String memberId, String status);
     long countByTenantId(String tenantId);
     boolean existsByTenantIdAndReferenceIgnoreCase(String tenantId, String reference);
     boolean existsByOriginalTransactionId(String originalTransactionId);

@@ -10,6 +10,8 @@ import org.springframework.data.repository.query.Param;
 
 public interface LoanRepository extends JpaRepository<Loan, String> {
     List<Loan> findAllByOrderByTenantIdAscCreatedAtDesc();
+    boolean existsByTenantIdAndApplicationSourceAndSignedFormReferenceIgnoreCase(
+            String tenantId, String applicationSource, String signedFormReference);
     List<Loan> findByTenantIdOrderByCreatedAtDesc(String tenantId);
 
     List<Loan> findByMemberIdInAndStatusIn(Collection<String> memberIds, Collection<String> statuses);

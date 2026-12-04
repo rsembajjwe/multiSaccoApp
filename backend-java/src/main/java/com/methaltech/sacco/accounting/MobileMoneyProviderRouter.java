@@ -56,8 +56,30 @@ public class MobileMoneyProviderRouter {
         return defaultProvider();
     }
 
+    MobileMoneyProvider saccoCollectionProvider(String tenantId, String network) {
+        String id = canonicalId(network);
+        if (id == null) return null;
+        List<String> merchantKeys = switch (id) {
+            case "mtn_momo" -> List.of("subscription_key", "api_user_id", "api_key", "target_environment");
+            case "airtel_money" -> List.of("client_id", "client_secret");
+            default -> List.of();
+        };
+        if (merchantKeys.isEmpty()) return null;
+        Map<String, String> settings = credentialService.storedValues(tenantId, id);
+        if (!merchantKeys.stream().allMatch(key -> settings.get(key) != null && !settings.get(key).isBlank())) {
+            return null;
+        }
+        return providersById.get(id);
+    }
+
     boolean recognizesNetwork(String requestedNetwork) {
-        return canonicalId(requestedNetwork) != null;
+        String providerId = canonicalId(requestedNetwork);
+        return providerId != null && !RelworxMobileMoneyProvider.ID.equals(providerId);
+    }
+
+    MobileMoneyProvider resolveRecordedProvider(String requestedNetwork) {
+        MobileMoneyProvider provider = providersById.get(canonicalId(requestedNetwork));
+        return provider == null ? resolve(requestedNetwork) : provider;
     }
 
     public List<PaymentProviderOption> availablePaymentOptions() {
@@ -130,6 +152,7 @@ public class MobileMoneyProviderRouter {
             case "airtel", "airtel_money" -> "airtel_money";
             case "mpesa", "m-pesa", "mpesa_daraja" -> "mpesa_daraja";
             case "demo", "demo_mobile_money" -> "demo_mobile_money";
+            case "relworx" -> "relworx";
             default -> null;
         };
     }

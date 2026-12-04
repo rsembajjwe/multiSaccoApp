@@ -35,6 +35,25 @@ public class FinancialTransaction {
 
     private String narration;
 
+    @Column(name = "withdrawal_fee", nullable = false, precision = 18, scale = 2)
+    private BigDecimal withdrawalFee = BigDecimal.ZERO;
+
+    public BigDecimal getWithdrawalFee() { return withdrawalFee; }
+
+    public BigDecimal getTotalDebit() { return amount.add(withdrawalFee); }
+
+    @Column(name = "withdrawal_authorization_reference", length = 120)
+    private String withdrawalAuthorizationReference;
+
+    public String getWithdrawalAuthorizationReference() {
+        return withdrawalAuthorizationReference;
+    }
+
+    void recordWithdrawalAuthorization(String reference, BigDecimal fee) {
+        withdrawalFee = fee;
+        withdrawalAuthorizationReference = reference;
+    }
+
     @Column(name = "maker_user_id")
     private String makerUserId;
 
@@ -205,6 +224,7 @@ public class FinancialTransaction {
         transaction.postedAt = transaction.createdAt;
         transaction.updatedAt = transaction.createdAt;
         transaction.originalTransactionId = original.getId();
+        transaction.withdrawalFee = original.withdrawalFee;
         transaction.reversalReason = reason == null ? "" : reason.trim();
         return transaction;
     }

@@ -1,5 +1,7 @@
 package com.methaltech.sacco.member;
 
+import com.methaltech.sacco.finance.FinancialProductSourceService;
+
 import com.methaltech.sacco.api.ApiErrorResponse;
 import com.methaltech.sacco.api.ApiResponse;
 import com.methaltech.sacco.api.PageParams;
@@ -123,6 +125,7 @@ class MemberAuthController {
     private final MobileMoneyProviderRouter mobileMoneyProviderRouter;
     private final SaccoPaymentAccountRepository paymentAccountRepository;
     private final MemberFundBalanceService memberFundBalanceService;
+    private final FinancialProductSourceService financialProductSourceService;
     private final NotificationChannelPreferenceService channelPreferenceService;
     private final MemberSubscriptionService memberSubscriptionService;
     private final MemberPasswordResetRequestRepository passwordResetRepository;
@@ -162,6 +165,7 @@ class MemberAuthController {
             MobileMoneyProviderRouter mobileMoneyProviderRouter,
             SaccoPaymentAccountRepository paymentAccountRepository,
             MemberFundBalanceService memberFundBalanceService,
+            FinancialProductSourceService financialProductSourceService,
             NotificationChannelPreferenceService channelPreferenceService,
             MemberSubscriptionService memberSubscriptionService,
             MemberPasswordResetRequestRepository passwordResetRepository,
@@ -199,6 +203,7 @@ class MemberAuthController {
         this.mobileMoneyProviderRouter = mobileMoneyProviderRouter;
         this.paymentAccountRepository = paymentAccountRepository;
         this.memberFundBalanceService = memberFundBalanceService;
+        this.financialProductSourceService = financialProductSourceService;
         this.channelPreferenceService = channelPreferenceService;
         this.memberSubscriptionService = memberSubscriptionService;
         this.passwordResetRepository = passwordResetRepository;
@@ -533,9 +538,14 @@ class MemberAuthController {
         MemberAuthService.CurrentMemberSession currentSession = memberAuthService.currentSession(authorization);
         if (currentSession == null) return memberAuthService.authRequired();
 
+        var products = financialProductSourceService.fundProducts(currentSession.member().getTenantId());
         return ResponseEntity.ok(ApiResponse.of(memberFundBalanceService.balancesFor(currentSession.member().getId())
                 .stream()
-                .map(balance -> new FundBalanceResponse(balance.getFundCode(), balance.getBalance(), balance.getUpdatedAt()))
+                .map(balance -> {
+                    var product = products.get(balance.getFundCode());
+                    return new FundBalanceResponse(balance.getFundCode(), balance.getBalance(), balance.getUpdatedAt(),
+                            product == null ? null : product.name(), product == null ? null : product.category());
+                })
                 .toList()));
     }
 
@@ -938,115 +948,8 @@ class MemberAuthController {
         MemberAuthService.CurrentMemberSession currentSession = memberAuthService.currentSession(authorization);
         if (currentSession == null) return memberAuthService.authRequired();
 
-        Member member = currentSession.member();
-        if (!"active".equals(member.getStatus())) {
-            return ResponseEntity.badRequest()
-                    .body(ApiErrorResponse.of(400, "MEMBER_NOT_ACTIVE", "Only active members can apply for loans."));
-        }
-        String product = body.product().trim();
-        if (!ALLOWED_LOAN_PRODUCTS.contains(product)) {
-            return ResponseEntity.badRequest()
-                    .body(ApiErrorResponse.of(400, "INVALID_LOAN_PRODUCT", "Unsupported loan product."));
-        }
-        BigDecimal amount = Money.normalize(body.amount());
-        if (amount.compareTo(BigDecimal.ZERO) <= 0) {
-            return ResponseEntity.badRequest()
-                    .body(ApiErrorResponse.of(400, "INVALID_LOAN_AMOUNT", "Loan amount must be greater than zero."));
-        }
-        int repaymentMonths = body.repaymentMonths() == null ? 12 : body.repaymentMonths();
-        if (repaymentMonths < 1 || repaymentMonths > 60) {
-            return ResponseEntity.badRequest()
-                    .body(ApiErrorResponse.of(400, "INVALID_REPAYMENT_PERIOD", "Repayment period must be between 1 and 60 months."));
-        }
-
-        List<GuarantorSelection> selections = body.guarantors() == null ? List.of() : body.guarantors();
-        // A loan fully secured by the member's own savings (covering principal + interest/charges)
-        // does not require guarantors.
-        BigDecimal totalPayable = Loan.totalPayableFor(product, amount, repaymentMonths);
-        boolean selfSecured = member.getAvailableSavings().compareTo(totalPayable) >= 0;
-        if (selections.size() > 3) {
-            return ResponseEntity.badRequest()
-                    .body(ApiErrorResponse.of(400, "INVALID_GUARANTOR_COUNT", "Select at most 3 guarantors."));
-        }
-        if (selections.isEmpty() && !selfSecured) {
-            return ResponseEntity.badRequest()
-                    .body(ApiErrorResponse.of(400, "GUARANTOR_OR_SELF_COVER_REQUIRED",
-                            "Select 1 to 3 guarantors, or your savings must cover the loan and its interest to borrow without a guarantor."));
-        }
-        List<ResolvedGuarantor> resolvedGuarantors = new ArrayList<>();
-        Set<String> seenGuarantorIds = new HashSet<>();
-        for (GuarantorSelection selection : selections) {
-            String membershipNo = selection.membershipNo() == null ? "" : selection.membershipNo().trim();
-            if (membershipNo.isBlank()) {
-                return ResponseEntity.badRequest()
-                        .body(ApiErrorResponse.of(400, "INVALID_GUARANTOR", "Each guarantor requires a membership number."));
-            }
-            Member guarantor = memberRepository
-                    .findFirstByTenantIdAndMembershipNoIgnoreCase(member.getTenantId(), membershipNo)
-                    .orElse(null);
-            if (guarantor == null) {
-                return ResponseEntity.badRequest()
-                        .body(ApiErrorResponse.of(400, "INVALID_GUARANTOR", "Guarantor " + membershipNo + " is not a member of your SACCO."));
-            }
-            if (guarantor.getId().equals(member.getId())) {
-                return ResponseEntity.badRequest()
-                        .body(ApiErrorResponse.of(400, "BORROWER_CANNOT_GUARANTEE", "You cannot guarantee your own loan."));
-            }
-            if (!"active".equals(guarantor.getStatus())) {
-                return ResponseEntity.badRequest()
-                        .body(ApiErrorResponse.of(400, "GUARANTOR_NOT_ACTIVE", "Guarantor " + membershipNo + " is not an active member."));
-            }
-            if (!seenGuarantorIds.add(guarantor.getId())) {
-                return ResponseEntity.badRequest()
-                        .body(ApiErrorResponse.of(400, "DUPLICATE_GUARANTOR", "Guarantor " + membershipNo + " was selected more than once."));
-            }
-            BigDecimal pledge = selection.pledgeAmount() == null ? amount : Money.normalize(selection.pledgeAmount());
-            if (pledge.compareTo(BigDecimal.ZERO) <= 0) {
-                return ResponseEntity.badRequest()
-                        .body(ApiErrorResponse.of(400, "INVALID_GUARANTEE_AMOUNT", "Guaranteed amount must be greater than zero."));
-            }
-            BigDecimal capacity = guaranteeCapacity(guarantor, null);
-            if (pledge.compareTo(capacity) > 0) {
-                return ResponseEntity.status(HttpStatus.CONFLICT)
-                        .body(ApiErrorResponse.of(409, "GUARANTEE_CAPACITY_EXCEEDED", "Guarantor capacity is too low for this pledge."));
-            }
-            resolvedGuarantors.add(new ResolvedGuarantor(guarantor, pledge));
-        }
-
-        Loan loan = Loan.submitted(
-                "loan_" + UUID.randomUUID(),
-                member.getTenantId(),
-                member.getId(),
-                product,
-                amount,
-                dsr(amount, member.getSavingsBalance()),
-                repaymentMonths,
-                body.purpose() == null ? "" : body.purpose().trim(),
-                "mobile",
-                member.getId());
-        loan.applyInterestMethod(
-                saccoSettingsService.loanCreditPolicyForTenant(member.getTenantId()).interestMethod());
-        loan = loanRepository.save(loan);
-        for (ResolvedGuarantor resolved : resolvedGuarantors) {
-            guarantorRepository.save(LoanGuarantor.request(
-                    "guarantor_" + UUID.randomUUID(),
-                    member.getTenantId(),
-                    loan.getId(),
-                    resolved.guarantor().getId(),
-                    resolved.pledge(),
-                    null));
-            notificationService.notifyGuarantorRequested(resolved.guarantor(), member, loan.getId());
-        }
-        notificationService.notifyLoanApplicationSubmitted(member, product, amount, loan.getId());
-        auditService.record(
-                member.getTenantId(),
-                (String) null,
-                member.getFullName(),
-                "Submitted mobile loan application for " + member.getMembershipNo(),
-                "loan",
-                loan.getId(),
-                request.getRemoteAddr());
-        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(loanResponse(loan)));
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                409, "SIGNED_LOAN_FORM_REQUIRED", "Complete the paper loan requisition with your SACCO. Staff record the loan after the signed form confirms payment."));
     }
 
     @GetMapping("/members/search")
@@ -1455,10 +1358,11 @@ class MemberAuthController {
     private List<MobileStatementLineResponse> allStatementLines(Member member) {
         BigDecimal runningBalance = BigDecimal.ZERO;
         List<MobileStatementLineResponse> lines = new java.util.ArrayList<>();
-        for (FinancialTransaction transaction : transactionRepository.findByMemberIdAndStatusOrderByPostedAtAscCreatedAtAsc(member.getId(), "posted")) {
+        for (FinancialTransaction transaction : transactionRepository.findByTenantIdAndMemberIdAndStatusOrderByPostedAtAscCreatedAtAsc(member.getTenantId(), member.getId(), "posted")) {
             BigDecimal signedAmount = "withdrawal".equals(transaction.getType())
-                    ? transaction.getAmount().negate()
+                    ? transaction.getTotalDebit().negate()
                     : transaction.getAmount();
+            if (transaction.getOriginalTransactionId() != null) signedAmount = signedAmount.negate();
             runningBalance = runningBalance.add(signedAmount);
             lines.add(new MobileStatementLineResponse(
                     transaction.getId(),
@@ -1470,7 +1374,18 @@ class MemberAuthController {
                     signedAmount.compareTo(BigDecimal.ZERO) > 0 ? signedAmount : BigDecimal.ZERO,
                     runningBalance,
                     transaction.getNarration(),
-                    transaction.getPostedAt() == null ? transaction.getCreatedAt() : transaction.getPostedAt()));
+                    transaction.getPostedAt() == null ? transaction.getCreatedAt() : transaction.getPostedAt(),
+                    "posted", transaction.getWithdrawalFee()));
+        }
+        for (FinancialTransaction transaction : transactionRepository
+                .findByTenantIdAndMemberIdAndStatusOrderByPostedAtAscCreatedAtAsc(
+                        member.getTenantId(), member.getId(), "pending_approval")) {
+            if (transaction.getWithdrawalAuthorizationReference() == null) continue;
+            lines.add(new MobileStatementLineResponse(
+                    transaction.getId(), transaction.getReference(), transaction.getType(),
+                    transaction.getChannel(), transaction.getAmount(), BigDecimal.ZERO, BigDecimal.ZERO,
+                    runningBalance, "Withdrawal reserved · awaiting Chairperson approval",
+                    transaction.getCreatedAt(), "pending_approval", transaction.getWithdrawalFee()));
         }
         return lines;
     }
@@ -1539,7 +1454,9 @@ class MemberAuthController {
             BigDecimal credit,
             BigDecimal runningBalance,
             String description,
-            Instant postedAt) {
+            Instant postedAt,
+            String status,
+            BigDecimal withdrawalFee) {
     }
 
     record Balances(
@@ -1591,7 +1508,7 @@ class MemberAuthController {
     record MemberPasswordResetConfirmResponse(boolean reset) {
     }
 
-    record FundBalanceResponse(String fundCode, BigDecimal balance, Instant updatedAt) {
+    record FundBalanceResponse(String fundCode, BigDecimal balance, Instant updatedAt, String productName, String category) {
     }
 
     record LogoutResponse(boolean loggedOut) {

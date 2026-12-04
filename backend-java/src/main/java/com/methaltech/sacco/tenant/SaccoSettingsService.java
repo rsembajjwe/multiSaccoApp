@@ -1,6 +1,7 @@
 package com.methaltech.sacco.tenant;
 
 import java.math.BigDecimal;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -9,10 +10,31 @@ public class SaccoSettingsService {
     private static final BigDecimal DEFAULT_LOAN_INTEREST_RATE = BigDecimal.valueOf(1.5000);
 
     private final SaccoProfileRepository profileRepository;
+    private final JdbcTemplate jdbcTemplate;
 
-    SaccoSettingsService(SaccoProfileRepository profileRepository) {
+    SaccoSettingsService(SaccoProfileRepository profileRepository, JdbcTemplate jdbcTemplate) {
         this.profileRepository = profileRepository;
+        this.jdbcTemplate = jdbcTemplate;
     }
+
+    public MemberKycPolicy memberKycPolicy(String tenantId) {
+        return jdbcTemplate.query(
+                "SELECT member_kyc_required, member_nin_required FROM tenants WHERE id = ?",
+                result -> result.next()
+                        ? new MemberKycPolicy(result.getBoolean(1), result.getBoolean(2))
+                        : new MemberKycPolicy(false, false), tenantId);
+    }
+
+    boolean updateMemberKycPolicy(String tenantId, MemberKycPolicy policy) {
+        return jdbcTemplate.update(
+                """
+                UPDATE tenants SET member_kyc_required = ?, member_nin_required = ?
+                WHERE id = ? AND (member_kyc_required <> ? OR member_nin_required <> ?)
+                """, policy.kycRequired(), policy.ninRequired(), tenantId,
+                policy.kycRequired(), policy.ninRequired()) == 1;
+    }
+
+    public record MemberKycPolicy(boolean kycRequired, boolean ninRequired) {}
 
     public BigDecimal loanInterestRateForTenant(String tenantId) {
         if (tenantId == null || tenantId.isBlank()) return DEFAULT_LOAN_INTEREST_RATE;
@@ -20,6 +42,15 @@ public class SaccoSettingsService {
                 .map(SaccoProfile::getLoanInterestRate)
                 .filter(rate -> rate.compareTo(BigDecimal.ZERO) >= 0)
                 .orElse(DEFAULT_LOAN_INTEREST_RATE);
+    }
+
+    public BigDecimal loanDefaultCharge(String tenantId) {
+        return jdbcTemplate.query("select loan_default_charge from tenants where id = ?",
+                result -> result.next() ? result.getBigDecimal(1) : BigDecimal.ZERO, tenantId);
+    }
+
+    public void updateLoanDefaultCharge(String tenantId, BigDecimal charge) {
+        jdbcTemplate.update("update tenants set loan_default_charge = ? where id = ?", charge, tenantId);
     }
 
     public LoanCreditPolicy loanCreditPolicyForTenant(String tenantId) {

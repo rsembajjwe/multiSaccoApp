@@ -1,19 +1,25 @@
 package com.methaltech.sacco.member;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.methaltech.sacco.api.ApiErrorResponse;
 import com.methaltech.sacco.api.ApiResponse;
 import com.methaltech.sacco.branch.Branch;
+import com.methaltech.sacco.config.RateLimiter;
 import com.methaltech.sacco.identity.AuditService;
 import com.methaltech.sacco.security.PasswordHasher;
+import com.methaltech.sacco.security.PhoneNumberNormalizer;
+import com.methaltech.sacco.security.TokenGenerator;
 import com.methaltech.sacco.tenant.OrganizationRegistrationService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.time.LocalDate;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -23,6 +29,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -36,18 +44,40 @@ class PublicGroupRegistrationController {
     private final OrganizationRegistrationService organizationRegistrationService;
     private final PasswordHasher passwordHasher;
     private final AuditService auditService;
+    private final SaccoOfficialOnboardingService officialOnboarding;
+    private final RateLimiter registrationLimits;
+    private final TokenGenerator tokens;
 
     PublicGroupRegistrationController(
             MemberRepository memberRepository,
             GroupOfficialRepository groupOfficialRepository,
             OrganizationRegistrationService organizationRegistrationService,
             PasswordHasher passwordHasher,
-            AuditService auditService) {
+            AuditService auditService,
+            SaccoOfficialOnboardingService officialOnboarding,
+            RateLimiter registrationLimits,
+            TokenGenerator tokens) {
         this.memberRepository = memberRepository;
         this.groupOfficialRepository = groupOfficialRepository;
         this.organizationRegistrationService = organizationRegistrationService;
         this.passwordHasher = passwordHasher;
         this.auditService = auditService;
+        this.officialOnboarding = officialOnboarding;
+        this.registrationLimits = registrationLimits;
+        this.tokens = tokens;
+    }
+
+    @GetMapping("/name-availability")
+    ResponseEntity<?> nameAvailability(@RequestParam String name, HttpServletRequest request) {
+        if (name.isBlank() || name.length() > 160) {
+            return ResponseEntity.badRequest().body(ApiErrorResponse.of(400, "INVALID_SACCO_NAME",
+                    "Enter an organization name up to 160 characters."));
+        }
+        if (!registrationLimits.tryAcquire("group-name-check:" + request.getRemoteAddr(), 20, Duration.ofMinutes(1))) {
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(ApiErrorResponse.of(
+                    429, "NAME_CHECK_RATE_LIMITED", "Please wait before checking another name."));
+        }
+        return ResponseEntity.ok(ApiResponse.of(java.util.Map.of("available", organizationRegistrationService.isNameAvailable(name))));
     }
 
     @PostMapping
@@ -55,22 +85,31 @@ class PublicGroupRegistrationController {
     ResponseEntity<?> register(
             @Valid @RequestBody GroupRegistrationRequest body,
             HttpServletRequest request) {
-        String chairmanPhone = normalizePhone(body.chairman().phone());
-        Set<String> officialPhones = new HashSet<>(List.of(
-                normalizePhone(body.chairman().phone()),
-                normalizePhone(body.secretary().phone()),
-                normalizePhone(body.treasurer().phone())));
-        if (officialPhones.size() != 3) {
+        if (body.viceChairperson() == null) {
+            return ResponseEntity.badRequest().body(ApiErrorResponse.of(
+                    400, "VICE_CHAIRPERSON_REQUIRED", "Enter the Vice Chairperson before registering the SACCO."));
+        }
+        List<OfficialRequest> officials = List.of(body.chairman(), body.secretary(), body.treasurer(), body.viceChairperson());
+        if (officials.stream().anyMatch(official -> !PhoneNumberNormalizer.isUgandanMobile(official.phone()))) {
+            return ResponseEntity.badRequest().body(ApiErrorResponse.of(
+                    400, "INVALID_OFFICIAL_PHONE", "Enter a valid Ugandan mobile number for each official, such as 0772123456."));
+        }
+        String chairmanPhone = PhoneNumberNormalizer.normalizeUgandan(body.chairman().phone());
+        Set<String> officialPhones = new HashSet<>();
+        officials.forEach(official -> officialPhones.add(PhoneNumberNormalizer.normalizeUgandan(official.phone())));
+        if (officialPhones.size() != officials.size()) {
             return ResponseEntity.badRequest().body(ApiErrorResponse.of(
                     400, "DUPLICATE_GROUP_OFFICIAL", "Each group official must have a different contact number."));
         }
-        Set<String> officialEmails = new HashSet<>(List.of(
-                normalizeEmail(body.chairman().email()),
-                normalizeEmail(body.secretary().email()),
-                normalizeEmail(body.treasurer().email())));
-        if (officialEmails.size() != 3) {
+        List<String> suppliedEmails = officials.stream().map(official -> normalizeEmail(official.email()))
+                .filter(email -> !email.isBlank()).toList();
+        if (new HashSet<>(suppliedEmails).size() != suppliedEmails.size()) {
             return ResponseEntity.badRequest().body(ApiErrorResponse.of(
                     400, "DUPLICATE_GROUP_OFFICIAL_EMAIL", "Each group official must have a different email address."));
+        }
+        if (!canRegister(request.getRemoteAddr(), officialPhones)) {
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(ApiErrorResponse.of(
+                    429, "REGISTRATION_RATE_LIMITED", "Too many registrations were attempted. Please try again later."));
         }
 
         OrganizationRegistrationService.Registration registration = organizationRegistrationService.register(
@@ -96,28 +135,35 @@ class PublicGroupRegistrationController {
                 "",
                 password.hash(),
                 password.salt(),
-                "applicant",
+                "active",
                 "pending_verification",
                 LocalDate.now()));
 
-        List<OfficialRequest> officials = List.of(body.chairman(), body.secretary(), body.treasurer());
-        List<String> roles = List.of("chairman", "secretary", "treasurer");
-        for (int index = 0; index < roles.size(); index++) {
+        List<String> roles = List.of("chairman", "secretary", "treasurer", "vice-chairperson");
+        List<SaccoOfficialOnboardingService.OfficialInput> staff = new ArrayList<>();
+        for (int index = 0; index < officials.size(); index++) {
             OfficialRequest official = officials.get(index);
+            String office = roles.get(index);
             groupOfficialRepository.save(new GroupOfficial(
                     "official_" + UUID.randomUUID(),
                     tenantId,
                     group.getId(),
-                    roles.get(index),
+                    office,
                     official.fullName().trim(),
-                    normalizePhone(official.phone()),
+                    PhoneNumberNormalizer.normalizeUgandan(official.phone()),
                     normalizeEmail(official.email())));
+            staff.add(new SaccoOfficialOnboardingService.OfficialInput(
+                    "chairman".equals(office) ? "chairperson" : office,
+                    official.fullName(), official.email(), official.phone(), "sms"));
         }
+        officialOnboarding.onboardSelfRegistered(
+                tenantId, registration.organizationCode(), body.address(), branch, staff);
+        organizationRegistrationService.activateSelfRegistered(tenantId);
 
         auditService.record(
                 tenantId,
                 null,
-                "Public group registration submitted for " + group.getFullName(),
+                "Activated self-registered organization " + group.getFullName(),
                 "member",
                 group.getId(),
                 request.getRemoteAddr());
@@ -125,8 +171,16 @@ class PublicGroupRegistrationController {
                 group.getId(),
                 membershipNo,
                 registration.organizationCode(),
-                "applicant",
-                "Registration submitted for platform approval.")));
+                "active",
+                "Organization is active. Officials can sign in after receiving their temporary password and setting a new one.")));
+    }
+
+    private boolean canRegister(String address, Set<String> phones) {
+        Duration period = Duration.ofHours(1);
+        return registrationLimits.tryAcquire("group-registration:ip:" + address, 5, period)
+                && phones.stream().allMatch(phone -> registrationLimits.tryAcquire(
+                        "group-registration:phone:" + tokens.hashToken(phone), 4, period))
+                && registrationLimits.tryAcquire("group-registration:all", 30, period);
     }
 
     record GroupRegistrationRequest(
@@ -134,14 +188,14 @@ class PublicGroupRegistrationController {
             @NotBlank @Size(max = 240) String address,
             @NotNull @Valid OfficialRequest chairman,
             @NotNull @Valid OfficialRequest secretary,
-            @NotNull @Valid OfficialRequest treasurer) {
+            @NotNull @Valid OfficialRequest treasurer,
+            @JsonProperty("viceChairPerson") @JsonAlias("viceChairperson") @Valid OfficialRequest viceChairperson) {
     }
 
     record OfficialRequest(
             @NotBlank @Size(max = 160) String fullName,
-            @NotBlank @Size(max = 40)
-            @Pattern(regexp = "^[+0-9][0-9 ]{6,39}$", message = "must be a valid phone number") String phone,
-            @NotBlank @Email @Size(max = 160) String email) {
+            @NotBlank @Size(max = 40) String phone,
+            @Email @Size(max = 160) String email) {
     }
 
     record GroupRegistrationResponse(
@@ -152,11 +206,7 @@ class PublicGroupRegistrationController {
             String message) {
     }
 
-    private String normalizePhone(String phone) {
-        return phone.replace(" ", "").trim();
-    }
-
     private String normalizeEmail(String email) {
-        return email.trim().toLowerCase(Locale.ROOT);
+        return email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
     }
 }

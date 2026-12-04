@@ -73,6 +73,7 @@ public class DefaultSaccoRoleProvisioningService {
                     "finance-source:view", "fund-types:view"),
                 "secretary", Set.of(
                     "dashboard:view", "members:view", "members:create", "members:approve", "loans:view",
+                    "transactions:view", "transactions:create", "transactions:approve",
                     "reports:view", "approvals:view", "governance:view", "governance:manage", "complaints:view",
                     "complaints:manage", "complaints:route", "welfare:view", "welfare:manage",
                     "member-subscription:view", "member-subscription:manage", "savings-transfer:view",

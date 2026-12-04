@@ -4,6 +4,7 @@ import com.methaltech.sacco.api.ApiErrorResponse;
 import com.methaltech.sacco.api.ApiResponse;
 import com.methaltech.sacco.config.IdempotencyGuard;
 import com.methaltech.sacco.finance.FinancialTransaction;
+import com.methaltech.sacco.finance.FinancialProductSourceService;
 import com.methaltech.sacco.finance.FinancialTransactionRepository;
 import com.methaltech.sacco.identity.AuditService;
 import com.methaltech.sacco.identity.AuthService;
@@ -13,6 +14,7 @@ import com.methaltech.sacco.loan.LoanRepaymentRepository;
 import com.methaltech.sacco.loan.LoanRepository;
 import com.methaltech.sacco.member.Member;
 import com.methaltech.sacco.member.MemberAuthService;
+import com.methaltech.sacco.member.MemberFundBalanceService;
 import com.methaltech.sacco.member.MemberRepository;
 import com.methaltech.sacco.member.MemberPasswordResetRequest;
 import com.methaltech.sacco.member.MemberPasswordResetRequestRepository;
@@ -90,14 +92,41 @@ class MobileMoneyController {
     private final SmsWalletService smsWalletService;
     private final MemberSmsWalletService memberSmsWalletService;
 
+    private final FinancialProductSourceService financialProductSourceService;
+    private final RelworxMobileMoneyProvider relworx;
+    private final RelworxSaccoSettingsController relworxSettings;
+    private final com.methaltech.sacco.tenant.TenantRepository tenants;
+    private final com.methaltech.sacco.config.ProviderCredentialService providerCredentials;
+
+    @GetMapping("/payment-options")
+    ResponseEntity<?> paymentOptions(@RequestHeader(name = "Authorization", required = false) String authorization) {
+        MemberAuthService.CurrentMemberSession session = memberAuthService.currentSession(authorization);
+        if (session == null) return memberAuthService.authRequired();
+        Member member = session.member();
+        String tenantId = member.getTenantId();
+        List<String> networks = List.of();
+        if (relworx.enabled(tenantId) && "active".equals(member.getStatus())
+                && tenantService.findById(tenantId).map(TenantResponse::mobileMoneyCollectionAvailable).orElse(false)
+                && memberSubscriptionService.accessFor(member).allowed()
+                && subscriptionAccessService.memberDepositAccess(member).allowed()) {
+            networks = List.of("mtn", "airtel");
+        }
+        return ResponseEntity.ok(ApiResponse.of(Map.of(
+                "networks", networks,
+                "funds", networks.isEmpty() ? List.of() : financialProductSourceService.contributionOptions(tenantId))));
+    }
+
+    private MobileMoneyProvider collectionProvider(String tenantId, String network) {
+        return List.of("mtn", "airtel").contains(network) && relworx.enabled(tenantId) ? relworx : null;
+    }
+
     @PostMapping("/payment-requests")
+    @Transactional
     ResponseEntity<?> requestPayment(
             @RequestHeader(name = "Authorization", required = false) String authorization,
             @Valid @RequestBody MemberPaymentRequest body) {
         MemberAuthService.CurrentMemberSession currentSession = memberAuthService.currentSession(authorization);
         if (currentSession == null) return memberAuthService.authRequired();
-        if (!mobileMoneyPaymentsEnabled) return mobileMoneyPaymentsDisabled();
-
         ResponseEntity<?> providerValidation = validatePaymentProvider(body.provider());
         if (providerValidation != null) return providerValidation;
 
@@ -107,7 +136,13 @@ class MobileMoneyController {
                     .body(ApiErrorResponse.of(409, "MEMBER_NOT_ACTIVE", "Only active members can initiate mobile-money payments."));
         }
         String purpose = body.purpose().trim();
-        if (!MobileMoneyPaymentRules.contributionPurpose(purpose)
+        boolean customContribution = financialProductSourceService.contributionOptions(member.getTenantId()).stream()
+                .anyMatch(option -> option.purpose().equals(purpose));
+        boolean saccoCollection = customContribution || requiresMemberDepositAccess(purpose);
+        if (!saccoCollection && !mobileMoneyPaymentsEnabled) {
+            return mobileMoneyPaymentsDisabled();
+        }
+        if (!customContribution && !MobileMoneyPaymentRules.contributionPurpose(purpose)
                 && !"loan_repayment".equals(purpose)
                 && !"membership_dues".equals(purpose)
                 && !"platform_fee".equals(purpose)
@@ -143,7 +178,7 @@ class MobileMoneyController {
                         .body(ApiErrorResponse.of(402, memberAppAccess.code(), memberAppAccess.message()));
             }
         }
-        if (requiresMemberDepositAccess(purpose)) {
+        if (saccoCollection) {
             ResponseEntity<?> accessCheck = memberDepositAccessCheck(member);
             if (accessCheck != null) return accessCheck;
         }
@@ -156,17 +191,28 @@ class MobileMoneyController {
         String currencyCode = tenant.currencyCode() == null || tenant.currencyCode().isBlank()
                 ? "UGX"
                 : tenant.currencyCode();
+        if (saccoCollection) {
+            tenants.lockById(member.getTenantId());
+        }
         String externalReference = body.externalReference() == null || body.externalReference().isBlank()
-                ? "MM-" + UUID.randomUUID()
+                ? UUID.randomUUID().toString()
                 : body.externalReference().trim();
         if (paymentRequestRepository.existsByTenantIdAndExternalReferenceIgnoreCase(member.getTenantId(), externalReference)) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiErrorResponse.of(409, "PAYMENT_REFERENCE_EXISTS", "A mobile-money payment request with that reference already exists."));
         }
 
+        MobileMoneyProvider paymentProvider = saccoCollection
+                ? collectionProvider(member.getTenantId(), body.provider())
+                : mobileMoneyRouter.resolve(body.provider());
+        if (paymentProvider == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(ApiErrorResponse.of(503, "PAYMENT_NETWORK_UNAVAILABLE",
+                            "This network is not configured for collections for your SACCO."));
+        }
         MobileMoneyPaymentResult result;
         try {
-            result = mobileMoneyRouter.resolve(body.provider()).requestPayment(new MobileMoneyPaymentRequest(
+            result = paymentProvider.requestPayment(new MobileMoneyPaymentRequest(
                     member.getTenantId(),
                     member.getId(),
                     member.getMembershipNo(),
@@ -533,6 +579,58 @@ class MobileMoneyController {
     @PostMapping("/callback")
     @Transactional
     ResponseEntity<?> receiveCallback(@Valid @RequestBody MobileMoneyCallbackRequest body) {
+        return postCallback(body, false);
+    }
+
+    @PostMapping("/relworx/webhook")
+    @Transactional
+    ResponseEntity<?> relworxWebhook(
+            @RequestParam String tenantId,
+            @RequestHeader(name = "Relworx-Signature", required = false) String signature,
+            @RequestBody tools.jackson.databind.JsonNode body) {
+        String reference = body.path("customer_reference").asText("");
+        String internalReference = body.path("internal_reference").asText("");
+        String status = body.path("status").asText("");
+        if (!reference.matches("[A-Za-z0-9_-]{8,36}") || !internalReference.matches("[A-Za-z0-9_-]{8,128}")
+                || !List.of("success", "failed").contains(status)) {
+            return ResponseEntity.badRequest().build();
+        }
+        if (tenants.lockById(tenantId).isEmpty()) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        Map<String, String> settings = relworx.settings(tenantId);
+        if (!RelworxWebhookSignature.valid(signature, settings.get(RelworxMobileMoneyProvider.WEBHOOK_KEY),
+                relworxSettings.webhookUrl(tenantId), reference, internalReference, status, java.time.Instant.now())) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+        MobileMoneyPaymentRequestEntity request = paymentRequestRepository
+                .findLockedByTenantIdAndExternalReferenceIgnoreCase(tenantId, reference)
+                .filter(candidate -> RelworxMobileMoneyProvider.ID.equals(candidate.getProvider()))
+                .filter(candidate -> internalReference.equals(candidate.getProviderReference()))
+                .orElse(null);
+        if (request == null) {
+            if (RelworxMobileMoneyProvider.flag(settings, RelworxMobileMoneyProvider.API_VERIFIED)
+                    && !RelworxMobileMoneyProvider.flag(settings, RelworxMobileMoneyProvider.WEBHOOK_VERIFIED)) {
+                if (!relworx.webhookMatchesAccount(settings, reference, internalReference)) {
+                    return ResponseEntity.status(HttpStatus.BAD_GATEWAY).build();
+                }
+                providerCredentials.save(tenantId, RelworxMobileMoneyProvider.ID,
+                        RelworxMobileMoneyProvider.WEBHOOK_VERIFIED, "true", false, SYSTEM_USER_ID);
+            }
+            return ResponseEntity.ok().build();
+        }
+        if (!MobileMoneyPaymentRules.providerStatusRefreshable(request.getStatus())) return ResponseEntity.ok().build();
+        try {
+            MobileMoneyProviderStatusResult result = relworx.queryPaymentStatus(request);
+            if ("pending_provider_callback".equals(result.status())) {
+                return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
+            }
+            ResponseEntity<?> processed = applyProviderStatus(request, result);
+            return processed.getStatusCode().is2xxSuccessful() ? ResponseEntity.ok().build() : processed;
+        } catch (MobileMoneyProviderException error) {
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).build();
+        }
+    }
+
+    private ResponseEntity<?> postCallback(MobileMoneyCallbackRequest body, boolean confirmedRelworx) {
         String tenantId = body.tenantId().trim();
         String externalReference = body.externalReference().trim();
         MobileMoneyCallback duplicate = callbackRepository.findByTenantIdAndExternalReferenceIgnoreCase(tenantId, externalReference)
@@ -548,10 +646,14 @@ class MobileMoneyController {
         }
 
         String purpose = body.purpose().trim();
-        String provider = mobileMoneyRouter.resolve(body.provider()).normalizeProvider(body.provider());
+        String provider = mobileMoneyRouter.resolveRecordedProvider(body.provider()).normalizeProvider(body.provider());
         MobileMoneyPaymentRequestEntity matchingRequest = paymentRequestRepository
                 .findByTenantIdAndExternalReferenceIgnoreCase(tenantId, externalReference)
                 .orElse(null);
+        if (!confirmedRelworx && (RelworxMobileMoneyProvider.ID.equalsIgnoreCase(provider)
+                || (matchingRequest != null && RelworxMobileMoneyProvider.ID.equals(matchingRequest.getProvider())))) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
         if ("sms_topup".equals(purpose) && matchingRequest != null
                 && (matchingRequest.getMemberId() == null || matchingRequest.getMemberId().isBlank())) {
             return postSmsTopUp(body, tenantId, externalReference, provider, amount, matchingRequest);
@@ -575,7 +677,14 @@ class MobileMoneyController {
             ResponseEntity<?> accessCheck = memberDepositAccessCheck(member);
             if (accessCheck != null) return accessCheck;
         }
-        if (MobileMoneyPaymentRules.contributionPurpose(purpose)) {
+        boolean matchingFundContribution = matchingRequest != null
+                && purpose.endsWith("_contribution")
+                && MemberFundBalanceService.fundCodeForType(purpose) != null
+                && purpose.equals(matchingRequest.getPurpose())
+                && member.getId().equals(matchingRequest.getMemberId())
+                && amount.compareTo(matchingRequest.getAmount()) == 0
+                && matchingRequest.getProvider().equals(provider);
+        if (matchingFundContribution || MobileMoneyPaymentRules.contributionPurpose(purpose)) {
             return postContribution(body, tenantId, externalReference, provider, member, amount);
         }
         if ("loan_repayment".equals(purpose)) {
@@ -744,7 +853,7 @@ class MobileMoneyController {
             @RequestHeader(name = "Authorization", required = false) String authorization,
             @PathVariable String requestId,
             @RequestParam(name = "tenantId", required = false) String requestedTenantId) {
-        MobileMoneyPaymentRequestEntity request = paymentRequestRepository.findById(requestId).orElse(null);
+        MobileMoneyPaymentRequestEntity request = paymentRequestRepository.lockById(requestId).orElse(null);
         if (request == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
                     .body(ApiErrorResponse.of(404, "PAYMENT_REQUEST_NOT_FOUND", "Mobile-money payment request was not found."));
@@ -766,7 +875,8 @@ class MobileMoneyController {
 
         MemberAuthService.CurrentMemberSession memberSession = memberAuthService.currentSession(authorization);
         if (memberSession == null) return authService.authRequired();
-        if (!request.getMemberId().equals(memberSession.member().getId())) {
+        if (!memberSession.member().getId().equals(request.getMemberId())
+                || !memberSession.member().getTenantId().equals(request.getTenantId())) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
                     .body(ApiErrorResponse.of(403, "MEMBER_ACCESS_DENIED", "Cannot refresh another member's mobile-money payment request."));
         }
@@ -900,21 +1010,32 @@ class MobileMoneyController {
             return ResponseEntity.ok(ApiResponse.of(MobileMoneyPaymentRequestResponse.from(request)));
         }
         try {
-            MobileMoneyProviderStatusResult result = mobileMoneyRouter.resolve(request.getProvider()).queryPaymentStatus(request);
-            request.syncProviderStatus(result);
-            MobileMoneyPaymentRequestEntity saved = paymentRequestRepository.save(request);
-            if ("paid_pending_callback".equals(saved.getStatus())) {
-                ResponseEntity<?> posting = postProviderConfirmedRequest(saved, result);
-                if (!posting.getStatusCode().is2xxSuccessful()) return posting;
-                MobileMoneyPaymentRequestEntity posted = paymentRequestRepository.findById(saved.getId()).orElse(saved);
-                return ResponseEntity.ok(ApiResponse.of(MobileMoneyPaymentRequestResponse.from(posted)));
-            }
-            return ResponseEntity.ok(ApiResponse.of(MobileMoneyPaymentRequestResponse.from(saved)));
+            MobileMoneyProviderStatusResult result = mobileMoneyRouter.resolveRecordedProvider(request.getProvider()).queryPaymentStatus(request);
+            return applyProviderStatus(request, result);
         } catch (MobileMoneyProviderException exception) {
             request.recordProviderStatusCheckFailure("Provider status check failed: " + exception.getMessage());
             MobileMoneyPaymentRequestEntity saved = paymentRequestRepository.save(request);
             return ResponseEntity.ok(ApiResponse.of(MobileMoneyPaymentRequestResponse.from(saved)));
         }
+    }
+
+    @Transactional
+    public boolean reconcileRelworxRequest(String requestId) {
+        MobileMoneyPaymentRequestEntity request = paymentRequestRepository.lockById(requestId).orElse(null);
+        if (request == null || !RelworxMobileMoneyProvider.ID.equals(request.getProvider())
+                || !MobileMoneyPaymentRules.providerStatusRefreshable(request.getStatus())) return true;
+        return applyProviderStatus(request, relworx.queryPaymentStatus(request)).getStatusCode().is2xxSuccessful();
+    }
+
+    private ResponseEntity<?> applyProviderStatus(MobileMoneyPaymentRequestEntity request, MobileMoneyProviderStatusResult result) {
+        request.syncProviderStatus(result);
+        MobileMoneyPaymentRequestEntity saved = paymentRequestRepository.save(request);
+        if ("paid_pending_callback".equals(saved.getStatus())) {
+            ResponseEntity<?> posting = postProviderConfirmedRequest(saved, result);
+            if (!posting.getStatusCode().is2xxSuccessful()) return posting;
+            saved = paymentRequestRepository.findById(saved.getId()).orElse(saved);
+        }
+        return ResponseEntity.ok(ApiResponse.of(MobileMoneyPaymentRequestResponse.from(saved)));
     }
 
     private ResponseEntity<?> postProviderConfirmedRequest(
@@ -926,7 +1047,7 @@ class MobileMoneyController {
         if (providerStatus.providerReference() != null) {
             providerPayload.put("providerReference", providerStatus.providerReference());
         }
-        return receiveCallback(new MobileMoneyCallbackRequest(
+        return postCallback(new MobileMoneyCallbackRequest(
                 request.getTenantId(),
                 request.getMemberId(),
                 null,
@@ -935,7 +1056,7 @@ class MobileMoneyController {
                 request.getAmount(),
                 request.getExternalReference(),
                 request.getProvider(),
-                providerPayload));
+                providerPayload), RelworxMobileMoneyProvider.ID.equals(request.getProvider()));
     }
 
     private ResponseEntity<?> postContribution(

@@ -25,10 +25,16 @@ class TransactionDetailScreen extends ConsumerWidget {
                 false) &&
             txn.status == 'posted' &&
             txn.reversalReason.isEmpty;
-    final canDecide =
-        (ref.watch(sessionProvider).asData?.value.can('transactions:approve') ??
-                false) &&
-            txn.status == 'pending_approval';
+    final session = ref.watch(sessionProvider).asData?.value;
+    final isChairperson = session?.roleNames.any((role) => const {
+              'chairperson',
+              'sacco chairperson'
+            }.contains(role.trim().toLowerCase())) ??
+        false;
+    final canDecide = txn.status == 'pending_approval' &&
+        (txn.type == 'withdrawal'
+            ? isChairperson
+            : (session?.can('transactions:approve') ?? false));
     final out = txn.isOutflow;
     final color = out ? const Color(0xFFB91C1C) : const Color(0xFF15803D);
     String? nameFor(String id) => id.isEmpty ? null : (staff[id] ?? id);
@@ -90,6 +96,13 @@ class TransactionDetailScreen extends ConsumerWidget {
             title: 'Control',
             child: Column(
               children: [
+                if (txn.withdrawalFee > 0) ...[
+                  KeyValueRow('Withdrawal fee', Fmt.money(txn.withdrawalFee)),
+                  KeyValueRow('Total debit', Fmt.money(txn.amount + txn.withdrawalFee)),
+                ],
+                if (txn.withdrawalAuthorizationReference.isNotEmpty)
+                  KeyValueRow('Signed authorization',
+                      txn.withdrawalAuthorizationReference),
                 KeyValueRow('Recorded by', nameFor(txn.makerUserId) ?? '—'),
                 KeyValueRow('Decided by', nameFor(txn.checkerUserId) ?? '—'),
                 if (txn.rejectionReason.isNotEmpty)
@@ -291,12 +304,18 @@ class _DecideButtonsState extends ConsumerState<_DecideButtons> {
     final posting = status == 'posted';
     final confirmed = await confirmAction(
       context,
-      title: posting ? 'Post this transaction?' : 'Reject this transaction?',
+      title: posting && widget.txn.type == 'withdrawal'
+          ? 'Approve withdrawal?'
+          : posting
+              ? 'Post this transaction?'
+              : 'Reject this transaction?',
       message: posting
           ? 'Post ${Fmt.money(widget.txn.amount)} to the member balance. This '
               'creates an audit entry.'
           : 'Reject ${Fmt.money(widget.txn.amount)}. No balance is affected.',
-      confirmLabel: posting ? 'Post' : 'Reject',
+      confirmLabel: posting
+          ? (widget.txn.type == 'withdrawal' ? 'Approve' : 'Post')
+          : 'Reject',
       icon: posting ? Icons.check_circle_outline : Icons.cancel_outlined,
     );
     if (!confirmed || !mounted) return;
@@ -348,7 +367,7 @@ class _DecideButtonsState extends ConsumerState<_DecideButtons> {
                     width: 18,
                     child: CircularProgressIndicator(strokeWidth: 2))
                 : const Icon(Icons.check_circle_outline),
-            label: const Text('Post'),
+            label: Text(widget.txn.type == 'withdrawal' ? 'Approve' : 'Post'),
           ),
         ),
       ],

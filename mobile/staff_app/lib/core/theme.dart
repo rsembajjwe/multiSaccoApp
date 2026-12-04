@@ -1,12 +1,10 @@
 import 'package:flutter/material.dart';
 
-/// Shared design system for the SACCO admin app. Identical component styling
-/// to the member app for a consistent family feel, with an indigo accent so
-/// staff can tell the two apps apart at a glance.
+/// Material theme using the saccoApp web palette.
 class AppTheme {
   AppTheme._();
 
-  static const Color seed = Color(0xFF3730A3); // indigo — admin accent
+  static const Color seed = Color(0xFF0F766E); // indigo — admin accent
   static const double radius = 18;
 
   static ThemeData light() => _build(Brightness.light);
@@ -14,11 +12,23 @@ class AppTheme {
 
   static ThemeData _build(Brightness brightness) {
     final isLight = brightness == Brightness.light;
-    final scheme =
-        ColorScheme.fromSeed(seedColor: seed, brightness: brightness);
     final scaffold =
-        isLight ? const Color(0xFFF7F8FC) : const Color(0xFF0B0D14);
-    final cardColor = isLight ? Colors.white : const Color(0xFF151821);
+        isLight ? const Color(0xFFF5F8F6) : const Color(0xFF0C1411);
+    final scheme = ColorScheme.fromSeed(
+      seedColor: seed,
+      brightness: brightness,
+      primary: isLight ? seed : const Color(0xFF38A88E),
+      onPrimary: isLight ? Colors.white : const Color(0xFF0C1411),
+      primaryContainer:
+          isLight ? const Color(0xFFDCF7EC) : const Color(0xFF173B32),
+      onPrimaryContainer:
+          isLight ? const Color(0xFF123D35) : const Color(0xFFE7F0EC),
+      surface: isLight ? Colors.white : const Color(0xFF17231F),
+      onSurface:
+          isLight ? const Color(0xFF17211B) : const Color(0xFFE7F0EC),
+      outlineVariant:
+          isLight ? const Color(0xFFD8E5DF) : const Color(0xFF30453E),
+    );
     final base = ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
@@ -44,7 +54,7 @@ class AppTheme {
         elevation: isLight ? 0.5 : 0,
         shadowColor: Colors.black.withValues(alpha: 0.08),
         margin: EdgeInsets.zero,
-        color: cardColor,
+        color: scheme.surface,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(radius),
@@ -55,7 +65,7 @@ class AppTheme {
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        backgroundColor: isLight ? Colors.white : scheme.surfaceContainer,
+        backgroundColor: scheme.surface,
         surfaceTintColor: Colors.transparent,
         indicatorColor: scheme.primaryContainer,
         elevation: 1,

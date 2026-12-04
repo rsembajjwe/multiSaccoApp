@@ -197,3 +197,20 @@ Members can:
 - Save offline complaint drafts and sync them later.
 
 Members cannot view another member's account or SACCO records.
+
+### Signed savings withdrawals
+
+1. Have the member sign the withdrawal authorization form. Keep the signed form in the SACCO records.
+2. In the Staff app, the Treasurer opens **Transactions → New entry → Withdrawal**, selects the member and payout channel, and enters the amount and signed form reference.
+3. On submission, the system checks the withdrawal window and the member's savings after holds and guarantee liabilities. It reserves the amount immediately. Both statements show the pending withdrawal separately from posted movements.
+4. The Chairperson opens the pending withdrawal in **Transactions**, checks the form reference, and approves or rejects it. Approval posts the debit and records a cash payout in the cash book for cash withdrawals. Rejection releases the amount. The maker and the member whose savings are being withdrawn cannot approve their own transaction.
+
+For bulk withdrawals, open **Bulk withdrawals** under **New entry**. Use **Export balances PDF** to download the current savings and maximum withdrawal for each member in your branch scope. The signed authorization register must cover every included member at the reviewed amount. Submission reserves the maximum for each eligible member and creates individual withdrawals for the Chairperson to review. If balances have changed, refresh and review the amounts again before submitting.
+
+#### Withdrawal fee ranges
+
+In Staff, the Chairperson can open **Settings → SACCO controls → Withdrawal fees**. For a fee that applies to every withdrawal, add one range and enter the fee. To charge a different fee from a particular payout amount, add a range and enter the amount where it starts. The app shows the From and To payout amounts for each range and calculates the preceding range end automatically. A fee of zero waives the charge on that range. Removing all ranges disables withdrawal fees.
+
+The Treasurer reviews the payout, fee, and total debit before submitting. The fee stays fixed for the pending request. Approval posts the total to member savings and records the fee as separate income in the journal. Rejection releases the full reservation. For a bulk request, the preview and PDF show the maximum affordable payout and fee for each member, together with the total debit.
+
+The bulk withdrawal PDF menu offers **Fund totals**, **By product**, **Selected products**, and **Withdrawal preview**. Fund totals shows each member's savings, shares, welfare, and combined balance. By product shows product totals and member balances. Selected products limits the report to the checked products. Withdrawal preview lists the maximum payout, fee, and total debit.

@@ -7,7 +7,6 @@ import '../../providers.dart';
 import '../../core/widgets/error_retry.dart';
 import '../../core/widgets/skeleton.dart';
 import 'payment_status_sheet.dart';
-import 'mobile_money_network_selector.dart';
 
 final _money = NumberFormat.currency(symbol: 'UGX ', decimalDigits: 0);
 
@@ -17,6 +16,7 @@ class PaymentsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final history = ref.watch(paymentHistoryProvider);
+    final options = ref.watch(saccoPaymentOptionsProvider);
     return Scaffold(
       appBar: AppBar(title: const Text('Payments')),
       body: history.when(
@@ -27,20 +27,47 @@ class PaymentsScreen extends ConsumerWidget {
           onRetry: () => ref.invalidate(paymentHistoryProvider),
         ),
         data: (items) => RefreshIndicator(
-          onRefresh: () async => ref.invalidate(paymentHistoryProvider),
+          onRefresh: () async {
+            ref.invalidate(saccoPaymentOptionsProvider);
+            ref.invalidate(paymentHistoryProvider);
+          },
           child: ListView.separated(
-                  padding: const EdgeInsets.all(16),
-                  itemCount: items.length + 1,
-                  separatorBuilder: (_, __) => const SizedBox(height: 8),
-                  itemBuilder: (context, i) => i == 0
-                      ? const Card(
-                          child: ListTile(
-                            leading: Icon(Icons.build_circle_outlined),
-                            title: Text('Mobile money temporarily unavailable'),
-                            subtitle: Text('Payments to your SACCO are disabled while secure provider configuration is completed.'),
-                          ),
-                        )
-                      : _PaymentTile(
+            padding: const EdgeInsets.all(16),
+            itemCount: items.length + 1,
+            separatorBuilder: (_, __) => const SizedBox(height: 8),
+            itemBuilder: (context, i) => i == 0
+                ? Card(
+                    child: options.when(
+                      loading: () => const LinearProgressIndicator(),
+                      error: (_, __) => ListTile(
+                        title: const Text('Could not load payment options'),
+                        trailing: const Icon(Icons.refresh),
+                        onTap: () =>
+                            ref.invalidate(saccoPaymentOptionsProvider),
+                      ),
+                      skipLoadingOnRefresh: false,
+                      data: (available) => Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          spacing: 8,
+                          children: [
+                            Text(available.networks.isEmpty
+                                ? 'Mobile money is unavailable for this account.'
+                                : 'Contribute to a fund or repay a loan.'),
+                            FilledButton.icon(
+                              icon: const Icon(Icons.phone_android),
+                              label: const Text('Make payment'),
+                              onPressed: available.networks.isEmpty
+                                  ? null
+                                  : () => openPaymentSheet(context, available),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  )
+                : _PaymentTile(
                     items[i - 1],
                     onRefresh: () async {
                       try {
@@ -64,7 +91,7 @@ class PaymentsScreen extends ConsumerWidget {
                       }
                     },
                   ),
-                ),
+          ),
         ),
       ),
     );
@@ -272,14 +299,17 @@ String _providerLabel(String provider) {
   return provider;
 }
 
-Future<void> openPaymentSheet(BuildContext context,
-    {PaymentPurpose? initialPurpose}) async {
+Future<void> openPaymentSheet(
+  BuildContext context,
+  SaccoPaymentOptions options,
+) async {
   final payment = await showModalBottomSheet<MobileMoneyPayment>(
     context: context,
     isScrollControlled: true,
+    useSafeArea: true,
     builder: (ctx) => Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
-      child: _PayForm(initialPurpose: initialPurpose),
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
+      child: SafeArea(child: _PayForm(options)),
     ),
   );
   if (payment != null && context.mounted) {
@@ -293,21 +323,29 @@ Future<void> openPaymentSheet(BuildContext context,
 }
 
 class _PayForm extends ConsumerStatefulWidget {
-  const _PayForm({this.initialPurpose});
-  final PaymentPurpose? initialPurpose;
+  const _PayForm(this.options);
+  final SaccoPaymentOptions options;
+
   @override
   ConsumerState<_PayForm> createState() => _PayFormState();
 }
 
 class _PayFormState extends ConsumerState<_PayForm> {
-  late PaymentPurpose _purpose =
-      widget.initialPurpose ?? PaymentPurpose.savings;
-  MobileMoneyNetwork _network = MobileMoneyNetwork.mtn;
-  Loan? _loan;
+  MobileMoneyNetwork? _network;
+  String? _source;
+  String? _fund;
+  String? _loanId;
   final _amount = TextEditingController();
   final _phone = TextEditingController();
+  bool _repayment = false;
   bool _busy = false;
   String? _error;
+
+  static const _sources = {
+    'savings': 'Savings',
+    'shares': 'Shares',
+    'welfare': 'Welfare',
+  };
 
   @override
   void dispose() {
@@ -316,14 +354,22 @@ class _PayFormState extends ConsumerState<_PayForm> {
     super.dispose();
   }
 
-  Future<void> _submit() async {
+  Future<void> _submit(Loan? loan) async {
     final amount = num.tryParse(_amount.text.trim());
-    if (amount == null || amount <= 0) {
-      setState(() => _error = 'Enter a valid amount.');
+    if (_network == null ||
+        _phone.text.trim().isEmpty ||
+        (_repayment ? loan == null : _fund == null)) {
+      setState(() => _error =
+          'Choose a network and a fund or loan, and enter the mobile money number.');
       return;
     }
-    if (_purpose == PaymentPurpose.loanRepayment && _loan == null) {
-      setState(() => _error = 'Choose the loan to repay.');
+    if (amount == null ||
+        !amount.isFinite ||
+        amount <= 0 ||
+        (loan != null && amount > loan.balance)) {
+      setState(() => _error = loan == null
+          ? 'Enter a valid amount.'
+          : 'Enter an amount up to the outstanding loan balance.');
       return;
     }
     setState(() {
@@ -332,16 +378,17 @@ class _PayFormState extends ConsumerState<_PayForm> {
     });
     try {
       final payment = await ref.read(paymentRepositoryProvider).request(
-            purpose: _purpose,
+            purpose: _repayment ? PaymentPurpose.loanRepayment.value : _fund!,
             amount: amount,
-            network: _network,
+            network: _network!,
             payerPhone: _phone.text.trim(),
-            loanId: _purpose == PaymentPurpose.loanRepayment ? _loan?.id : null,
+            loanId: loan?.id,
           );
+      if (!mounted) return;
       ref.invalidate(paymentHistoryProvider);
-      if (mounted) Navigator.of(context).pop(payment);
+      Navigator.of(context).pop(payment);
     } catch (error) {
-      setState(() => _error = error.toString());
+      if (mounted) setState(() => _error = error.toString());
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -349,79 +396,178 @@ class _PayFormState extends ConsumerState<_PayForm> {
 
   @override
   Widget build(BuildContext context) {
-    final loans = ref.watch(loansProvider);
-    return Padding(
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text('Mobile money payment',
-              style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 16),
-          MobileMoneyNetworkSelector(
-            value: _network,
-            onChanged: (network) => setState(() => _network = network),
-          ),
-          const SizedBox(height: 12),
-          DropdownButtonFormField<PaymentPurpose>(
-            initialValue: _purpose,
-            isExpanded: true,
-            decoration: const InputDecoration(labelText: 'Purpose'),
-            items: PaymentPurpose.values
-                .map((p) => DropdownMenuItem(value: p, child: Text(p.label)))
-                .toList(),
-            onChanged: (p) => setState(() => _purpose = p ?? _purpose),
-          ),
-          if (_purpose == PaymentPurpose.loanRepayment) ...[
-            const SizedBox(height: 12),
-            loans.when(
-              loading: () => const LinearProgressIndicator(),
-              error: (e, _) => const Text('Could not load loans.'),
-              data: (items) => DropdownButtonFormField<Loan>(
-                initialValue: _loan,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: 'Loan to repay'),
-                items: items
-                    .map((l) => DropdownMenuItem(
-                        value: l,
-                        child:
-                            Text('${l.product} — ${_money.format(l.balance)}')))
-                    .toList(),
-                onChanged: (l) => setState(() => _loan = l),
+    final funds = widget.options.funds;
+    final availability = ref.watch(saccoPaymentOptionsProvider);
+    final paymentAvailable = !availability.isLoading &&
+        !availability.hasError &&
+        (availability.asData?.value.networks.contains(_network) ?? false);
+    final loans = _repayment ? ref.watch(loansProvider) : null;
+    final payableLoans = loans?.asData?.value
+            .where((loan) => loan.status == 'active' && loan.balance > 0)
+            .toList() ??
+        const <Loan>[];
+    final selectedLoan =
+        payableLoans.where((loan) => loan.id == _loanId).firstOrNull;
+    final enteredAmount = num.tryParse(_amount.text.trim());
+    final exceedsBalance = _repayment &&
+        selectedLoan != null &&
+        enteredAmount != null &&
+        enteredAmount > selectedLoan.balance;
+    final phoneField = TextField(
+      controller: _phone,
+      enabled: !_busy,
+      keyboardType: TextInputType.phone,
+      autofillHints: const [AutofillHints.telephoneNumber],
+      decoration: const InputDecoration(labelText: 'Mobile money number'),
+    );
+
+    return PopScope(
+      canPop: !_busy,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 12,
+          children: [
+            Text('Mobile money payment',
+                style: Theme.of(context).textTheme.titleLarge),
+            DropdownButtonFormField<bool>(
+              initialValue: _repayment,
+              decoration: const InputDecoration(labelText: 'Payment for'),
+              items: const [
+                DropdownMenuItem(
+                    value: false, child: Text('Fund contribution')),
+                DropdownMenuItem(value: true, child: Text('Loan repayment')),
+              ],
+              onChanged: _busy
+                  ? null
+                  : (value) => setState(() {
+                        _repayment = value ?? false;
+                        _loanId = null;
+                        _amount.clear();
+                        _error = null;
+                      }),
+            ),
+            DropdownButtonFormField<MobileMoneyNetwork>(
+              initialValue: _network,
+              decoration:
+                  const InputDecoration(labelText: 'Mobile money network'),
+              items: [
+                for (final network in widget.options.networks)
+                  DropdownMenuItem(value: network, child: Text(network.label)),
+              ],
+              onChanged:
+                  _busy ? null : (value) => setState(() => _network = value),
+            ),
+            if (_repayment) ...[
+              if (loans!.isLoading)
+                const LinearProgressIndicator()
+              else if (loans.hasError)
+                TextButton(
+                  onPressed: () => ref.invalidate(loansProvider),
+                  child: const Text('Could not load loans. Retry'),
+                )
+              else if (payableLoans.isEmpty)
+                const Text(
+                    'You have no active loans with an outstanding balance.')
+              else
+                DropdownButtonFormField<String>(
+                  key: ValueKey(selectedLoan?.id),
+                  initialValue: selectedLoan?.id,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Loan to repay'),
+                  items: [
+                    for (final loan in payableLoans)
+                      DropdownMenuItem(
+                          value: loan.id,
+                          child: Text(
+                            '${loan.product} · ${_money.format(loan.balance)}',
+                            overflow: TextOverflow.ellipsis,
+                          )),
+                  ],
+                  onChanged: _busy
+                      ? null
+                      : (id) => setState(() {
+                            _loanId = id;
+                            final loan = payableLoans
+                                .firstWhere((item) => item.id == id);
+                            _amount.text = loan.balance.toString();
+                          }),
+                ),
+              if (selectedLoan != null)
+                Text(
+                    'Outstanding balance ${_money.format(selectedLoan.balance)}'),
+              phoneField,
+            ] else ...[
+              phoneField,
+              if (funds.isEmpty)
+                const Text('No funds are configured for contributions.')
+              else ...[
+                DropdownButtonFormField<String>(
+                  initialValue: _source,
+                  decoration: const InputDecoration(labelText: 'Fund source'),
+                  items: [
+                    for (final source in _sources.entries)
+                      if (funds.any((fund) => fund.category == source.key))
+                        DropdownMenuItem(
+                            value: source.key, child: Text(source.value)),
+                  ],
+                  onChanged: _busy
+                      ? null
+                      : (value) => setState(() {
+                            _source = value;
+                            _fund = null;
+                          }),
+                ),
+                DropdownButtonFormField<String>(
+                  key: ValueKey(_source),
+                  initialValue: _fund,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Fund type'),
+                  items: [
+                    for (final fund
+                        in funds.where((fund) => fund.category == _source))
+                      DropdownMenuItem(
+                          value: fund.purpose, child: Text(fund.name)),
+                  ],
+                  onChanged: _busy || _source == null
+                      ? null
+                      : (value) => setState(() => _fund = value),
+                ),
+              ],
+            ],
+            TextField(
+              controller: _amount,
+              enabled: !_busy,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              onChanged: (_) => setState(() => _error = null),
+              decoration: InputDecoration(
+                labelText: 'Amount (UGX)',
+                errorText: exceedsBalance
+                    ? 'Maximum repayment: ${_money.format(selectedLoan.balance)}.'
+                    : null,
               ),
             ),
-          ],
-          const SizedBox(height: 12),
-          TextField(
-            controller: _amount,
-            keyboardType: TextInputType.number,
-            decoration: const InputDecoration(labelText: 'Amount (UGX)'),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _phone,
-            keyboardType: TextInputType.phone,
-            decoration: const InputDecoration(
-              labelText: 'Mobile money number (optional)',
-              helperText: 'Leave blank to use your registered number',
+            if (_error != null)
+              Text(_error!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            FilledButton(
+              onPressed: _busy ||
+                      !paymentAvailable ||
+                      exceedsBalance ||
+                      (_repayment ? selectedLoan == null : funds.isEmpty)
+                  ? null
+                  : () => _submit(selectedLoan),
+              child: _busy
+                  ? const SizedBox(
+                      height: 20,
+                      width: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Text('Make payment'),
             ),
-          ),
-          const SizedBox(height: 8),
-          if (_error != null)
-            Text(_error!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error)),
-          const SizedBox(height: 16),
-          FilledButton(
-            onPressed: _busy ? null : _submit,
-            child: _busy
-                ? const SizedBox(
-                    height: 20,
-                    width: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2))
-                : const Text('Request payment'),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

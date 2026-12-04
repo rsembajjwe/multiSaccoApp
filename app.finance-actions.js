@@ -504,69 +504,35 @@ async function createLoanFromForm(event) {
   event.preventDefault();
   state.loanFormMessage = "";
   state.loanFormError = "";
-  if (!hasPermission("loans:create")) {
-    state.loanFormError = "Loan creation permission is required.";
+  if (!canRecordPaidLoan()) {
+    state.loanFormError = "Only the Treasurer or Chairperson can record a paid loan.";
     renderShell();
     return;
   }
-  const applicationSource = value("newLoanApplicationSource") || "staff_captured_signed_form";
-  const signedFormReference = value("newLoanSignedFormReference");
-  const signedFormReceivedAt = value("newLoanSignedFormReceivedAt");
-  const fileInput = document.getElementById("newLoanSignedFormFile");
-  const signedFormFile = fileInput instanceof HTMLInputElement ? fileInput.files?.[0] || null : null;
-  if (signedFormFile && signedFormFile.size > 1024 * 1024) {
-    state.loanFormError = "Signed loan form files must be 1 MB or smaller.";
-    renderShell();
-    return;
-  }
-  if (signedFormFile && !["image/jpeg", "image/png", "image/webp", "application/pdf"].includes(signedFormFile.type)) {
-    state.loanFormError = "Attach a signed loan form as PDF, JPG, PNG or WEBP.";
-    renderShell();
-    return;
-  }
-  if (applicationSource === "staff_captured_signed_form" && !signedFormReference && !signedFormFile) {
-    state.loanFormError = "Enter a signed form reference or attach the signed loan form before submission.";
-    renderShell();
-    return;
-  }
+  const guarantorMemberIds = Array.from(
+    document.getElementById("newLoanGuarantorIds")?.selectedOptions || [],
+    option => option.value,
+  );
   try {
-    const memberId = value("newLoanMemberId");
     const loan = await api("/loans", {
       method: "POST",
       body: JSON.stringify({
         tenantId: value("newLoanTenantId"),
-        memberId,
+        memberId: value("newLoanMemberId"),
         product: value("newLoanProduct"),
         amount: Number(value("newLoanAmount")),
         repaymentMonths: Number(value("newLoanRepaymentMonths")),
         purpose: value("newLoanPurpose"),
-        applicationSource,
-        signedFormReference,
-        signedFormReceivedAt,
-        signedFormFileName: signedFormFile?.name || ""
+        signedFormReference: value("newLoanSignedFormReference"),
+        signedDisbursementOn: value("newLoanSignedDisbursementOn"),
+        paperSignerOffice: value("newLoanPaperSigner"),
+        paidChannel: value("newLoanPaidChannel"),
+        treasurerConfirmedEligibility: document.getElementById("newLoanPaperConfirmed")?.checked === true,
+        guarantorMemberIds
       })
     });
-    if (signedFormFile) {
-      const form = new FormData();
-      form.append("documentType", "loan_application_form");
-      form.append("verificationStatus", "pending_verification");
-      form.append("file", signedFormFile);
-      await api(`/members/${encodeURIComponent(memberId)}/documents/upload`, { method: "POST", body: form });
-    } else if (signedFormReference) {
-      await api(`/members/${encodeURIComponent(memberId)}/documents`, {
-        method: "POST",
-        body: JSON.stringify({
-          documentType: "loan_application_form",
-          storageKey: signedFormReference,
-          verificationStatus: "pending_verification"
-        })
-      });
-    }
-    state.loanFormMessage = `Submitted loan ${loan.applicationNo || loan.id} for review.`;
-    state.selectedLoanId = loan.id;
     await refreshAll();
-    state.selectedLoanId = loan.id;
-    state.loanFormMessage = `Submitted loan ${loan.applicationNo || loan.id} for review.`;
+    state.loanFormMessage = "Signed paid loan recorded. Repayment tracking is active.";
     await openLoanDetail(loan.id, false);
   } catch (error) {
     state.loanFormError = error.message;

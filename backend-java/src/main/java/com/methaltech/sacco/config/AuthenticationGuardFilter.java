@@ -39,10 +39,12 @@ class AuthenticationGuardFilter extends OncePerRequestFilter {
             "POST /api/v1/member-auth/password-reset/request",
             "POST /api/v1/member-auth/password-reset/confirm",
             "POST /api/v1/integrations/mobile-money/callback",
+            "POST /api/v1/integrations/mobile-money/relworx/webhook",
             "GET /api/v1/integrations/pesapal/ipn",
             "POST /api/v1/integrations/pesapal/ipn",
             "POST /api/v1/public/sacco-registrations",
-            "POST /api/v1/public/group-registrations");
+            "POST /api/v1/public/group-registrations",
+            "GET /api/v1/public/group-registrations/name-availability");
 
     private final AuthService authService;
     private final MemberAuthService memberAuthService;
@@ -94,6 +96,7 @@ class AuthenticationGuardFilter extends OncePerRequestFilter {
     private boolean isMemberRoute(String uri) {
         return uri != null
                 && (uri.startsWith("/api/v1/member-auth/")
-                        || uri.equals("/api/v1/integrations/mobile-money/payment-requests"));
+                        || uri.equals("/api/v1/integrations/mobile-money/payment-requests")
+                        || uri.equals("/api/v1/integrations/mobile-money/payment-options"));
     }
 }

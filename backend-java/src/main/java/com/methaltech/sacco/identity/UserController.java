@@ -155,15 +155,16 @@ class UserController {
             return ResponseEntity.badRequest()
                     .body(ApiErrorResponse.of(400, "EMAIL_REQUIRED", "An active email address is required for email delivery."));
         }
-        if ("sms".equals(channel) && !phone.matches("^\\+[1-9]\\d{7,14}$")) {
+        if ((!phone.isBlank() || "sms".equals(channel)) && !PhoneNumberNormalizer.isUgandanMobile(phone)) {
             return ResponseEntity.badRequest()
-                    .body(ApiErrorResponse.of(400, "PHONE_REQUIRED", "A valid international phone number is required for SMS delivery."));
+                    .body(ApiErrorResponse.of(400, "INVALID_STAFF_PHONE", "Enter a valid Ugandan mobile number for staff SMS delivery."));
         }
         if (email != null && userRepository.existsByTenantIdAndEmailIgnoreCase(tenantId, email)) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiErrorResponse.of(409, "USER_EXISTS", "A user with that email already exists in this tenant."));
         }
-        if (!phone.isBlank() && userRepository.existsByTenantIdAndPhone(tenantId, phone)) {
+        if (PhoneNumberNormalizer.loginVariants(phone).stream()
+                .anyMatch(variant -> userRepository.existsByTenantIdAndPhone(tenantId, variant))) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiErrorResponse.of(409, "USER_EXISTS", "A user with that phone number already exists in this tenant."));
         }

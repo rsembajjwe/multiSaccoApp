@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
 import '../../providers.dart';
+import '../../domain/models.dart';
 import '../../core/widgets/skeleton.dart';
 import '../payments/payments_screen.dart';
 import '../reports/reports_screen.dart';
@@ -46,13 +47,18 @@ class DashboardScreen extends ConsumerWidget {
         ),
         data: (s) => RefreshIndicator(
           onRefresh: () async {
-            ref.invalidate(dashboardProvider);
-            ref.invalidate(fundBalancesProvider);
+            ref.invalidate(statementProvider);
+            await Future.wait([
+              ref.refresh(dashboardProvider.future),
+              ref.refresh(fundBalancesProvider.future),
+            ]);
           },
           child: ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
             padding: EdgeInsets.zero,
             children: [
-              _Header(name: s.memberName, total: s.savings + s.shares + s.welfare),
+              _Header(
+                  name: s.memberName, total: s.savings + s.shares + s.welfare),
               const _QuickActions(),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
@@ -95,35 +101,73 @@ class DashboardScreen extends ConsumerWidget {
                   ],
                 ),
               ),
+              if (s.availableSavings != null && s.availableSavings != s.savings)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  child: Text(
+                      'Available savings: ${_money.format(s.availableSavings)}'),
+                ),
               ...funds.maybeWhen(
                 data: (list) {
                   const core = {'savings', 'shares', 'welfare'};
                   final others = list
                       .where((f) =>
-                          !core.contains(f.fundCode.toLowerCase()) &&
-                          f.balance != 0)
+                          !core.contains(f.fundCode.toLowerCase()))
                       .toList();
+                  final allocatedSavings = others
+                      .where((fund) => fund.category == 'savings')
+                      .fold<num>(0, (sum, fund) => sum + fund.balance);
+                  final generalSavings = s.savings - allocatedSavings;
+                  if (generalSavings != 0) {
+                    final general = list
+                        .where((fund) => fund.fundCode == 'savings')
+                        .firstOrNull;
+                    others.insert(
+                        0,
+                        FundBalance(
+                          fundCode: 'savings',
+                          balance: generalSavings,
+                          updatedAt: general?.updatedAt,
+                          productName:
+                              generalSavings < 0
+                                  ? 'Unallocated savings adjustment'
+                                  : (general?.productName ?? 'General Savings'),
+                          category: 'savings',
+                        ));
+                  }
                   if (others.isEmpty) return <Widget>[];
+                  final groups = <String, List<FundBalance>>{};
+                  for (final fund in others) {
+                    final label = switch (fund.category) {
+                      'savings' => 'Savings products',
+                      'shares' => 'Shares products',
+                      'welfare' => 'Welfare products',
+                      _ => 'Other funds',
+                    };
+                    (groups[label] ??= []).add(fund);
+                  }
                   return <Widget>[
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
-                      child: Text('Other funds',
-                          style: Theme.of(context).textTheme.titleMedium),
-                    ),
-                    ...others.map((f) => Padding(
-                          padding:
-                              const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                          child: Card(
-                            child: ListTile(
-                              leading: const Icon(
-                                  Icons.account_balance_wallet_outlined),
-                              title: Text(_prettyFund(f.fundCode)),
-                              trailing: Text(_money.format(f.balance),
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.w600)),
+                    for (final group in groups.entries) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
+                        child: Text(group.key,
+                            style: Theme.of(context).textTheme.titleMedium),
+                      ),
+                      ...group.value.map((f) => Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                            child: Card(
+                              child: ListTile(
+                                leading: const Icon(
+                                    Icons.account_balance_wallet_outlined),
+                                title: Text(
+                                    f.productName ?? _prettyFund(f.fundCode)),
+                                trailing: Text(_money.format(f.balance),
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.w600)),
+                              ),
                             ),
-                          ),
-                        )),
+                          )),
+                    ],
                   ];
                 },
                 orElse: () => <Widget>[],
@@ -189,7 +233,8 @@ class _Header extends ConsumerWidget {
           end: Alignment.bottomRight,
           colors: [
             scheme.primary,
-            Color.alphaBlend(Colors.black.withValues(alpha: 0.28), scheme.primary),
+            Color.alphaBlend(
+                Colors.black.withValues(alpha: 0.28), scheme.primary),
           ],
         ),
         borderRadius: const BorderRadius.vertical(bottom: Radius.circular(28)),
@@ -284,8 +329,7 @@ class _BalanceCard extends StatelessWidget {
                     child: Icon(icon, color: color, size: 18),
                   ),
                   const SizedBox(width: 8),
-                  Text(label,
-                      style: Theme.of(context).textTheme.labelLarge),
+                  Text(label, style: Theme.of(context).textTheme.labelLarge),
                 ],
               ),
               const Spacer(),
@@ -304,9 +348,8 @@ class _BalanceCard extends StatelessWidget {
                   Text('View history',
                       style: TextStyle(
                           fontSize: 11,
-                          color: Theme.of(context)
-                              .colorScheme
-                              .onSurfaceVariant)),
+                          color:
+                              Theme.of(context).colorScheme.onSurfaceVariant)),
                   Icon(Icons.chevron_right,
                       size: 14,
                       color: Theme.of(context).colorScheme.onSurfaceVariant),
@@ -333,14 +376,14 @@ class _QuickActions extends StatelessWidget {
               context,
               Icons.history_outlined,
               'Payments',
-              () => Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => const PaymentsScreen()))),
+              () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const PaymentsScreen()))),
           _action(
               context,
               Icons.insights_outlined,
               'Reports',
-              () => Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => const ReportsScreen()))),
+              () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const ReportsScreen()))),
           _action(
               context,
               Icons.receipt_long_outlined,
@@ -351,15 +394,15 @@ class _QuickActions extends StatelessWidget {
               context,
               Icons.groups_2_outlined,
               'Meetings',
-              () => Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => const MeetingsScreen()))),
+              () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const MeetingsScreen()))),
         ],
       ),
     );
   }
 
-  Widget _action(BuildContext context, IconData icon, String label,
-      VoidCallback onTap) {
+  Widget _action(
+      BuildContext context, IconData icon, String label, VoidCallback onTap) {
     final scheme = Theme.of(context).colorScheme;
     return Expanded(
       child: InkWell(

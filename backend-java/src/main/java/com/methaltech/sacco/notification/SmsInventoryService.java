@@ -17,6 +17,15 @@ public class SmsInventoryService {
     private final JdbcTemplate jdbcTemplate;
     private final List<NotificationProvider> providers;
 
+    void requireProprietorReserve(int segments) {
+        // Submitted staff onboarding is transactional. Serialize reserve checks across instances.
+        jdbcTemplate.queryForObject("SELECT id FROM platform_sms_inventory_settings WHERE id = 1 FOR UPDATE", Integer.class);
+        if (summary().reserveCredits() < segments) {
+            throw new OnboardingNotificationService.OnboardingDeliveryException(
+                    "The proprietor SMS reserve has insufficient credits for this onboarding message.");
+        }
+    }
+
     public SmsInventorySummary summary() {
         SmsInventorySettings settings = settings();
         BigDecimal sellingRate = money(queryDecimal(

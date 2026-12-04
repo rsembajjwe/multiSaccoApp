@@ -26,9 +26,12 @@ class PublicGroupRegistrationControllerTest {
     private final OrganizationRegistrationService registrationService = mock(OrganizationRegistrationService.class);
     private final PasswordHasher passwordHasher = mock(PasswordHasher.class);
     private final AuditService auditService = mock(AuditService.class);
+    private final SaccoOfficialOnboardingService onboarding = mock(SaccoOfficialOnboardingService.class);
+    private final com.methaltech.sacco.config.RateLimiter limits = mock(com.methaltech.sacco.config.RateLimiter.class);
     private final HttpServletRequest request = mock(HttpServletRequest.class);
     private final PublicGroupRegistrationController controller = new PublicGroupRegistrationController(
-            memberRepository, officialRepository, registrationService, passwordHasher, auditService);
+            memberRepository, officialRepository, registrationService, passwordHasher, auditService,
+            onboarding, limits, new com.methaltech.sacco.security.TokenGenerator());
 
     @BeforeEach
     void configureDefaults() {
@@ -38,9 +41,50 @@ class PublicGroupRegistrationControllerTest {
     }
 
     @Test
+    void activatesTheOrganizationFromTheMemberAppsExactJsonContract() {
+        Branch branch = mock(Branch.class);
+        when(branch.getId()).thenReturn("branch_main");
+        when(registrationService.register("Village Savers", "Kampala", "+256700000001", ""))
+                .thenReturn(new OrganizationRegistrationService.Registration(
+                        "tenant_village", "VIL", "Village Savers", branch, null));
+        when(passwordHasher.hash(any())).thenReturn(new PasswordHasher.PasswordHash("hash", "salt"));
+        when(limits.tryAcquire(any(), org.mockito.ArgumentMatchers.anyInt(), any())).thenReturn(true);
+        var body = new tools.jackson.databind.ObjectMapper().readValue("""
+                {
+                  "groupName": "Village Savers",
+                  "address": "Kampala",
+                  "chairman": {"fullName": "Chair", "phone": "0700000001"},
+                  "secretary": {"fullName": "Secretary", "phone": "0700000002"},
+                  "treasurer": {"fullName": "Treasurer", "phone": "0700000003"},
+                  "viceChairPerson": {"fullName": "Vice chair", "phone": "0700000004"}
+                }
+                """, PublicGroupRegistrationController.GroupRegistrationRequest.class);
+        ResponseEntity<?> response = controller.register(body, request);
+
+        assertEquals(HttpStatus.CREATED, response.getStatusCode());
+        assertEquals("active", ((PublicGroupRegistrationController.GroupRegistrationResponse)
+                ((ApiResponse<?>) response.getBody()).data()).status());
+        var ordered = org.mockito.Mockito.inOrder(onboarding, registrationService);
+        ordered.verify(onboarding).onboardSelfRegistered(eq("tenant_village"), eq("VIL"), eq("Kampala"),
+                eq(branch), org.mockito.ArgumentMatchers.argThat(inputs -> inputs.size() == 4
+                        && inputs.stream().allMatch(official -> "sms".equals(official.deliveryChannel()))
+                        && inputs.stream().anyMatch(official -> "vice-chairperson".equals(official.office()))));
+        ordered.verify(registrationService).activateSelfRegistered("tenant_village");
+    }
+
+    @Test
+    void rejectsMissingViceChairpersonBeforeSavingAnyRecords() {
+        assertError(controller.register(new PublicGroupRegistrationController.GroupRegistrationRequest(
+                "Village Savers", "Kampala", official("Chair", "0700000001", null),
+                official("Secretary", "0700000002", null), official("Treasurer", "0700000003", null),
+                null), request), "VICE_CHAIRPERSON_REQUIRED");
+        org.mockito.Mockito.verifyNoInteractions(registrationService, onboarding);
+    }
+
+    @Test
     void rejectsDuplicateOfficialPhonesAndEmailsAfterNormalization() {
         PublicGroupRegistrationController.OfficialRequest chairman = official("Chair", "+256 700 000001", "CHAIR@example.com");
-        PublicGroupRegistrationController.OfficialRequest samePhone = official("Secretary", "+256700000001", "sec@example.com");
+        PublicGroupRegistrationController.OfficialRequest samePhone = official("Secretary", "(0700) 000-001", "sec@example.com");
         PublicGroupRegistrationController.OfficialRequest treasurer = official("Treasurer", "+256700000003", "tre@example.com");
         assertError(controller.register(request(chairman, samePhone, treasurer), request),
                 "DUPLICATE_GROUP_OFFICIAL");
@@ -51,6 +95,15 @@ class PublicGroupRegistrationControllerTest {
     }
 
     @Test
+    void rejectsNonUgandanMobileNumbersBeforeProvisioning() {
+        assertError(controller.register(request(
+                official("Chair", "+256414123456", null),
+                official("Secretary", "0700000002", null),
+                official("Treasurer", "0700000003", null)), request), "INVALID_OFFICIAL_PHONE");
+        org.mockito.Mockito.verifyNoInteractions(registrationService);
+    }
+
+    @Test
     void registersGroupOfficialsWithNormalizedContactsAndAudit() {
         Branch branch = mock(Branch.class);
         when(branch.getId()).thenReturn("branch_main");
@@ -58,6 +111,7 @@ class PublicGroupRegistrationControllerTest {
                 .thenReturn(new OrganizationRegistrationService.Registration(
                         "tenant_village", "VIL", "Village Savers", branch, null));
         when(passwordHasher.hash(any())).thenReturn(new PasswordHasher.PasswordHash("hash", "salt"));
+        when(limits.tryAcquire(any(), org.mockito.ArgumentMatchers.anyInt(), any())).thenReturn(true);
 
         ResponseEntity<?> response = controller.register(request(
                 official(" Chair Person ", "+256 700 000001", " CHAIR@example.com "),
@@ -69,8 +123,8 @@ class PublicGroupRegistrationControllerTest {
                 (PublicGroupRegistrationController.GroupRegistrationResponse) ((ApiResponse<?>) response.getBody()).data();
         assertEquals("VIL-0001", body.reference());
         assertEquals("VIL", body.organizationCode());
-        assertEquals("applicant", body.status());
-        verify(officialRepository, org.mockito.Mockito.times(3)).save(any(GroupOfficial.class));
+        assertEquals("active", body.status());
+        verify(officialRepository, org.mockito.Mockito.times(4)).save(any(GroupOfficial.class));
         verify(auditService).record(eq("tenant_village"), eq(null), any(), eq("member"),
                 eq(body.memberId()), eq("127.0.0.1"));
     }
@@ -80,7 +134,8 @@ class PublicGroupRegistrationControllerTest {
             PublicGroupRegistrationController.OfficialRequest secretary,
             PublicGroupRegistrationController.OfficialRequest treasurer) {
         return new PublicGroupRegistrationController.GroupRegistrationRequest(
-                "Village Savers", "Kampala", chairman, secretary, treasurer);
+                "Village Savers", "Kampala", chairman, secretary, treasurer,
+                official("Vice chair", "0700000004", null));
     }
 
     private PublicGroupRegistrationController.OfficialRequest official(String name, String phone, String email) {

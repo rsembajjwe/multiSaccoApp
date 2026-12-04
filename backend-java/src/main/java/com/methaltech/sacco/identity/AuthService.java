@@ -13,10 +13,9 @@ import org.springframework.stereotype.Service;
 public class AuthService {
 
     private static final Set<String> TREASURER_ONLY_PERMISSIONS = Set.of(
-            "transactions:create",
-            "transactions:approve",
             "accounting:post",
             "savings-transfer:create");
+    private static final Set<String> FUND_POSTING_PERMISSIONS = Set.of("transactions:create", "transactions:approve");
     private static final Set<String> SECRETARY_ONLY_PERMISSIONS = Set.of(
             "notifications:sms-manage");
 
@@ -78,6 +77,9 @@ public class AuthService {
         if (!isPlatform(user) && TREASURER_ONLY_PERMISSIONS.contains(permissionId) && !isTreasurer(user)) {
             return false;
         }
+        if (!isPlatform(user) && FUND_POSTING_PERMISSIONS.contains(permissionId) && !canPostSaccoFunds(user)) {
+            return false;
+        }
         if (!isPlatform(user) && SECRETARY_ONLY_PERMISSIONS.contains(permissionId) && !isSecretary(user)) {
             return false;
         }
@@ -86,6 +88,16 @@ public class AuthService {
 
     public boolean isTreasurer(User user) {
         return hasTenantRole(user, Set.of("treasurer", "sacco treasurer"));
+    }
+
+    public boolean canPostSaccoFunds(User user) {
+        return hasTenantRole(user, Set.of("treasurer", "sacco treasurer", "secretary", "sacco secretary"));
+    }
+
+    public ResponseEntity<ApiErrorResponse> fundPostingOfficialRequired() {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .body(ApiErrorResponse.of(403, "FUND_POSTING_OFFICIAL_REQUIRED",
+                        "Only the Treasurer or Secretary can post SACCO funds."));
     }
 
     public boolean isSecretary(User user) {

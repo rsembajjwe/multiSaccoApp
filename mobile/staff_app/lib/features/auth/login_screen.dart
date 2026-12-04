@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -382,6 +383,20 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                 ),
                               )),
                       child: const Text('Forgot password?'),
+                    ),
+                  if (_mfa == null && _firstLogin == null)
+                    TextButton(
+                      onPressed: _busy ? null : () async {
+                        try {
+                          await const MethodChannel('com.methaltech.sacco_staff_app/group_registration')
+                              .invokeMethod<void>('open');
+                        } on PlatformException catch (error) {
+                          if (mounted) setState(() => _error = error.message ?? 'Could not open group registration.');
+                        } on MissingPluginException {
+                          if (mounted) setState(() => _error = 'Open the Tereka Member app to register a group.');
+                        }
+                      },
+                      child: const Text('Register a group'),
                     ),
                   if (_mfa != null)
                     TextButton(

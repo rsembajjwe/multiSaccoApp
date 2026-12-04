@@ -15,7 +15,10 @@ record MemberStatementResponse(
         StatementBalances openingBalances,
         StatementBalances closingBalances,
         List<MemberStatementLine> lines,
-        String csv) {
+        String csv,
+        List<PendingWithdrawal> pendingWithdrawals) {
+
+    record PendingWithdrawal(String reference, BigDecimal amount, BigDecimal withdrawalFee, Instant submittedAt) {}
 
     record StatementBalances(BigDecimal savings, BigDecimal shares, BigDecimal welfare) {
     }
@@ -34,6 +37,10 @@ record MemberStatementResponse(
             BigDecimal welfareBalance,
             String narration,
             String originalTransactionId,
-            Instant postedAt) {
+            Instant postedAt,
+            String fundCode,
+            String fundSource,
+            String fundName,
+            BigDecimal withdrawalFee) {
     }
 }

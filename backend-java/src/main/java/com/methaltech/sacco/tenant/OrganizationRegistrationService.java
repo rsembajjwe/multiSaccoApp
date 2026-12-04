@@ -41,6 +41,7 @@ public class OrganizationRegistrationService {
 
     @Transactional
     public Registration register(String name, String address, String phone, String email) {
+        codeGenerator.requireDistinctName(name, null);
         String organizationCode = codeGenerator.nextCode(name);
         Tenant tenant = new Tenant(
                 "tenant_" + UUID.randomUUID(),
@@ -76,6 +77,25 @@ public class OrganizationRegistrationService {
         Subscription subscription = subscriptionRepository.save(
                 subscriptionService.createInitialSubscription(tenant.getId(), "starter", false));
         return new Registration(tenant.getId(), organizationCode, tenant.getName(), branch, subscription);
+    }
+
+    public boolean isNameAvailable(String name) {
+        return !codeGenerator.nameConflicts(name, null);
+    }
+
+    @Transactional
+    public void activateSelfRegistered(String tenantId) {
+        Tenant tenant = tenantRepository.findById(tenantId).orElseThrow();
+        if (!"pending_self_registration".equals(tenant.getStatus())) {
+            throw new IllegalStateException("Only a pending self-registration can be activated.");
+        }
+        tenant.updateAllowedCollectionMode(CollectionMode.BANK_ONLY);
+        tenant.updateCollectionActivation(false, true);
+        tenant.updateStatus("active");
+        tenantRepository.save(tenant);
+        subscriptionRepository.findFirstByTenantIdOrderByCreatedAtDesc(tenantId)
+                .map(subscriptionService::refreshBilling)
+                .ifPresent(subscriptionRepository::save);
     }
 
     public record Registration(

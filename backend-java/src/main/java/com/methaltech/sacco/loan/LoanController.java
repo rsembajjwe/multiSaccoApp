@@ -281,15 +281,15 @@ class LoanController {
             HttpServletRequest request) {
         AuthService.CurrentSession currentSession = authService.currentSession(authorization);
         if (currentSession == null) return authService.authRequired();
-        if (!authService.hasPermission(currentSession.user(), "loans:create")
-                && !authService.hasPermission(currentSession.user(), "loans:approve")) {
-            return authService.permissionRequired("loans:create or loans:approve");
+        if (!authService.isTreasurer(currentSession.user()) && !authService.isChairperson(currentSession.user())) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(ApiErrorResponse.of(
+                    403, "LOAN_CAPTURE_OFFICIAL_REQUIRED", "Only the Treasurer or Chairperson can record a signed paid loan form."));
         }
 
         String tenantId = tenantScope(currentSession, body.tenantId());
         if (tenantId == null) return tenantAccessDenied();
 
-        Member member = memberRepository.findById(body.memberId().trim())
+        Member member = memberRepository.lockWithdrawalMember(body.memberId().trim(), tenantId)
                 .filter(candidate -> candidate.getTenantId().equals(tenantId))
                 .orElse(null);
         if (member == null) {
@@ -328,10 +328,10 @@ class LoanController {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiErrorResponse.of(409, "UNCLEARED_LOAN_EXISTS", "Member has an uncleared loan. Top up the existing loan instead."));
         }
-        BigDecimal chargeFee = Money.normalize(body.chargeFee() == null ? BigDecimal.ZERO : body.chargeFee());
-        if (chargeFee.compareTo(BigDecimal.ZERO) < 0) {
-            return ResponseEntity.badRequest()
-                    .body(ApiErrorResponse.of(400, "INVALID_CHARGE_FEE", "Charge fee cannot be negative."));
+        BigDecimal chargeFee = saccoSettingsService.loanDefaultCharge(tenantId);
+        if (body.chargeFee() != null && chargeFee.compareTo(body.chargeFee()) != 0) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(409,
+                    "LOAN_CHARGE_CHANGED", "The Chairperson's default loan charge differs from the submitted amount. Refresh the loan form."));
         }
         BigDecimal interestRate = body.interestRate() == null
                 ? saccoSettingsService.loanInterestRateForTenant(tenantId).setScale(4, RoundingMode.HALF_UP)
@@ -345,17 +345,53 @@ class LoanController {
                         .body(ApiErrorResponse.of(400, "INVALID_INTEREST_RATE", "Interest rate must be between 0 and 100 percent."));
             }
         }
-        String applicationSource = normalizedOrDefault(body.applicationSource(), "staff_captured_signed_form");
-        if (!Set.of("staff_captured_signed_form", "staff_member_request").contains(applicationSource)) {
-            return ResponseEntity.badRequest()
-                    .body(ApiErrorResponse.of(400, "INVALID_APPLICATION_SOURCE", "Unsupported staff loan application source."));
-        }
+        String applicationSource = "staff_recorded_paid_form";
         String signedFormReference = body.signedFormReference() == null ? "" : body.signedFormReference().trim();
         String signedFormFileName = body.signedFormFileName() == null ? "" : body.signedFormFileName().trim();
-        if ("staff_captured_signed_form".equals(applicationSource) && signedFormReference.isBlank() && signedFormFileName.isBlank()) {
-            return ResponseEntity.badRequest()
-                    .body(ApiErrorResponse.of(400, "SIGNED_FORM_REQUIRED", "Enter a signed form reference or attach the signed loan form."));
+        if (signedFormReference.isBlank() || signedFormReference.length() > 128) {
+            return loanCaptureError("SIGNED_FORM_REQUIRED", "Enter the signed form reference (up to 128 characters).");
         }
+        LocalDate paidOn = body.signedDisbursementOn();
+        LocalDate today = LocalDate.now(java.time.ZoneId.of("Africa/Kampala"));
+        if (paidOn == null || paidOn.isAfter(today)) {
+            return loanCaptureError("INVALID_SIGNED_DISBURSEMENT_DATE", "Enter the actual date shown on the paid and signed form.");
+        }
+        if (!Boolean.TRUE.equals(body.treasurerConfirmedEligibility())) {
+            return loanCaptureError("TREASURER_CONFIRMATION_REQUIRED", "Confirm the Treasurer signed the eligibility check.");
+        }
+        String signer = normalizedOrDefault(body.paperSignerOffice(), "");
+        var chairperson = officialAssignmentRepository.findByTenantIdAndOffice(tenantId, SaccoOfficialAssignment.CHAIRPERSON);
+        boolean chairpersonBorrower = chairperson.map(office -> office.getMemberId().equals(member.getId())).orElse(false);
+        if (chairperson.isEmpty() || !validPaidFormSigner(chairpersonBorrower, signer)) {
+            return loanCaptureError("INVALID_PAPER_APPROVER", "Use the Chairperson signature, or the Secretary or Vice Chairperson for the Chairperson's own loan.");
+        }
+        var signingOfficial = officialAssignmentRepository.findByTenantIdAndOffice(tenantId, signer).orElse(null);
+        if (signingOfficial == null || signingOfficial.getMemberId().equals(member.getId())) {
+            return loanCaptureError("INVALID_PAPER_APPROVER", "The signer must be an assigned official other than the borrower.");
+        }
+        var signerMember = memberRepository.findById(signingOfficial.getMemberId())
+                .filter(candidate -> tenantId.equals(candidate.getTenantId())).orElse(null);
+        if (signerMember == null) return loanCaptureError("INVALID_PAPER_APPROVER", "The selected signer could not be found.");
+        String channel = normalizedOrDefault(body.paidChannel(), "cash");
+        if (!Set.of("cash", "bank", "mobile_money").contains(channel)) {
+            return loanCaptureError("INVALID_PAYOUT_CHANNEL", "Select the channel used to pay the loan.");
+        }
+        Instant postingDate = paidOn.atStartOfDay(ZoneOffset.UTC).toInstant();
+        if (periodService.isClosed(tenantId, postingDate)) return accountingPeriodClosed(postingDate);
+        if (loanRepository.existsByTenantIdAndApplicationSourceAndSignedFormReferenceIgnoreCase(
+                tenantId, applicationSource, signedFormReference)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409, "SIGNED_FORM_ALREADY_RECORDED", "This signed form reference is already recorded."));
+        }
+        var creditPolicy = saccoSettingsService.loanCreditPolicyForTenant(tenantId);
+        int affordabilityScore = dsr(amount, member.getSavingsBalance());
+        if (affordabilityScore > creditPolicy.maxDsrPercent()) {
+            return loanCaptureError("LOAN_DSR_EXCEEDED", "The loan exceeds the SACCO affordability limit.");
+        }
+        Loan loan = Loan.submitted("loan_" + UUID.randomUUID(), tenantId, member.getId(), body.product(),
+                amount, interestRate, chargeFee, affordabilityScore, body.repaymentMonths(),
+                body.purpose() == null ? "" : body.purpose().trim(), "staff", null);
+        loan.applyInterestMethod(creditPolicy.interestMethod());
 
         List<String> guarantorMemberIds = body.guarantorMemberIds() == null
                 ? List.of()
@@ -368,8 +404,7 @@ class LoanController {
                     .body(ApiErrorResponse.of(400, "DUPLICATE_GUARANTOR", "Select each guarantor only once."));
         }
 
-        BigDecimal totalPayable = Loan.totalPayableFor(
-                body.product(), amount, body.repaymentMonths(), interestRate, chargeFee);
+        BigDecimal totalPayable = LoanCoverage.requiredAmount(loan);
         BigDecimal coverShortfall = LoanCoverage.shortfall(
                 totalPayable, member.getAvailableSavings(), BigDecimal.ZERO);
         if (coverShortfall.signum() == 0 && !guarantorMemberIds.isEmpty()) {
@@ -433,29 +468,24 @@ class LoanController {
                             "Remove guarantors that are not needed to cover the remaining loan shortfall."));
         }
 
-        Loan loan = Loan.submitted(
-                "loan_" + UUID.randomUUID(),
-                tenantId,
-                member.getId(),
-                body.product(),
-                amount,
-                interestRate,
-                chargeFee,
-                dsr(amount, member.getSavingsBalance()),
-                body.repaymentMonths(),
-                body.purpose() == null ? "" : body.purpose().trim(),
-                "staff",
-                null);
-        loan.applyInterestMethod(saccoSettingsService.loanCreditPolicyForTenant(tenantId).interestMethod());
-        loan = loanRepository.save(loan);
-        loan.recordApplicationEvidence(
-                applicationSource,
-                signedFormReference,
-                body.signedFormReceivedAt(),
-                signedFormFileName,
-                currentSession.user().getId());
+        String actor = currentSession.user().getId();
+        loan.recordApplicationEvidence(applicationSource, signedFormReference,
+                body.signedFormReceivedAt() == null ? today : body.signedFormReceivedAt(), signedFormFileName, actor);
+        loan.recordPaperApproval(SaccoOfficialAssignment.CHAIRPERSON.equals(signer),
+                SaccoOfficialAssignment.VICE_CHAIRPERSON.equals(signer), SaccoOfficialAssignment.SECRETARY.equals(signer),
+                true, false, signedFormReference, signerMember.getFullName(), actor);
+        loan.setDisbursementChannel(channel);
+        loan.recordDisbursed(actor, postingDate);
+        if (guarantorMembers.isEmpty()) {
+            member.placeSavingsHold(loan.getBalance());
+            loan.setSecuredHoldAmount(loan.getBalance());
+        }
         loan = loanRepository.save(loan);
         createRepaymentSchedule(loan);
+        if ("cash".equals(channel)) {
+            treasuryCashPostingService.recordPaidLoanForm(tenantId, member.getId(), loan.getAmount(),
+                    loan.getId(), paidOn, currentSession.user(), request.getRemoteAddr());
+        }
 
         int acceptedGuarantorCount = 0;
         for (int index = 0; index < guarantorMembers.size(); index++) {
@@ -488,12 +518,22 @@ class LoanController {
         auditService.record(
                 tenantId,
                 currentSession.user(),
-                "Submitted loan application for " + member.getMembershipNo(),
+                "Recorded signed paid loan form " + signedFormReference + " for " + member.getMembershipNo(),
                 "loan",
                 loan.getId(),
                 request.getRemoteAddr());
 
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(loanResponse(loan)));
+    }
+
+    static boolean validPaidFormSigner(boolean chairpersonBorrower, String signer) {
+        return chairpersonBorrower
+                ? Set.of(SaccoOfficialAssignment.SECRETARY, SaccoOfficialAssignment.VICE_CHAIRPERSON).contains(signer)
+                : SaccoOfficialAssignment.CHAIRPERSON.equals(signer);
+    }
+
+    private static ResponseEntity<ApiErrorResponse> loanCaptureError(String code, String message) {
+        return ResponseEntity.badRequest().body(ApiErrorResponse.of(400, code, message));
     }
 
     @GetMapping("/import-template")
@@ -1893,17 +1933,6 @@ class LoanController {
                     .body(ApiErrorResponse.of(409, "CHAIR_APPROVAL_REQUIRED",
                             "The Chairperson, or Vice Chairperson for a Chairperson loan, must sign the approval."));
         }
-        BigDecimal approvalAmount = LoanCoverage.requiredAmount(loan);
-        if (approvalAmount.compareTo(creditPolicy.singleApprovalMax()) > 0 && !paperApprovedByTreasurer) {
-            return ResponseEntity.status(HttpStatus.CONFLICT)
-                    .body(ApiErrorResponse.of(409, "DUAL_APPROVAL_REQUIRED",
-                            "Loans above the SACCO single-approval threshold require Treasurer approval."));
-        }
-        if (approvalAmount.compareTo(creditPolicy.dualApprovalMax()) > 0 && !paperApprovedByCommittee) {
-            return ResponseEntity.status(HttpStatus.CONFLICT)
-                    .body(ApiErrorResponse.of(409, "COMMITTEE_APPROVAL_REQUIRED",
-                            "Loans above the SACCO dual-approval threshold require committee approval."));
-        }
         String paperReference = body.paperApprovalReference() == null ? "" : body.paperApprovalReference().trim();
         if (paperReference.isBlank()) {
             return ResponseEntity.badRequest()
@@ -2621,7 +2650,11 @@ class LoanController {
             String signedFormReference,
             LocalDate signedFormReceivedAt,
             String signedFormFileName,
-            List<String> guarantorMemberIds) {
+            List<String> guarantorMemberIds,
+            LocalDate signedDisbursementOn,
+            String paperSignerOffice,
+            Boolean treasurerConfirmedEligibility,
+            String paidChannel) {
     }
 
     record AppraisalRequest(

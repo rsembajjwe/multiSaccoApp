@@ -900,13 +900,16 @@ class AccountingController {
                     boolean reversal = transaction.getOriginalTransactionId() != null;
                     List<JournalLineResponse> lines;
                     if ("withdrawal".equals(transaction.getType())) {
-                        lines = reversal
-                                ? List.of(
-                                        line(cashAccount, transaction.getAmount(), BigDecimal.ZERO, transaction.getMemberId(), accounts),
-                                        line("2000", BigDecimal.ZERO, transaction.getAmount(), transaction.getMemberId(), accounts))
-                                : List.of(
-                                        line("2000", transaction.getAmount(), BigDecimal.ZERO, transaction.getMemberId(), accounts),
-                                        line(cashAccount, BigDecimal.ZERO, transaction.getAmount(), transaction.getMemberId(), accounts));
+                        lines = new java.util.ArrayList<>();
+                        lines.add(line("2000", reversal ? BigDecimal.ZERO : transaction.getTotalDebit(),
+                                reversal ? transaction.getTotalDebit() : BigDecimal.ZERO, transaction.getMemberId(), accounts));
+                        lines.add(line(cashAccount, reversal ? transaction.getAmount() : BigDecimal.ZERO,
+                                reversal ? BigDecimal.ZERO : transaction.getAmount(), transaction.getMemberId(), accounts));
+                        if (transaction.getWithdrawalFee().signum() > 0) {
+                            BigDecimal fee = transaction.getWithdrawalFee();
+                            lines.add(line("4030", reversal ? fee : BigDecimal.ZERO,
+                                    reversal ? BigDecimal.ZERO : fee, transaction.getMemberId(), accounts));
+                        }
                     } else {
                         lines = reversal
                                 ? List.of(

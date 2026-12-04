@@ -64,6 +64,7 @@ class PublicSaccoRegistrationController {
     @PostMapping
     @Transactional
     ResponseEntity<?> registerSacco(@Valid @RequestBody PublicSaccoRegistrationRequest body, HttpServletRequest request) {
+        organizationCodeGenerator.requireDistinctName(body.name(), null);
         String finalSaccoCode = organizationCodeGenerator.nextCode(body.name());
 
         Tenant tenant = new Tenant(

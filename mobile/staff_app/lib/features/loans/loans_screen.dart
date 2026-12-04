@@ -32,14 +32,16 @@ class _LoansScreenState extends ConsumerState<LoansScreen> {
   @override
   Widget build(BuildContext context) {
     final session = ref.watch(sessionProvider).asData?.value;
-    final canCreate = session?.can('loans:create') ?? false;
+    final canCreate = session?.roleNames.any((role) =>
+        const {'treasurer', 'sacco treasurer', 'chairperson', 'sacco chairperson'}
+            .contains(role.trim().toLowerCase())) ?? false;
     final names = ref.watch(memberNamesProvider).asData?.value ?? const {};
     return Scaffold(
       appBar: AppBar(title: const Text('Loans')),
       floatingActionButton: canCreate
           ? FloatingActionButton.extended(
               icon: const Icon(Icons.add),
-              label: const Text('Add loan'),
+              label: const Text('Record paid loan'),
               onPressed: () => showModalBottomSheet<void>(
                 context: context,
                 isScrollControlled: true,
@@ -114,11 +116,15 @@ class _LoanFormSheetState extends ConsumerState<_LoanFormSheet> {
   final _scrollController = ScrollController();
   final _amount = TextEditingController();
   final _interestRate = TextEditingController();
-  final _chargeFee = TextEditingController(text: '0');
+  final _chargeFee = TextEditingController();
   final _months = TextEditingController(text: '12');
   final _purpose = TextEditingController();
   final _formRef = TextEditingController();
 
+  DateTime? _paidOn;
+  String _signerOffice = 'chairperson';
+  String _paidChannel = 'cash';
+  bool _confirmedPaperForm = false;
   Member? _borrower;
   MemberLoanExposure? _borrowerExposure;
   bool _loadingBorrower = false;
@@ -317,12 +323,22 @@ class _LoanFormSheetState extends ConsumerState<_LoanFormSheet> {
       return;
     }
     final unclearedLoan = _borrowerExposure?.openLoan;
+    if (unclearedLoan == null && (_paidOn == null || !_confirmedPaperForm)) {
+      setState(() => _formError = 'Enter the signature date and confirm the signed, paid form.');
+      return;
+    }
     final amount = num.parse(_amount.text.trim().replaceAll(',', ''));
     final months = int.parse(_months.text.trim());
     final interestRate = _interestRate.text.trim().isEmpty
         ? null
         : num.parse(_interestRate.text.trim().replaceAll(',', ''));
-    final chargeFee = num.parse(_chargeFee.text.trim().replaceAll(',', ''));
+    final chargeText = _chargeFee.text.trim().replaceAll(',', '');
+    final defaultCharge = unclearedLoan == null ? ref.read(loanDefaultChargeProvider).asData?.value : null;
+    if (unclearedLoan == null && defaultCharge == null) {
+      setState(() => _formError = 'Load the SACCO loan charge before saving.');
+      return;
+    }
+    final chargeFee = defaultCharge ?? (chargeText.isEmpty ? null : num.parse(chargeText));
     final session = ref.read(sessionProvider).asData?.value;
     final defaultInterestRate = session == null
         ? null
@@ -331,7 +347,7 @@ class _LoanFormSheetState extends ConsumerState<_LoanFormSheet> {
             .asData
             ?.value
             .loanInterestRate;
-    final estimatedTotal = _estimatedTotalPayable(defaultInterestRate);
+    final estimatedTotal = _estimatedTotalPayable(defaultInterestRate, defaultCharge);
     final borrowerSavings = _borrowerExposure?.savings;
     if (unclearedLoan == null &&
         estimatedTotal != null &&
@@ -411,6 +427,9 @@ class _LoanFormSheetState extends ConsumerState<_LoanFormSheet> {
             repaymentMonths: months,
             purpose: _purpose.text,
             signedFormReference: _formRef.text,
+            signedDisbursementOn: _paidOn!,
+            paperSignerOffice: _signerOffice,
+            paidChannel: _paidChannel,
             guarantorMemberIds: _guarantors.map((item) => item.id).toList(),
           );
       ref.invalidate(loansProvider(''));
@@ -422,7 +441,7 @@ class _LoanFormSheetState extends ConsumerState<_LoanFormSheet> {
         final messenger = ScaffoldMessenger.of(context);
         Navigator.of(context).pop();
         messenger.showSnackBar(const SnackBar(
-          content: Text('Complete loan and guarantor details saved together.'),
+          content: Text('Paid loan recorded and repayment tracking started.'),
         ));
       }
     } catch (e) {
@@ -452,7 +471,11 @@ class _LoanFormSheetState extends ConsumerState<_LoanFormSheet> {
             .asData
             ?.value
             .loanInterestRate;
-    final estimatedTotal = _estimatedTotalPayable(defaultInterestRate);
+    final chargePolicy = ref.watch(loanDefaultChargeProvider);
+    final defaultCharge = unclearedLoan == null ? chargePolicy.asData?.value : null;
+    final estimatedTotal = unclearedLoan == null && defaultCharge == null
+        ? null
+        : _estimatedTotalPayable(defaultInterestRate, defaultCharge);
     final selectedGuaranteeCapacity = _guarantors.fold<num>(
       0,
       (total, guarantor) =>
@@ -587,16 +610,39 @@ class _LoanFormSheetState extends ConsumerState<_LoanFormSheet> {
                 ),
                 const SizedBox(height: 10),
               ],
-              TextFormField(
+              if (unclearedLoan == null)
+                chargePolicy.when(
+                  data: (fee) => ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Default loan charge'),
+                    subtitle: const Text('Set by the Chairperson'),
+                    trailing: Text(Fmt.money(fee)),
+                  ),
+                  loading: () => const LinearProgressIndicator(),
+                  error: (error, _) => ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text('Could not load the loan charge. $error'),
+                    trailing: TextButton(
+                      onPressed: () => ref.invalidate(loanDefaultChargeProvider),
+                      child: const Text('Retry'),
+                    ),
+                  ),
+                )
+              else
+                TextFormField(
                 controller: _chargeFee,
-                keyboardType: TextInputType.number,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
                 onChanged: (_) => setState(() {}),
-                decoration: const InputDecoration(labelText: 'Charge fee'),
-                validator: (v) {
-                  final parsed =
-                      num.tryParse((v ?? '').trim().replaceAll(',', ''));
-                  return parsed == null || parsed < 0
-                      ? 'Enter zero or more.'
+                decoration: const InputDecoration(
+                  labelText: 'Charge fee (optional)',
+                  hintText: 'Leave blank for the default',
+                ),
+                validator: (value) {
+                  final text = (value ?? '').trim();
+                  if (text.isEmpty) return null;
+                  final fee = num.tryParse(text.replaceAll(',', ''));
+                  return fee == null || !fee.isFinite || fee < 0
+                      ? 'Enter a nonnegative fee.'
                       : null;
                 },
               ),
@@ -625,6 +671,51 @@ class _LoanFormSheetState extends ConsumerState<_LoanFormSheet> {
                     : null,
               ),
               const SizedBox(height: 16),
+              if (unclearedLoan == null) ...[
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : () async {
+                    final now = DateTime.now();
+                    final picked = await showDatePicker(
+                      context: context,
+                      initialDate: _paidOn ?? now,
+                      firstDate: DateTime(2000),
+                      lastDate: now,
+                    );
+                    if (mounted && picked != null) setState(() => _paidOn = picked);
+                  },
+                  icon: const Icon(Icons.calendar_today_outlined),
+                  label: Text(_paidOn == null
+                      ? 'Select signature and payment date'
+                      : 'Signed and paid ${_paidOn!.toIso8601String().split('T').first}'),
+                ),
+                DropdownButtonFormField<String>(
+                  initialValue: _signerOffice,
+                  decoration: const InputDecoration(labelText: 'Officer who signed payment'),
+                  items: const [
+                    DropdownMenuItem(value: 'chairperson', child: Text('Chairperson')),
+                    DropdownMenuItem(value: 'secretary', child: Text('Secretary')),
+                    DropdownMenuItem(value: 'vice-chairperson', child: Text('Vice Chairperson')),
+                  ],
+                  onChanged: _busy ? null : (value) => setState(() => _signerOffice = value!),
+                ),
+                DropdownButtonFormField<String>(
+                  initialValue: _paidChannel,
+                  decoration: const InputDecoration(labelText: 'Payment channel used'),
+                  items: const [
+                    DropdownMenuItem(value: 'cash', child: Text('Cash')),
+                    DropdownMenuItem(value: 'bank', child: Text('Bank')),
+                    DropdownMenuItem(value: 'mobile_money', child: Text('Mobile money')),
+                  ],
+                  onChanged: _busy ? null : (value) => setState(() => _paidChannel = value!),
+                ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('The Treasurer confirmed eligibility, required guarantors signed, and the final signer confirmed payment on this date.'),
+                  value: _confirmedPaperForm,
+                  onChanged: _busy ? null : (value) => setState(() => _confirmedPaperForm = value ?? false),
+                ),
+                const SizedBox(height: 16),
+              ],
               if (exposure != null && estimatedTotal != null) ...[
                 _LoanCoverageCard(
                   totalPayable: estimatedTotal,
@@ -700,7 +791,7 @@ class _LoanFormSheetState extends ConsumerState<_LoanFormSheet> {
                       : unclearedLoan == null
                           ? 'Save loan'
                           : 'Top up / restructure'),
-                  onPressed: _busy ? null : _save,
+                  onPressed: _busy || (unclearedLoan == null && defaultCharge == null) ? null : _save,
                 ),
               ),
             ],
@@ -710,17 +801,18 @@ class _LoanFormSheetState extends ConsumerState<_LoanFormSheet> {
     );
   }
 
-  num? _estimatedTotalPayable(num? defaultInterestRate) {
+  num? _estimatedTotalPayable(num? defaultInterestRate, num? defaultCharge) {
     final amount = num.tryParse(_amount.text.trim().replaceAll(',', ''));
     final months = int.tryParse(_months.text.trim());
-    final charge = num.tryParse(_chargeFee.text.trim().replaceAll(',', ''));
+    final chargeText = _chargeFee.text.trim().replaceAll(',', '');
+    final charge = defaultCharge ?? (chargeText.isEmpty ? 0 : num.tryParse(chargeText));
     final enteredRate =
         num.tryParse(_interestRate.text.trim().replaceAll(',', ''));
     final rate = enteredRate ?? defaultInterestRate;
     if (amount == null || amount <= 0 || months == null || months < 1) {
       return null;
     }
-    if (charge == null || charge < 0 || rate == null || rate < 0) return null;
+    if (charge == null || !charge.isFinite || charge < 0 || rate == null || rate < 0) return null;
     return amount + (amount * rate * months / 100) + charge;
   }
 }

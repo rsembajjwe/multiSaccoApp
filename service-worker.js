@@ -1,4 +1,4 @@
-const CACHE_VERSION = "tereka-shell-v20261110-sacco-management-2";
+const CACHE_VERSION = "tereka-shell-v20261204-signed-paid-loans";
 const APP_SHELL = [
   "/",
   "/index.html",
