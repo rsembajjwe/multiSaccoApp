@@ -489,6 +489,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 		String reference = objectMapper.readTree(created.getResponse().getContentAsString())
 				.path("data").path("reference").asString();
+		entityManager.flush();
 		java.math.BigDecimal memberSavingsAfter = jdbcTemplate.queryForObject(
 				"SELECT savings_balance FROM members WHERE id = 'member_green_amina'",
 				java.math.BigDecimal.class);
@@ -1826,7 +1827,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 						.contentType("application/json")
 						.content("""
 								{
-								  "roleIds": ["role_green_admin"]
+							  "roleIds": ["role_green_chairperson"]
 								}
 								"""))
 				.andExpect(status().isOk());
@@ -5395,6 +5396,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								"""))
 				.andExpect(status().isCreated())
 				.andExpect(jsonPath("$.data.status", is("posted")));
+		entityManager.flush();
 		org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
 				"select balance from loans where id = 'loan_green_0001'",
 				java.math.BigDecimal.class)).isEqualByComparingTo(loanGreenBalanceBeforeRepayment.subtract(new java.math.BigDecimal("50000.00")));
@@ -7093,7 +7095,9 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 			// A lapsed membership is expired by the job.
 			jdbcTemplate.update("UPDATE member_subscriptions SET status = 'active', last_reminder_on = NULL, expiry = ? WHERE id = ?",
 					java.sql.Date.valueOf(java.time.LocalDate.now().minusDays(30)), membershipId);
+			entityManager.clear();
 			org.junit.jupiter.api.Assertions.assertTrue(memberSubscriptionService.expireLapsed() >= 1);
+			entityManager.flush();
 			org.junit.jupiter.api.Assertions.assertEquals("expired",
 					jdbcTemplate.queryForObject("SELECT status FROM member_subscriptions WHERE id = ?", String.class, membershipId));
 
@@ -7610,7 +7614,9 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 					"UPDATE subscriptions SET status = 'active', last_reminder_on = NULL, expiry = ? WHERE tenant_id = 'tenant_green'",
 					java.sql.Date.valueOf(java.time.LocalDate.now().minusDays(1)));
 			jdbcTemplate.update("UPDATE tenants SET status = 'active' WHERE id = 'tenant_green'");
+			entityManager.clear();
 			org.junit.jupiter.api.Assertions.assertTrue(subscriptionLifecycleService.expireLapsed() >= 1);
+			entityManager.flush();
 			org.junit.jupiter.api.Assertions.assertEquals("expired",
 					jdbcTemplate.queryForObject("SELECT status FROM subscriptions WHERE tenant_id = 'tenant_green'", String.class));
 			org.junit.jupiter.api.Assertions.assertEquals("suspended",
