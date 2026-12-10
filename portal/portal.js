@@ -4,8 +4,9 @@
   const API = "/api/v1";
   const TOKEN_KEY = "tereka-portal-token";
   const SESSION_KIND_KEY = "tereka-portal-kind";
-  const SETUP_STEPS = ["fund-sources", "fund-products", "loan-products", "withdrawal-fees",
-    "withdrawal-window", "loan-charge", "confirm"];
+  const SETUP_STEPS = ["fund-sources", "withdrawal-fees", "withdrawal-window", "loan-charge", "confirm"];
+  const SETUP_TABS = [3, 0, 1, 2, 6];
+  const SETTINGS_TABS = [3, 4, 5, 0, 1, 2, 7, 8];
   const adminPortal = /^\/AdminPortal\/?$/.test(location.pathname);
   const state = {
     accountType: "staff",
@@ -28,6 +29,8 @@
     chairSettingTab: 3,
     register: null,
     auditMemberId: null,
+    auditFund: "",
+    auditReturn: null,
     staffMemberSelection: null,
     purchase: null,
     challengeId: ""
@@ -116,7 +119,14 @@
     phoneLayout.addEventListener("change", placeNavigation);
     placeNavigation();
     document.querySelectorAll("[data-account-type]").forEach((button) => button.addEventListener("click", () => setAccountType(button.dataset.accountType)));
-    document.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => setView(button.dataset.view)));
+    document.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => {
+      if (button.dataset.view === "member-audit") {
+        state.auditMemberId = null;
+        state.auditFund = "";
+        state.auditReturn = null;
+      }
+      setView(button.dataset.view);
+    }));
     byId("loginForm").addEventListener("submit", login);
     byId("openPasswordReset").addEventListener("click", openPasswordReset);
     byId("openGroupRegistration").addEventListener("click", openGroupRegistration);
@@ -238,8 +248,13 @@
     const officials = [["chairman", "Chairperson"], ["viceChairPerson", "Vice Chairperson"], ["secretary", "Secretary"], ["treasurer", "Treasurer"]];
     const endpoint = "/public/group-registrations";
     showAccountDialog("Register group", `
-      <label><span>Group name</span><input name="groupName" maxlength="160" required></label>
+      <label><span>SACCO / group name</span><input name="groupName" maxlength="160" aria-describedby="groupNameAvailability" required></label>
+      <div class="action-row"><button id="checkGroupName" class="button ghost" type="button">Check SACCO name</button></div>
+      <p id="groupNameAvailability" class="message" aria-live="polite" hidden></p>
       <label><span>Address</span><input name="address" maxlength="240" required></label>
+      <label><span>Expected total members</span><input name="expectedMemberCount" type="number" inputmode="numeric" min="4" max="250" step="1" value="4" aria-describedby="groupBillingEstimate" required></label>
+      <p id="groupBillingEstimate" class="registration-estimate" aria-live="polite"></p>
+      <p class="muted">Include the four officials in the expected total. Each registered person costs UGX 5,000 per year. This is a planning estimate; the payable balance follows the people actually registered.</p>
       <p class="muted">Register all four officials. Each official needs a different active Ugandan mobile number. Email is optional. Temporary-password SMS costs are covered by the proprietor SMS account.</p>
       ${officials.map(([name, title]) => `<fieldset class="registration-official"><legend>${title}</legend>
         <label><span>Full name</span><input name="${name}.fullName" maxlength="160" required></label>
@@ -249,7 +264,11 @@
       const groupName = data.get("groupName").trim();
       const address = data.get("address").trim();
       if (!groupName || !address) throw new Error("Enter the group name and address.");
-      const body = { groupName, address };
+      const expectedMemberCount = Number(data.get("expectedMemberCount"));
+      if (!Number.isInteger(expectedMemberCount) || expectedMemberCount < 4 || expectedMemberCount > 250) {
+        throw new Error("Enter an expected membership between 4 and 250 people, including the four officials.");
+      }
+      const body = { groupName, address, expectedMemberCount };
       const phones = new Set();
       const emails = new Set();
       for (const [key, title] of officials) {
@@ -268,20 +287,69 @@
         if (normalizedEmail) emails.add(normalizedEmail);
         body[key] = { fullName, phone, ...(email ? { email } : {}) };
       }
-      const match = await api(`${endpoint}/name-availability?name=${encodeURIComponent(groupName)}`, {}, "");
-      if (!current()) return;
-      if (!match.available) throw new Error("A group with the same or a similar name already exists.");
+      if (checkedGroupName !== normalizedGroupName(groupName)) {
+        const available = await checkGroupNameAvailability(groupName, current);
+        if (!available) throw new Error("A SACCO with the same or a similar name already exists.");
+      }
       const result = await api(endpoint, { method: "POST", body }, "");
       if (!current()) return;
       setAccountType("staff");
       byId("saccoCode").value = result.organizationCode || "";
-      showGroupRegistrationSuccess(result.organizationCode);
+      showGroupRegistrationSuccess(result);
     });
+    const dialog = byId("accountDialog");
+    const groupNameField = dialog.querySelector('[name="groupName"]');
+    const checkNameButton = byId("checkGroupName");
+    const nameAvailability = byId("groupNameAvailability");
+    let checkedGroupName = "";
+    const normalizedGroupName = (value) => value.trim().replace(/\s+/g, " ").toLowerCase();
+    const checkGroupNameAvailability = async (groupName, current) => {
+      const name = groupName.trim();
+      if (!name || name.length > 160) throw new Error("Enter a SACCO name up to 160 characters.");
+      setBusy(checkNameButton, true, "Checking…");
+      showMessage(nameAvailability, "Checking whether this SACCO name is available…");
+      try {
+        const match = await api(`${endpoint}/name-availability?name=${encodeURIComponent(name)}`, {}, "");
+        if (!current()) return false;
+        checkedGroupName = match.available ? normalizedGroupName(name) : "";
+        showMessage(nameAvailability, match.available
+          ? "This SACCO name is available."
+          : "A SACCO with the same or a similar name already exists.", match.available ? "success" : "error");
+        return Boolean(match.available);
+      } catch (error) {
+        if (current()) showMessage(nameAvailability, error.message, "error");
+        throw error;
+      } finally {
+        if (current()) setBusy(checkNameButton, false, "Check SACCO name");
+      }
+    };
+    checkNameButton.addEventListener("click", () => {
+      void checkGroupNameAvailability(groupNameField.value, () => dialog.open && groupNameField.isConnected)
+        .catch(() => { /* The inline availability message already explains the failure. */ });
+    });
+    groupNameField.addEventListener("input", () => {
+      if (checkedGroupName !== normalizedGroupName(groupNameField.value)) {
+        checkedGroupName = "";
+        showMessage(nameAvailability, "");
+      }
+    });
+    const expectedMembers = dialog.querySelector('[name="expectedMemberCount"]');
+    const estimate = byId("groupBillingEstimate");
+    const updateEstimate = () => {
+      const count = Number(expectedMembers.value);
+      estimate.textContent = Number.isInteger(count) && count >= 4 && count <= 250
+        ? `${integer.format(count)} expected members × UGX 5,000 = UGX ${integer.format(count * 5000)} estimated per year.`
+        : "Enter between 4 and 250 expected members.";
+    };
+    expectedMembers.addEventListener("input", updateEstimate);
+    updateEstimate();
   }
 
-  function showGroupRegistrationSuccess(organizationCode) {
+  function showGroupRegistrationSuccess(result) {
     const dialog = byId("accountDialog");
-    const code = organizationCode || "Check your registration notice";
+    const code = result.organizationCode || "Check your registration notice";
+    const expectedMembers = Number(result.expectedMemberCount || 0);
+    const estimate = Number(result.estimatedAnnualSubscription || 0);
     dialog.innerHTML = `<section class="registration-success" aria-labelledby="registrationSuccessTitle">
       <div class="dialog-heading"><h2 id="registrationSuccessTitle">Group registered</h2>
         <button type="button" class="icon-button" aria-label="Close">&times;</button></div>
@@ -292,6 +360,7 @@
         <li>Each official should check their active telephone for a temporary password. Email is an optional additional contact.</li>
         <li>Sign in as Staff and choose a permanent password when prompted.</li>
       </ol>
+      ${expectedMembers > 0 && estimate > 0 ? `<p><strong>Planning estimate:</strong> ${integer.format(expectedMembers)} people × UGX 5,000 = UGX ${integer.format(estimate)} per year. Your payable balance is recalculated from people actually registered.</p>` : ""}
       <p class="muted">Registration SMS costs are covered by the proprietor SMS account. Each official uses their own contact and password. Do not share temporary passwords.</p>
       <button class="button primary" type="button" data-continue-login>Continue to sign in</button>
     </section>`;
@@ -396,6 +465,8 @@
     state.currentView = "overview";
     state.memberOverviewTab = "savings";
     state.auditMemberId = null;
+    state.auditFund = "";
+    state.auditReturn = null;
     state.staffMemberSelection = null;
     sessionStorage.removeItem(TOKEN_KEY);
     sessionStorage.removeItem(SESSION_KIND_KEY);
@@ -778,6 +849,10 @@
       void renderMemberOverview(content);
       return;
     }
+    if (state.kind === "staff" && state.currentView === "overview" && cashRole("treasurer")) {
+      void renderTreasurerOverview(content);
+      return;
+    }
     content.innerHTML = state.kind === "member" ? renderMemberView() : renderStaffView();
     if (state.kind === "member" && state.currentView === "subscriptions") void loadOwnSaccoDues();
   }
@@ -798,15 +873,14 @@
     const chargePath = "/loans/default-charge";
     const profilePath = `${tenant}/profile`;
     const titles = ["Withdrawal fees", "Withdrawal window", "Loan and administration charges", "Fund sources", "Fund products", "Loan products", "Confirm setup", "Share price", "Annual deposit split"];
-    const order = [3, 4, 5, 0, 1, 2, 6];
-    const step = state.setupRequired ? order[state.setupStep] : null;
+    const step = state.setupRequired ? SETUP_TABS[state.setupStep] : null;
     const advance = () => { state.setupStep += 1; void renderChairpersonSettings(); };
 
     if (step === null) {
-      const tabs = [...order.slice(0, -1), 7, 8];
+      const tabs = SETTINGS_TABS;
       content.innerHTML = `<div class="settings-tabs" role="tablist" aria-label="SACCO settings">
         ${tabs.map((index) => `<button type="button" class="settings-tab" role="tab" id="chairTab${index}" aria-controls="chairPanel${index}" data-setting="${index}">
-          ${titles[index]} <span class="setting-status" data-setting-status></span></button>`).join("")}
+          ${titles[index]} <span class="setting-status" data-setting-status>${index === 4 || index === 5 ? "Optional" : ""}</span></button>`).join("")}
         </div><p class="message error" id="chairStatusError" role="status" hidden></p>
         ${tabs.map((index) => `<article class="content-card" id="chairPanel${index}" role="tabpanel" aria-labelledby="chairTab${index}" tabindex="0" hidden>
           <h2>${titles[index]}</h2><div id="chairSetting${index}"><p class="loading">Loading…</p></div></article>`).join("")}`;
@@ -839,7 +913,7 @@
       }
       select(byId(`chairTab${state.chairSettingTab}`));
     } else {
-      content.innerHTML = `<p class="muted">Step ${state.setupStep + 1} of ${order.length}. Save each step to continue.</p>
+      content.innerHTML = `<p class="muted">Step ${state.setupStep + 1} of ${SETUP_TABS.length}. Save each step to continue.</p>
         <article class="content-card"><h2 tabindex="-1">${titles[step]}</h2><div id="chairSetting${step}"><p class="loading">Loading…</p></div></article>` +
         (state.setupStep > 0 ? '<div class="action-row"><button type="button" class="button ghost" id="setupBack">Back</button></div>' : "");
     }
@@ -850,7 +924,7 @@
     if (state.setupRequired && state.setupStep > 0) content.querySelector("h2").focus();
     if (step === 6) {
       const panel = byId("chairSetting6");
-      panel.innerHTML = '<form class="form-stack"><p>Confirm your fund and loan products, withdrawal rules and loan charges to open your workspace.</p><p class="message" role="status" hidden></p><button class="button primary" type="submit">Finish setup</button></form>';
+      panel.innerHTML = '<form class="form-stack"><p>Your default Savings, Shares, Welfare and General Loan products are ready. Confirm the withdrawal rules and loan charge to open your workspace. You can add optional products later in Settings.</p><p class="message" role="status" hidden></p><button class="button primary" type="submit">Finish setup</button></form>';
       bindSettingsForm(panel, current, () => api("/financial-products/confirm-setup", { method: "POST" }), () => {
         state.setupRequired = false;
         state.setupStep = 0;
@@ -871,9 +945,9 @@
         if (!current() || revision !== statusRequest) return;
         showMessage(byId("chairStatusError"), "");
         for (const [position, key] of SETUP_STEPS.slice(0, -1).entries()) {
-          const badge = byId(`chairTab${order[position]}`).querySelector("[data-setting-status]");
+          const badge = byId(`chairTab${SETUP_TABS[position]}`).querySelector("[data-setting-status]");
           const missing = status.missingSteps.includes(key);
-          badge.textContent = missing ? (key.endsWith("-products") ? "Not set" : "Review needed") : "Set";
+          badge.textContent = missing ? "Review needed" : "Set";
           badge.classList.toggle("needs-review", missing);
         }
       } catch (error) {
@@ -921,7 +995,7 @@
         });
       }),
       load(3, "/fund-types", (panel, sources) => {
-        panel.innerHTML = "<p>Savings, Shares and Welfare are the standard fund sources. Add your SACCO’s products under these sources.</p>" + sources.map((source) => `<div class="detail-row"><span>${escapeHtml(source.name)}</span><strong>${escapeHtml(source.code)}</strong></div>`).join("");
+        panel.innerHTML = "<p>Savings, Shares and Welfare are the standard fund sources. Their default products and General Loan are already available; optional products can be added later in Settings.</p>" + sources.map((source) => `<div class="detail-row"><span>${escapeHtml(source.name)}</span><strong>${escapeHtml(source.code)}</strong></div>`).join("");
         if (state.setupRequired) {
           panel.insertAdjacentHTML("beforeend", `<form class="form-stack">${feedback}${save("Continue")}</form>`);
           bindSettingsForm(panel, current, () => api("/financial-products/confirm-setup/fund-sources", { method: "POST" }), advance);
@@ -1071,10 +1145,9 @@
           <label><span>Share product</span><select name="sharePurpose" required>${options(shareProducts, policy?.sharePurpose)}</select></label>
           <label class="check"><input name="prepay" type="checkbox"${policy?.prepaid ? " checked" : ""}> Allow deposits to prepay future share dates</label>
           <div class="form-stack" data-prepaid-fields${policy?.prepaid ? "" : " hidden"}>
-            <label><span>Share price for this year (UGX)</span><input name="prepaidPrice" type="number" min=".01" step=".01" value="${escapeHtml(policy?.prepaid?.price ?? "")}"></label>
-            <label><span>Maximum shares per member per day</span><input name="dailyShareLimit" type="number" min="1" max="100" step="1" value="${escapeHtml(policy?.prepaid?.dailyLimit ?? 1)}"></label>
-            <label><span>Savings product for overflow</span><select name="overflowPurpose">${options(remainderProducts.filter((product) => product.category === "savings"), policy?.prepaid?.overflowPurpose)}</select></label>
-            <p class="muted">Prepayments use available daily slots through 31 December. Any unallocated amount goes to the selected Savings product.</p>
+            <label><span>Share price (UGX)</span><input name="prepaidPrice" type="number" min=".01" step=".01" value="${escapeHtml(policy?.prepaid?.price ?? "")}"></label>
+            <label><span>Savings product when shares are not selected</span><select name="overflowPurpose">${options(remainderProducts.filter((product) => product.category === "savings"), policy?.prepaid?.overflowPurpose)}</select></label>
+            <p class="muted">The price must match the SACCO single share price. A share deposit must be an exact multiple of that price. One share settles per member per day, starting on the next available date and continuing across year-end until fully scheduled.</p>
           </div>
           <div class="form-stack" data-legacy-allocation>
             <p class="muted">The percentages divide the remainder and must total 100%.</p>
@@ -1134,7 +1207,7 @@
         sharePurpose: form.elements.sharePurpose.value,
         prepaid: form.elements.prepay.checked ? {
           price: form.elements.prepaidPrice.value,
-          dailyLimit: Number(form.elements.dailyShareLimit.value),
+          dailyLimit: 1,
           overflowPurpose: form.elements.overflowPurpose.value,
         } : null,
         lines: form.elements.prepay.checked ? [{ purpose: form.elements.overflowPurpose.value, percentage: 100 }]
@@ -1291,7 +1364,7 @@
     const records = products.filter((product) => (product.productType.toLowerCase() === "loan") === loan);
     const fields = loan
       ? '<label><span>Interest rate (%)</span><input name="interestRate" type="number" min="0" step="0.01" required></label>'
-      : '<label><span>Fund source</span><select name="productType"><option value="savings">Savings</option><option value="shares">Shares</option><option value="welfare">Welfare</option></select></label><label><span>Contribution amount (UGX)</span><input name="contributionAmount" type="number" min="0" step="0.01" required></label><label><span>Minimum balance (UGX)</span><input name="minimumBalance" type="number" min="0" step="0.01" required></label>';
+      : '<label><span>Fund source</span><select name="productType"><option value="savings">Savings</option><option value="shares">Shares</option><option value="welfare">Welfare</option></select></label><label><span>Expected contribution amount (UGX)</span><input name="contributionAmount" type="number" min="0" step="0.01" required></label><label><span>Minimum balance (UGX)</span><input name="minimumBalance" type="number" min="0" step="0.01" required></label><p class="muted">The expected contribution is the normal payment for this product, not a maximum; members may contribute more. The minimum balance records the amount the SACCO intends members to retain in this product.</p>';
     panel.innerHTML = `<div class="detail-list" data-products></div><form class="form-stack">
       ${fields}<label><span>Product name</span><input name="name" required></label>
       <label><span>Product code</span><input name="code" required></label>
@@ -1633,51 +1706,175 @@
     }
   }
 
-  async function renderStaffMembers(page = 0, search = "", message = "") {
+  function memberGenderOptions(selected = "") {
+    return [
+      ["", "Not specified"],
+      ["male", "Male"],
+      ["female", "Female"],
+      ["other", "Other"],
+      ["prefer_not_to_say", "Prefer not to say"],
+    ].map(([value, title]) => `<option value="${value}"${selected === value ? " selected" : ""}>${title}</option>`).join("");
+  }
+
+  async function renderStaffMembers(page = 0, search = "", message = "", view = {}) {
     const request = ++operationsRequest;
     const session = state.session;
     const isCurrent = () => request === operationsRequest && state.currentView === "members" && state.session === session;
     const content = byId("workspaceContent");
-    const params = new URLSearchParams({ page, size: 20, search });
+    const requestedPage = Math.max(0, Math.trunc(number(page)));
+    const allowedPageSizes = [20, 50, 100];
+    const allowedSorts = ["membershipNo", "fullName", "status", "joiningDate"];
+    const size = allowedPageSizes.includes(number(view.size)) ? number(view.size) : 20;
+    const sort = allowedSorts.includes(view.sort) ? view.sort : "membershipNo";
+    const direction = view.direction === "desc" ? "desc" : "asc";
+    const viewState = { size, sort, direction };
+    const params = new URLSearchParams({ page: requestedPage, size, search, sort, direction });
+    const canRegisterMembers = cashRole("secretary") && session.permissionIds?.includes("members:create");
+    const showAccountSummary = cashRole("treasurer");
+    const canViewTransactions = session.permissionIds?.includes("transactions:view");
+    const canViewLoans = session.permissionIds?.includes("loans:view");
+    const accountSummary = (member) => {
+      if (!showAccountSummary) return "";
+      const metric = (key, title, fund) => {
+        const amount = member[key] == null ? "Unavailable" : money.format(number(member[key]));
+        const permitted = canViewTransactions && (fund !== "loan" || canViewLoans);
+        return `<div role="listitem">${permitted ? `<button class="staff-member-fund-card" type="button"
+          data-member-account="${escapeHtml(member.id)}" data-member-account-fund="${fund}"
+          aria-label="View ${escapeHtml(title)} transactions for ${escapeHtml(member.fullName)}">
+          <span>${escapeHtml(title)}</span><strong>${escapeHtml(amount)}</strong><small>View transactions</small></button>`
+          : `<span class="staff-member-fund-label">${escapeHtml(title)}</span><strong>${escapeHtml(amount)}</strong>`}</div>`;
+      };
+      const guarantees = Array.isArray(member.guarantees) ? member.guarantees : [];
+      const guaranteePanel = guarantees.length ? `<section class="staff-member-guarantees"
+          aria-label="${escapeHtml(member.fullName)} loan guarantees">
+        <div class="staff-member-guarantee-heading"><h4>Loan guarantees</h4>
+          <span class="pill">${integer.format(number(member.guaranteeCount) || guarantees.length)}</span></div>
+        <dl class="staff-member-guarantee-totals">
+          <div><dt>Remaining exposure</dt><dd>${escapeHtml(money.format(number(member.guaranteeExposureAmount)))}</dd></div>
+          <div><dt>Demanded from guarantor</dt><dd>${escapeHtml(money.format(number(member.guaranteeDemandedAmount)))}</dd></div>
+        </dl>
+        <div class="staff-member-guarantee-list">${guarantees.map((guarantee) => {
+          const borrowerReference = [guarantee.borrowerMembershipNo, guarantee.product].filter(Boolean).join(" · ");
+          return `<article class="staff-member-guarantee">
+            <div><strong>${escapeHtml(guarantee.borrowerName || "Member unavailable")}</strong>
+              <small>${escapeHtml(borrowerReference || guarantee.product || "Loan details unavailable")}</small></div>
+            <dl><div><dt>Guaranteed</dt><dd>${escapeHtml(money.format(number(guarantee.guaranteedAmount)))}</dd></div>
+              <div><dt>Demanded</dt><dd>${escapeHtml(money.format(number(guarantee.demandedAmount)))}</dd></div>
+              <div><dt>Remaining</dt><dd>${escapeHtml(money.format(number(guarantee.remainingExposure)))}</dd></div></dl>
+            <small>${escapeHtml(`${label(guarantee.loanStatus)} loan · ${label(guarantee.guaranteeStatus)} guarantee`)}</small>
+          </article>`;
+        }).join("")}</div>
+      </section>` : "";
+      return `<section class="staff-member-account" aria-label="${escapeHtml(member.fullName)} account summary">
+        <h3>Summary account</h3><div class="staff-member-account-grid" role="list" aria-label="Fund balances">
+          ${metric("savingsBalance", "Savings", "savings")}${metric("sharesBalance", "Shares", "shares")}
+          ${metric("welfareBalance", "Welfare", "welfare")}${metric("loanBalance", "Loan balance", "loan")}
+        </div>${guaranteePanel}</section>`;
+    };
     content.innerHTML = '<p class="loading">Loading members…</p>';
     try {
       const result = await api(`/members?${params}`, { keepEnvelope: true });
       if (!isCurrent()) return;
       const members = result.data ?? [];
+      const pageMeta = result.page ?? {};
+      const totalPages = Math.max(0, Math.trunc(number(pageMeta.totalPages)));
+      const currentPage = totalPages
+        ? Math.min(totalPages - 1, Math.max(0, Math.trunc(pageMeta.number == null ? requestedPage : number(pageMeta.number))))
+        : 0;
+      if (totalPages && requestedPage >= totalPages) {
+        return renderStaffMembers(totalPages - 1, search, message, viewState);
+      }
+      const effectiveSize = Math.max(1, Math.trunc(number(pageMeta.size) || size));
+      const hasTotal = pageMeta.totalElements != null && Number.isFinite(Number(pageMeta.totalElements));
+      const totalElements = hasTotal ? Math.max(0, Math.trunc(number(pageMeta.totalElements))) : members.length;
+      const firstMember = members.length ? currentPage * effectiveSize + 1 : 0;
+      const lastMember = members.length ? firstMember + members.length - 1 : 0;
+      const resultSummary = hasTotal
+        ? (members.length
+            ? `${integer.format(firstMember)}–${integer.format(lastMember)} of ${integer.format(totalElements)} members`
+            : "0 members")
+        : `${integer.format(members.length)} member${members.length === 1 ? "" : "s"} on this page`;
+      const pageSummary = totalPages
+        ? `Page ${integer.format(currentPage + 1)} of ${integer.format(totalPages)}`
+        : "No pages";
+      const selected = (value, current) => value === current ? " selected" : "";
       content.innerHTML = `<article class="content-card">
-        <div class="card-heading"><h2>Member register</h2><button class="button primary" id="registerStaffMember" type="button">Register member</button></div>
+        <div class="card-heading"><h2>Member register</h2>${canRegisterMembers ? '<button class="button primary" id="registerStaffMember" type="button">Register member</button>' : ""}</div>
+        ${canRegisterMembers ? "" : '<p class="muted">Only the currently assigned Secretary can register a new member.</p>'}
         <div id="staffMemberFeedback" class="message" role="status" hidden></div>
-        <form id="staffMemberSearch" class="action-row">
+        <form id="staffMemberSearch" class="member-register-controls">
           <label><span>Find a member</span><input name="search" type="search" value="${escapeHtml(search)}" placeholder="Name or membership number"></label>
+          <label><span>Sort by</span><select name="sort">
+            <option value="membershipNo"${selected("membershipNo", sort)}>Membership number</option>
+            <option value="fullName"${selected("fullName", sort)}>Member name</option>
+            <option value="status"${selected("status", sort)}>Membership status</option>
+            <option value="joiningDate"${selected("joiningDate", sort)}>Joining date</option>
+          </select></label>
+          <label><span>Order</span><select name="direction">
+            <option value="asc"${selected("asc", direction)}>Ascending</option>
+            <option value="desc"${selected("desc", direction)}>Descending</option>
+          </select></label>
+          <label><span>Members per page</span><select name="size">
+            ${allowedPageSizes.map((value) => `<option value="${value}"${value === size ? " selected" : ""}>${value}</option>`).join("")}
+          </select></label>
           <button class="button ghost" type="submit">Search</button>
         </form>
+        <div class="member-register-summary" role="status" aria-live="polite">
+          <strong>${resultSummary}</strong><span>${pageSummary}</span>
+        </div>
         ${members.length ? `<div class="detail-list">${members.map((member) =>
-          `<div class="detail-row"><span><strong>${escapeHtml(member.fullName)}</strong><br>${escapeHtml(member.membershipNo)}</span>
-            <div><strong>${escapeHtml(label(member.status))}</strong>
+          `<div class="detail-row staff-member-row"><span class="staff-member-identity"><strong>${escapeHtml(member.fullName)}</strong><br>${escapeHtml(member.membershipNo)}</span>
+            ${accountSummary(member)}<div class="staff-member-actions"><strong>${escapeHtml(label(member.status))}</strong>
             ${cashRole("secretary") ? `<button class="button ghost" type="button" data-member-record="${escapeHtml(member.id)}">Open member record</button>` : ""}
             ${cashRole("secretary") && ["active", "pending_approval"].includes(member.status)
               ? `<button class="button ghost" type="button" data-member-dues="${escapeHtml(member.id)}">Record dues</button>` : ""}
             </div></div>`).join("")}</div>` : empty("No members found.")}
-        <div class="action-row">
-          ${page > 0 ? '<button id="previousStaffMembers" class="button ghost" type="button">Previous page</button>' : ""}
-          ${page + 1 < (result.page?.totalPages ?? 0) ? '<button id="nextStaffMembers" class="button ghost" type="button">Next page</button>' : ""}
-        </div></article>`;
+        ${totalPages > 1 ? `<nav class="member-register-pager" aria-label="Member register pages">
+          <div class="member-register-page-buttons">
+            <button id="firstStaffMembers" class="button ghost compact" type="button"${currentPage === 0 ? " disabled" : ""}>First</button>
+            <button id="previousStaffMembers" class="button ghost compact" type="button"${currentPage === 0 ? " disabled" : ""}>Previous</button>
+            <button id="nextStaffMembers" class="button ghost compact" type="button"${currentPage + 1 >= totalPages ? " disabled" : ""}>Next</button>
+            <button id="lastStaffMembers" class="button ghost compact" type="button"${currentPage + 1 >= totalPages ? " disabled" : ""}>Last</button>
+          </div>
+          <form id="staffMemberPageJump" class="member-page-jump">
+            <label><span>Go to page</span><input name="page" type="number" min="1" max="${totalPages}" value="${currentPage + 1}" inputmode="numeric" required></label>
+            <button class="button ghost compact" type="submit">Go</button>
+          </form>
+        </nav>` : ""}</article>`;
       if (message) showMessage(byId("staffMemberFeedback"), message, "success");
       byId("staffMemberSearch").addEventListener("submit", (event) => {
         event.preventDefault();
-        void renderStaffMembers(0, String(new FormData(event.target).get("search") ?? "").trim());
+        const data = new FormData(event.target);
+        void renderStaffMembers(0, String(data.get("search") ?? "").trim(), "", {
+          size: number(data.get("size")),
+          sort: String(data.get("sort") ?? ""),
+          direction: String(data.get("direction") ?? ""),
+        });
       });
-      byId("previousStaffMembers")?.addEventListener("click", () => void renderStaffMembers(page - 1, search));
-      byId("nextStaffMembers")?.addEventListener("click", () => void renderStaffMembers(page + 1, search));
+      byId("firstStaffMembers")?.addEventListener("click", () => void renderStaffMembers(0, search, "", viewState));
+      byId("previousStaffMembers")?.addEventListener("click", () => void renderStaffMembers(currentPage - 1, search, "", viewState));
+      byId("nextStaffMembers")?.addEventListener("click", () => void renderStaffMembers(currentPage + 1, search, "", viewState));
+      byId("lastStaffMembers")?.addEventListener("click", () => void renderStaffMembers(totalPages - 1, search, "", viewState));
+      byId("staffMemberPageJump")?.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const target = Math.min(totalPages, Math.max(1, Math.trunc(number(new FormData(event.target).get("page"))))) - 1;
+        void renderStaffMembers(target, search, "", viewState);
+      });
       content.querySelectorAll("[data-member-record]").forEach((button) => button.addEventListener("click", () => {
-        state.staffMemberSelection = { id: button.dataset.memberRecord, page, search };
+        state.staffMemberSelection = { id: button.dataset.memberRecord, page: currentPage, search, ...viewState };
         void renderStaffMemberRecord();
+      }));
+      content.querySelectorAll("[data-member-account-fund]").forEach((button) => button.addEventListener("click", () => {
+        state.auditMemberId = button.dataset.memberAccount;
+        state.auditFund = button.dataset.memberAccountFund;
+        state.auditReturn = { page: currentPage, search, ...viewState };
+        setView("member-audit");
       }));
       content.querySelectorAll("[data-member-dues]").forEach((button) => button.addEventListener("click", () => {
         const member = members.find(({ id }) => id === button.dataset.memberDues);
-        openStaffDues(member, isCurrent);
+        openStaffDues(member, isCurrent, (savedMessage) => renderStaffMembers(currentPage, search, savedMessage, viewState));
       }));
-      byId("registerStaffMember").addEventListener("click", async () => {
+      byId("registerStaffMember")?.addEventListener("click", async () => {
         let branches;
         try {
           branches = await api("/branches");
@@ -1694,6 +1891,7 @@
         }
         showAccountDialog("Register member", `
           <label><span>Full name</span><input name="fullName" required autocomplete="name"></label>
+          <label><span>Gender (optional)</span><select name="gender">${memberGenderOptions()}</select></label>
           <label><span>Telephone</span><input name="phone" type="tel" required autocomplete="tel"></label>
           <label><span>Email (optional)</span><input name="email" type="email" autocomplete="email"></label>
           <label><span>Branch</span><select name="branchId" required>${branches.length > 1 ? '<option value="">Select a branch</option>' : ""}
@@ -1712,11 +1910,16 @@
           const member = await api("/members", { method: "POST", body });
           if (!dialogCurrent() || !isCurrent()) return;
           byId("accountDialog").close();
-          await renderStaffMembers(0, member.membershipNo, `Registered ${member.membershipNo}. Approval is pending.`);
+          await renderStaffMembers(0, member.membershipNo, `Registered ${member.membershipNo}. Approval is pending.`, viewState);
         });
       });
     } catch (error) {
-      if (isCurrent()) content.textContent = error.message;
+      if (isCurrent()) {
+        content.innerHTML = `<article class="content-card"><h2>Member register unavailable</h2>
+          <p class="message error">${escapeHtml(error.message)}</p>
+          <button id="retryStaffMembers" class="button ghost" type="button">Retry</button></article>`;
+        byId("retryStaffMembers")?.addEventListener("click", () => void renderStaffMembers(requestedPage, search, message, viewState));
+      }
     }
   }
 
@@ -1732,7 +1935,7 @@
     content.innerHTML = '<div class="action-row"><button id="backToStaffRegister" type="button" class="button ghost">Back to member register</button></div><div id="staffRecordContent"><p class="loading">Loading member record…</p></div>';
     byId("backToStaffRegister").addEventListener("click", () => {
       state.staffMemberSelection = null;
-      void renderStaffMembers(selection.page, selection.search);
+      void renderStaffMembers(selection.page, selection.search, "", selection);
     });
     const panel = byId("staffRecordContent");
     const [profile, documents, dues] = await Promise.allSettled([api(path), api(`${path}/documents`), api(`${path}/sacco-dues`)]);
@@ -1758,6 +1961,7 @@
       <div class="content-grid">
         <article class="content-card"><h3>Member details</h3><form id="staffMemberDetailForm" class="form-stack">
           ${field("fullName", "Full name", "text", true)}
+          <label><span>Gender (optional)</span><select name="gender">${memberGenderOptions(member.gender || "")}</select></label>
           ${field("phone", "Telephone number", "tel", true)}
           ${field("email", "Email address", "email")}
           ${field("address", "Address")}
@@ -1923,20 +2127,18 @@
       <label><span>Payment method</span><select name="method"><option value="mobile_money">Request in Member portal</option><option value="cash">Cash received</option></select></label>
       <div id="duesReceiptField" class="form-stack" hidden>
         <label><span>Cash received (UGX)</span><input name="cashAmount" type="number" min="0.01" step="0.01"></label>
-        <label><span>Cash receipt reference</span><input name="receipt" maxlength="80"></label>
+        <p class="muted">The receipt number is generated automatically after saving.</p>
       </div>
       <p class="muted">The amount comes from the Chairperson’s rates. A mobile-money request appears when the member can sign in. Record cash only once it has been received.</p>`,
     "Save dues choice", async (data, dialogCurrent) => {
       if (!isCurrent()) return;
       const method = data.get("method");
-      const receipt = data.get("receipt")?.trim() || null;
       const cashAmount = method === "cash" ? data.get("cashAmount") : null;
-      if (method === "cash" && !receipt) throw new Error("Enter the cash receipt reference.");
-      const dues = await api(`/members/${encodeURIComponent(member.id)}/sacco-dues`, { method: "POST", body: { method, receipt, cashAmount } });
+      const dues = await api(`/members/${encodeURIComponent(member.id)}/sacco-dues`, { method: "POST", body: { method, cashAmount } });
       if (!dialogCurrent() || !isCurrent()) return;
       byId("accountDialog").close();
       await onRecorded(method === "cash"
-        ? `Cash receipt recorded for ${money.format(number(dues.amount))}.`
+        ? `Cash receipt ${dues.receipt} recorded for ${money.format(number(dues.amount))}.`
         : `Mobile-money request prepared for ${money.format(number(dues.amount))}.`);
     });
     byId("accountDialog").querySelector('select[name="method"]').addEventListener("change", (event) => {
@@ -2852,14 +3054,17 @@
     const entries = rows.map((line) => {
       const status = line.status || "posted";
       const pending = ["pending_approval", "pending", "submitted"].includes(status);
+      const reversal = Boolean(line.originalTransactionId);
+      const reversed = !reversal && Boolean(line.reversalReference);
       const posted = line.postedAt ? new Date(line.postedAt) : null;
       const validDate = posted && !Number.isNaN(posted.getTime());
       const amount = Number(line.credit) ? `+${money.format(line.credit)}` : Number(line.debit) ? `−${money.format(line.debit)}` : money.format(number(line.amount));
       return {
-        ...line, status, pending, amount,
-        title: line.fundSource
+        ...line, status, pending, reversal, reversed, amount,
+        displayStatus: reversal ? "Reversal posted" : reversed ? "Reversed" : pending ? `Reserved ${money.format(number(line.amount))}` : label(status),
+        title: (line.fundSource
           ? [label(line.fundSource), line.productName || (line.type === "withdrawal" ? "Withdrawal" : "")].filter(Boolean).join(" · ")
-          : line.productName || label(line.type),
+          : line.productName || label(line.type)) + (reversal ? " · Reversal" : ""),
         day: validDate ? statementDate.format(posted) : "—",
         month: validDate ? statementMonth.format(posted) : "Undated transactions",
         balance: status === "posted" ? money.format(line.runningBalance) : "—"
@@ -2869,8 +3074,8 @@
       const cell = (value) => `<td>${escapeHtml(value)}</td>`;
       return `<div class="table-wrap statement-ledger" role="region" aria-label="Statement ledger" tabindex="0"><table>
         <thead><tr>${["Date", "Description", "Reference", "Channel", "Status", "Debit", "Credit", "Fee", "Running balance"].map((title) => `<th scope="col">${title}</th>`).join("")}</tr></thead>
-        <tbody>${entries.map((row) => `<tr>${cell(row.day)}${cell(row.title)}${cell(row.reference || "—")}${cell(label(row.channel))}
-          ${cell(row.pending ? `Reserved ${money.format(number(row.amount))}` : label(row.status))}
+        <tbody>${entries.map((row) => `<tr>${cell(row.day)}${cell(row.title)}${cell(displayReference(row.reference) || "—")}${cell(label(row.channel))}
+          ${cell(row.displayStatus)}
           ${cell(!row.pending && Number(row.debit) ? money.format(row.debit) : "—")}
           ${cell(!row.pending && Number(row.credit) ? money.format(row.credit) : "—")}
           ${cell(Number(row.withdrawalFee) ? money.format(row.withdrawalFee) : "—")}${cell(row.balance)}</tr>`).join("")}</tbody></table></div>`;
@@ -2879,9 +3084,14 @@
       const detail = (title, value) => `<div class="detail-row"><dt>${title}</dt><dd>${escapeHtml(value)}</dd></div>`;
       return `<details class="statement-entry"><summary><span><strong>${escapeHtml(row.title)}</strong><small>${escapeHtml(row.day)}</small></span>
         <span class="statement-amount"><strong>${escapeHtml(row.pending ? money.format(number(row.amount)) : row.amount)}</strong>
-          <small>${row.pending ? "Reserved payout" : row.status === "posted" ? `Balance ${escapeHtml(row.balance)}` : escapeHtml(label(row.status))}</small></span></summary>
-        <dl class="detail-list loan-details">${detail("Reference", row.reference || "—")}${detail("Channel", label(row.channel))}
-          ${detail("Status", label(row.status))}${Number(row.withdrawalFee) ? detail("Withdrawal fee", money.format(row.withdrawalFee)) : ""}
+          <small>${row.reversal || row.reversed ? escapeHtml(row.displayStatus) : row.pending ? "Reserved payout" : row.status === "posted" ? `Balance ${escapeHtml(row.balance)}` : escapeHtml(label(row.status))}</small></span></summary>
+        <dl class="detail-list loan-details">${detail("Reference", displayReference(row.reference) || "—")}${detail("Channel", label(row.channel))}
+          ${detail("Status", row.displayStatus)}
+          ${row.reversalReference ? detail("Reversed by", displayReference(row.reversalReference)) : ""}
+          ${row.originalTransactionId ? detail("Original transaction", row.originalTransactionId) : ""}
+          ${row.reversalReason ? detail("Reversal reason", row.reversalReason) : ""}
+          ${row.description ? detail("Description", row.description) : ""}
+          ${Number(row.withdrawalFee) ? detail("Withdrawal fee", money.format(row.withdrawalFee)) : ""}
           ${row.status === "posted" ? detail("Running balance", row.balance) : ""}</dl></details>`;
     }).join("")}</div>`;
     if (layout === "list") return list(entries);
@@ -2924,13 +3134,26 @@
       try {
         const [matches, memberNames] = await Promise.all([api(`/loans/repayment-receipts?reference=${encodeURIComponent(reference)}`), names]);
         if (!isLatest()) return;
-        result.innerHTML = matches.length ? matches.map((receipt) => {
+        const canReverse = session.permissionIds?.includes("transactions:create")
+          && session.permissionIds?.includes("transactions:approve");
+        result.innerHTML = matches.length ? matches.map((receipt, index) => {
           const received = new Date(receipt.receivedAt);
-          return `<dl class="detail-list loan-details">${field("Receipt", receipt.reference)}
+          return `<article class="content-card"><dl class="detail-list loan-details">${field("Receipt", displayReference(receipt.reference))}
           ${field("Member", memberNames.get(receipt.memberId) || receipt.memberId)}
           ${field("Amount", money.format(receipt.amount))}${field("Channel", label(receipt.channel))}
-          ${field("Status", label(receipt.status))}${field("Received", receipt.receivedAt && !Number.isNaN(received.getTime()) ? when.format(received) : "—")}</dl>`;
+          ${field("Status", receipt.originalRepaymentId ? "Reversal posted" : receipt.reversalReference ? "Reversed" : label(receipt.status))}
+          ${receipt.reversalReference ? field("Reversed by", receipt.reversalReference) : ""}
+          ${receipt.reversalReason ? field("Reversal reason", receipt.reversalReason) : ""}
+          ${field("Received", receipt.receivedAt && !Number.isNaN(received.getTime()) ? when.format(received) : "—")}</dl>
+          ${canReverse && receipt.status === "posted" && !receipt.originalRepaymentId && !receipt.reversalReference
+            && ["cash", "bank", "mobile_money"].includes(receipt.channel)
+            ? `<button class="button ghost" type="button" data-reverse-found-repayment="${index}">Reverse repayment</button>` : ""}</article>`;
         }).join("") : "<p>No matching receipt in your scope.</p>";
+        result.querySelectorAll("[data-reverse-found-repayment]").forEach((button) => button.addEventListener("click", () => {
+          const receipt = matches[Number(button.dataset.reverseFoundRepayment)];
+          openLoanRepaymentReversal(receipt, memberNames.get(receipt.memberId) || receipt.memberId, isLatest,
+            async (message) => { if (isLatest()) showMessage(result, message, "success"); });
+        }));
       } catch (error) {
         if (isLatest()) result.textContent = error.message;
       }
@@ -3070,6 +3293,26 @@
     });
   }
 
+  function openLoanRepaymentReversal(repayment, memberLabel, isCurrent, onComplete) {
+    const external = ["bank", "mobile_money"].includes(repayment.channel);
+    showAccountDialog("Reverse loan repayment", `
+      <p><strong>${escapeHtml(displayReference(repayment.receiptNo || repayment.reference))}</strong> · ${money.format(number(repayment.amount))} · ${escapeHtml(memberLabel || "Member")}</p>
+      <p>This restores the loan balance and posts a linked correcting entry. The original repayment remains in the audit trail.</p>
+      ${external ? '<p class="message error">This corrects the SACCO ledger only. It does not refund money through the bank or mobile-money provider. Complete any actual refund separately and reconcile it.</p>' : ""}
+      <label><span>Reason for reversal</span><textarea name="reason" required minlength="8" maxlength="240" rows="3"></textarea></label>
+      <label><input type="checkbox" required> I confirm that this repayment should be reversed.</label>`,
+    "Post repayment reversal", async (data, dialogCurrent) => {
+      const reason = data.get("reason").trim();
+      if (reason.length < 8) throw new Error("Enter a reversal reason of at least eight characters.");
+      const result = await api(`/loans/${encodeURIComponent(repayment.loanId)}/repayments/${encodeURIComponent(repayment.id)}/reversal`, {
+        method: "POST", body: { reason },
+      });
+      if (!dialogCurrent() || !isCurrent()) return;
+      byId("accountDialog").close();
+      await onComplete(`Loan repayment reversed · ${result.reference}`);
+    });
+  }
+
   async function renderTreasurerRegister(message = "") {
     const request = ++operationsRequest;
     const session = state.session;
@@ -3079,9 +3322,12 @@
     const transactionsAllowed = session.permissionIds?.includes("transactions:view");
     const model = state.register ??= { mode: cashAllowed ? "cash" : "transactions", page: 0, filters: {} };
     const cash = model.mode === "cash";
+    const splitReceiptReference = (row) => row.entryKind !== "loan_repayment" && row.channel === "cash"
+      ? row.reference?.match(/^(SPL-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{10}|SPLIT-[A-F0-9]{16,32})-(?:A|S)?\d+$/)?.[1] ?? null
+      : null;
     const canReverse = (row) => !cash && session.permissionIds?.includes("transactions:create")
       && session.permissionIds?.includes("transactions:approve") && row.status === "posted"
-      && ["cash", "bank"].includes(row.channel) && !row.originalTransactionId && !row.reversalReference;
+      && ["cash", "bank", "mobile_money"].includes(row.channel) && !row.originalTransactionId && !row.reversalReference;
     const { filters, page } = model;
     const go = (mode, nextFilters = {}, nextPage = 0) => {
       state.register = { mode, filters: nextFilters, page: nextPage };
@@ -3155,13 +3401,18 @@
       ${rows.length ? rows.map((row) => `<div class="detail-row">
         <span><strong>${escapeHtml(types.get(row.type) || label(row.type))}</strong><br>
           ${cash ? date(row.date) : row.date ? formatDay.format(new Date(row.date)) : "—"}
-          ${row.reference ? ` · ${escapeHtml(row.reference)}` : ""}
+          ${row.reference ? ` · ${escapeHtml(displayReference(row.reference))}` : ""}
           ${row.memberName ? `<br>${escapeHtml(row.memberName)} · ${escapeHtml(row.membershipNo)}` : ""}
           ${row.memberId && !document.querySelector('[data-view="member-audit"]').hidden
             ? `<br><button class="button ghost" type="button" data-audit-member="${escapeHtml(row.memberId)}">View member audit</button>` : ""}
           ${row.description ? `<br>${escapeHtml(row.description)}` : ""}
-          ${row.reversalReference ? `<br>Reversed by ${escapeHtml(row.reversalReference)}` : ""}
-          ${canReverse(row) ? `<br><button class="button ghost" type="button" data-reverse-entry="${escapeHtml(row.id)}">Reverse transaction</button>` : ""}
+          ${row.reversalReference ? `<br>Reversed by ${escapeHtml(displayReference(row.reversalReference))}` : ""}
+          ${row.reversalReason ? `<br>Reason: ${escapeHtml(row.reversalReason)}` : ""}
+          ${canReverse(row) ? splitReceiptReference(row)
+            ? `<br><button class="button ghost" type="button" data-reverse-split-entry="${escapeHtml(row.id)}">Reverse full split receipt</button>`
+            : row.entryKind === "loan_repayment"
+              ? `<br><button class="button ghost" type="button" data-reverse-loan-repayment="${escapeHtml(row.id)}">Reverse loan repayment</button>`
+              : `<br><button class="button ghost" type="button" data-reverse-entry="${escapeHtml(row.id)}">Reverse transaction</button>` : ""}
         </span><span><strong>${cash ? (row.direction === "out" ? "−" : "+") : ""}${displayAmount.format(number(row.amount))}</strong>
           ${cash ? "" : `<br>${escapeHtml(label(row.channel))} · ${escapeHtml(label(row.status))}${row.originalTransactionId ? " · Reversal" : ""}`}</span>
       </div>`).join("") : empty("No entries match these filters.")}
@@ -3211,7 +3462,7 @@
         financeReport(format, title, summary,
           ["Date", "Reference", "Type", "Member", "Direction or channel", "Status", "Amount (UGX)", "Description"],
           all.map((row) => [row.date ? (cash ? row.date : formatDay.format(new Date(row.date))) : "",
-            row.reference, types.get(row.type) || label(row.type), [row.membershipNo, row.memberName].filter(Boolean).join(" · "),
+            displayReference(row.reference), types.get(row.type) || label(row.type), [row.membershipNo, row.memberName].filter(Boolean).join(" · "),
             label(row.direction || row.channel), row.status ? label(row.status) : "", number(row.amount), row.description]));
       } catch (error) {
         if (current()) showMessage(byId("registerActionFeedback"), error.message, "error");
@@ -3222,11 +3473,20 @@
     byId("registerPdf").addEventListener("click", () => void exportRegister("pdf"));
     byId("registerExcel").addEventListener("click", () => void exportRegister("xlsx"));
     const entriesById = new Map(rows.map((row) => [row.id, row]));
+    panel.querySelectorAll("[data-reverse-split-entry]").forEach((button) => button.addEventListener("click", () => {
+      const row = entriesById.get(button.dataset.reverseSplitEntry);
+      openSplitCashReversal({
+        reference: splitReceiptReference(row),
+      }, row.memberName || row.membershipNo || "Member", current,
+      (message) => renderTreasurerRegister(message));
+    }));
     panel.querySelectorAll("[data-reverse-entry]").forEach((button) => button.addEventListener("click", () => {
       const row = entriesById.get(button.dataset.reverseEntry);
+      const external = ["bank", "mobile_money"].includes(row.channel);
       showAccountDialog("Reverse transaction", `
-        <p><strong>${escapeHtml(row.reference)}</strong> · ${displayAmount.format(number(row.amount))} · ${escapeHtml(row.memberName || row.membershipNo || "")}</p>
+        <p><strong>${escapeHtml(displayReference(row.reference))}</strong> · ${displayAmount.format(number(row.amount))} · ${escapeHtml(row.memberName || row.membershipNo || "")}</p>
         <p>This posts a linked correcting entry and updates the member balance. The original stays in the register.</p>
+        ${external ? '<p class="message error">This corrects the SACCO ledger only. It does not refund money through the bank or mobile-money provider. Complete any actual refund separately and reconcile it.</p>' : ""}
         <label><span>Reason for reversal</span><textarea name="reason" required minlength="8" maxlength="240" rows="3"></textarea></label>
         <label><input type="checkbox" required> I confirm that this entry should be reversed.</label>`,
       "Post reversal", async (data, dialogCurrent) => {
@@ -3240,9 +3500,16 @@
         await renderTreasurerRegister(result.reference ? `Reversal posted · ${result.reference}` : "Reversal posted.");
       });
     }));
+    panel.querySelectorAll("[data-reverse-loan-repayment]").forEach((button) => button.addEventListener("click", () => {
+      const row = entriesById.get(button.dataset.reverseLoanRepayment);
+      openLoanRepaymentReversal(row, row.memberName || row.membershipNo || "Member", current,
+        (resultMessage) => renderTreasurerRegister(resultMessage));
+    }));
     panel.querySelectorAll("[data-audit-member]").forEach((button) => {
       button.addEventListener("click", () => {
         state.auditMemberId = button.dataset.auditMember;
+        state.auditFund = "";
+        state.auditReturn = null;
         setView("member-audit");
       });
     });
@@ -3264,6 +3531,7 @@
       paid_pending_callback: "Provider confirmed · awaiting posting",
       pending_approval: "Payment received · awaiting approval",
       posted: "Posted to your account",
+      reversed: "Reversed in the SACCO ledger · any provider refund is separate",
     };
     content.innerHTML = '<p class="loading">Loading mobile-money payments…</p>';
     try {
@@ -3385,11 +3653,15 @@
         const share = fields.category.value === "shares" && !!fields.target.value;
         const balance = byId("memberPaymentLoanBalance");
         balance.hidden = !loan && !share;
-        balance.textContent = loan ? `Outstanding balance ${amountFormat.format(loan.balance)}` : share
-          ? (options.shareUnitPrice == null ? "The Chairperson must set the share price." : "One share per member per day.")
+        balance.textContent = loan ? `Outstanding balance ${amountFormat.format(loan.balance)} · Payment range ${amountFormat.format(Math.min(500, number(loan.balance)))} to ${amountFormat.format(loan.balance)}` : share
+          ? (options.shareUnitPrice == null ? "The Chairperson must set the share price."
+            : `Enter an exact multiple of ${amountFormat.format(options.shareUnitPrice)}. One share settles per day.`)
           : "";
         if (share || fields.amount.readOnly) fields.amount.value = share ? options.shareUnitPrice ?? "" : "";
-        fields.amount.readOnly = share;
+        fields.amount.readOnly = false;
+        fields.amount.min = share && options.shareUnitPrice != null ? String(options.shareUnitPrice)
+          : loan ? String(Math.min(500, number(loan.balance))) : "0.01";
+        fields.amount.step = "0.01";
         if (loan) fields.amount.max = loan.balance;
         else fields.amount.removeAttribute("max");
       }
@@ -3412,13 +3684,25 @@
         if (product?.category === "shares" && options.shareUnitPrice == null) {
           return showMessage(feedback, "The Chairperson must set the share price.", "error");
         }
+        if (product?.category === "shares") {
+          const depositMinor = moneyMinorUnits(amount);
+          const priceMinor = moneyMinorUnits(options.shareUnitPrice);
+          if (depositMinor == null || priceMinor == null || priceMinor <= 0n || depositMinor % priceMinor !== 0n) {
+            return showMessage(feedback,
+              `A share deposit must be an exact multiple of ${amountFormat.format(options.shareUnitPrice)}. No remainder is allowed.`,
+              "error");
+          }
+        }
+        if (loan) {
+          const repaymentError = loanRepaymentAmountError(amount, loan.balance);
+          if (repaymentError) return showMessage(feedback, repaymentError, "error");
+        }
         if (!/^\+256\d{9}$/.test(phone)) return showMessage(feedback, "Enter a valid Ugandan mobile number.", "error");
         if ((provider === "mtn" && ["70", "74", "75"].includes(prefix))
             || (provider === "airtel" && ["76", "77", "78"].includes(prefix))) {
           return showMessage(feedback, "This number appears to use a different network. Check the number and network.", "error");
         }
-        if (!networks.includes(provider) || (!loan && !product) || !/^\d{1,16}(?:\.\d{1,2})?$/.test(amount) || number(amount) <= 0
-            || (loan && number(amount) > number(loan.balance))) {
+        if (!networks.includes(provider) || (!loan && !product) || !/^\d{1,16}(?:\.\d{1,2})?$/.test(amount) || number(amount) <= 0) {
           return showMessage(feedback, "Check the network, payment destination, and amount.", "error");
         }
         const body = { provider, payerPhone: phone, amount, purpose: loan ? "loan_repayment" : product.purpose };
@@ -3456,16 +3740,29 @@
     const session = state.session;
     const current = () => request === operationsRequest && state.currentView === "member-audit" && state.session === session;
     const memberId = state.auditMemberId;
+    const selectedFund = ["savings", "shares", "welfare", "loan"].includes(state.auditFund) ? state.auditFund : "";
     const content = byId("workspaceContent");
-    content.innerHTML = `<article class="content-card"><form id="auditSearch" class="action-row">
+    content.innerHTML = `<article class="content-card">
+      ${state.auditReturn ? '<button id="backToMemberRegister" class="button ghost compact" type="button">Back to member register</button>' : ""}
+      <form id="auditSearch" class="action-row">
       <label><span>Member name or number</span><input name="search" type="search" required maxlength="100" value="${escapeHtml(search)}"></label>
       <button class="button primary" type="submit">Find member</button>
       </form><div id="auditResults" aria-live="polite"></div></article>`;
+    byId("backToMemberRegister")?.addEventListener("click", () => {
+      const register = state.auditReturn;
+      state.auditMemberId = null;
+      state.auditFund = "";
+      state.auditReturn = null;
+      setView("members");
+      if (register) void renderStaffMembers(register.page, register.search, "", register);
+    });
     byId("auditSearch").addEventListener("submit", (event) => {
       event.preventDefault();
       const query = new FormData(event.currentTarget).get("search").trim();
       if (!query) return;
       state.auditMemberId = null;
+      state.auditFund = "";
+      state.auditReturn = null;
       void renderMemberAudit(query);
     });
     const panel = byId("auditResults");
@@ -3491,19 +3788,53 @@
         }
         panel.querySelectorAll("[data-select-member]").forEach((button) => button.addEventListener("click", () => {
           state.auditMemberId = button.dataset.selectMember;
+          state.auditFund = "";
+          state.auditReturn = null;
           void renderMemberAudit(search);
         }));
         return;
       }
       const path = `/members/${encodeURIComponent(memberId)}`;
-      const [statement, balances] = await Promise.all([api(`${path}/statement`), api(`${path}/fund-balances`)]);
-      if (current()) showMemberAudit(panel, statement, balances, `${path}/share-register`);
+      const [statement, balances, loanActivity] = await Promise.all([
+        api(`${path}/statement`),
+        api(`${path}/fund-balances`),
+        selectedFund === "loan" ? loadMemberLoanActivity(memberId) : Promise.resolve(null),
+      ]);
+      if (current()) showMemberAudit(panel, statement, balances, `${path}/share-register`, selectedFund, loanActivity);
     } catch (error) {
       if (current()) panel.innerHTML = empty(error.message);
     }
   }
 
-  function showMemberAudit(panel, statement, balances, shareRegisterPath) {
+  async function loadMemberLoanActivity(memberId) {
+    const loans = [];
+    let page = 0;
+    let totalPages = 1;
+    do {
+      const params = new URLSearchParams({
+        search: memberId, page, size: 100, sort: "createdAt", direction: "desc",
+      });
+      const result = await api(`/loans?${params}`, { keepEnvelope: true });
+      loans.push(...(result.data ?? []).filter((loan) => loan.memberId === memberId));
+      totalPages = Math.max(1, Math.trunc(number(result.page?.totalPages) || 1));
+      page += 1;
+    } while (page < totalPages);
+
+    const repayments = [];
+    for (let start = 0; start < loans.length; start += 8) {
+      const batch = loans.slice(start, start + 8);
+      const rows = await Promise.all(batch.map(async (loan) => ({
+        loan,
+        rows: await api(`/loans/${encodeURIComponent(loan.id)}/repayments`),
+      })));
+      for (const group of rows) {
+        repayments.push(...group.rows.map((repayment) => ({ loan: group.loan, repayment })));
+      }
+    }
+    return { loans, repayments };
+  }
+
+  function showMemberAudit(panel, statement, balances, shareRegisterPath, selectedFund = "", loanActivity = null) {
     const sources = ["savings", "shares", "welfare"];
     const lines = [...(statement.lines ?? [])].reverse();
     const movement = (line, source) => number(line[`${source}Movement`]);
@@ -3512,6 +3843,11 @@
     const scale = 100;
     const sum = (entries, source) => entries.reduce((total, line) => total + Math.round(movement(line, source) * scale), 0) / scale;
     const amount = (value) => auditMoney.format(number(value));
+    const displayDate = (value) => {
+      if (!value) return "—";
+      const parsed = new Date(value);
+      return Number.isNaN(parsed.getTime()) ? "—" : auditDate.format(parsed);
+    };
     const cell = (name, value) => `<div class="detail-row"><span>${escapeHtml(name)}</span><strong>${escapeHtml(value)}</strong></div>`;
     const products = new Map(balances.map((fund) => [fund.fundCode, fund]));
     for (const line of lines) {
@@ -3519,12 +3855,29 @@
     }
     const entriesFor = (source, code) => lines.filter((line) => movement(line, source) && (line.fundCode || "") === code);
     const uncategorized = balances.filter((fund) => !sources.includes(fund.fundSource));
+    const focusedSource = sources.includes(selectedFund) ? selectedFund : "";
+    const loanFocused = selectedFund === "loan";
+    const visibleSources = focusedSource ? [focusedSource] : (loanFocused ? [] : sources);
+    const loans = loanActivity?.loans ?? [];
+    const loanRows = [
+      ...loans.filter((loan) => loan.disbursedAt).map((loan) => ({
+        kind: "disbursement", loan, occurredAt: loan.disbursedAt,
+      })),
+      ...(loanActivity?.repayments ?? []).map(({ loan, repayment }) => ({
+        kind: "repayment", loan, repayment, occurredAt: repayment.receivedAt || repayment.createdAt,
+      })),
+    ].sort((left, right) => new Date(right.occurredAt || 0) - new Date(left.occurredAt || 0));
+    const description = loanFocused
+      ? "Loan disbursements and repayment entries for this member. Only posted repayments change the outstanding balance."
+      : focusedSource
+        ? `${label(focusedSource)} transactions for this member. Reversals remain visible and posted balances are not deleted.`
+        : "All posted history. Statement opening balances and product differences are calculated from recorded balances and posted movements. Confirm them against opening records before treating them as verified.";
     panel.innerHTML = `<h2>${escapeHtml(statement.memberName)} · ${escapeHtml(statement.membershipNo)}</h2>
-      <p class="muted">All posted history. Statement opening balances and product differences are calculated from recorded balances and posted movements. Confirm them against opening records before treating them as verified.</p>
-      <div class="content-grid">${sources.map((source) => {
+      <p class="muted">${escapeHtml(description)}</p>
+      <div class="content-grid">${visibleSources.map((source) => {
         const sourceProducts = [...products.values()].filter((fund) => fund.fundSource === source);
         const other = lines.filter((line) => movement(line, source) && !sourceProducts.some((fund) => fund.fundCode === line.fundCode));
-        return `<section class="content-card"><h3>${label(source)}</h3>
+        return `<section class="content-card${selectedFund ? " wide" : ""}"><h3>${label(source)}</h3>
           ${cell("Statement opening balance", amount(statement.openingBalances?.[source]))}
           ${cell("Net posted movement", amount(sum(lines, source)))}
           ${cell("Closing balance", amount(statement.closingBalances?.[source]))}
@@ -3539,19 +3892,30 @@
           ${other.length ? `<p>Movements without a product in this fund source · ${amount(sum(other, source))}</p>
             <button class="button ghost" type="button" data-audit-source="${source}">Show other movements</button>` : ""}</section>`;
       }).join("")}
-      ${uncategorized.length ? `<section class="content-card"><h3>Unclassified product balances</h3>
+      ${loanFocused ? `<section class="content-card wide"><h3>Loan accounts</h3>
+        ${cell("Total outstanding balance", amount(loans.reduce((total, loan) => total + number(loan.balance), 0)))}
+        <div class="member-audit-loan-list">${loans.map((loan) => `<article class="member-audit-loan">
+          <div class="member-audit-loan-heading"><strong>${escapeHtml(loan.product || "Loan")}</strong>
+            <span class="pill">${escapeHtml(label(loan.status))}</span></div>
+          <div class="detail-list">
+            ${cell("Original principal", amount(loan.amount))}
+            ${cell("Total payable", amount(loan.totalPayable == null ? loan.amount : loan.totalPayable))}
+            ${cell("Paid to date", amount(loan.repaymentTotal))}
+            ${cell("Current balance", amount(loan.balance))}
+          </div></article>`).join("") || empty("No loan accounts found for this member.")}</div></section>` : ""}
+      ${!selectedFund && uncategorized.length ? `<section class="content-card"><h3>Unclassified product balances</h3>
         ${uncategorized.map((fund) => cell(fund.fundName || fund.fundCode, amount(fund.balance))).join("")}</section>` : ""}
       </div>
       <section class="content-card" id="auditShareRegister" aria-label="Member share register" hidden></section>
-      <section><div class="action-row"><h3 id="auditEntriesHeading">Posted entries</h3>
-      <button id="auditAllEntries" class="button ghost" type="button">Show all entries</button></div>
+      <section><div class="action-row"><h3 id="auditEntriesHeading">${loanFocused ? "Loan transactions" : focusedSource ? `${label(focusedSource)} transactions` : "Posted entries"}</h3>
+      ${selectedFund ? "" : '<button id="auditAllEntries" class="button ghost" type="button">Show all entries</button>'}</div>
       <div id="auditEntries"></div></section>`;
     function showEntries(rows, heading = "Posted entries", page = 0) {
       byId("auditEntriesHeading").textContent = heading;
       const list = byId("auditEntries");
       list.innerHTML = rows.slice(page * 20, (page + 1) * 20).map((line) => `<div class="detail-row">
         <span><strong>${escapeHtml(line.fundName || label(line.type))}</strong><br>${escapeHtml(line.reference)} ·
-        ${line.postedAt ? auditDate.format(new Date(line.postedAt)) : "—"}${line.originalTransactionId ? " · Reversal" : ""}</span>
+        ${displayDate(line.postedAt)}${line.originalTransactionId ? " · Reversal" : ""}</span>
         <span>${sources.filter((source) => movement(line, source)).map((source) => `${label(source)} · ${amount(movement(line, source))}`).join("<br>")
           || amount(line.amount)}</span></div>`).join("") || empty("No posted entries in this selection.");
       for (const [caption, target, available] of [["Previous entries", page - 1, page > 0],
@@ -3564,10 +3928,38 @@
         list.append(button);
       }
     }
-    byId("auditAllEntries").addEventListener("click", () => showEntries(lines));
+    function showLoanEntries(rows, page = 0) {
+      byId("auditEntriesHeading").textContent = "Loan transactions";
+      const list = byId("auditEntries");
+      list.innerHTML = rows.slice(page * 20, (page + 1) * 20).map((row) => {
+        if (row.kind === "disbursement") {
+          const reference = row.loan.signedFormReference || loanCode(row.loan);
+          return `<div class="detail-row"><span><strong>${escapeHtml(row.loan.product || "Loan")} · Loan disbursed</strong><br>
+            ${escapeHtml(reference)} · ${displayDate(row.occurredAt)}</span>
+            <span><strong>${escapeHtml(amount(row.loan.amount))}</strong><br>Principal</span></div>`;
+        }
+        const reversal = Boolean(row.repayment.originalRepaymentId);
+        const posted = row.repayment.status === "posted";
+        const signedAmount = posted ? `${reversal ? "+" : "−"}${amount(row.repayment.amount)}` : amount(row.repayment.amount);
+        return `<div class="detail-row"><span><strong>${escapeHtml(row.loan.product || "Loan")} · ${reversal ? "Repayment reversal" : "Loan repayment"}</strong><br>
+          ${escapeHtml(displayReference(row.repayment.receiptNo || row.repayment.reference || row.repayment.id))} · ${displayDate(row.occurredAt)}
+          ${row.repayment.reversalReference ? ` · Reversed by ${escapeHtml(displayReference(row.repayment.reversalReference))}` : ""}</span>
+          <span><strong>${escapeHtml(signedAmount)}</strong><br>${escapeHtml(label(row.repayment.status))}</span></div>`;
+      }).join("") || empty("No loan transactions found for this member.");
+      for (const [caption, target, available] of [["Previous transactions", page - 1, page > 0],
+        ["Next transactions", page + 1, (page + 1) * 20 < rows.length]]) {
+        if (!available) continue;
+        const button = document.createElement("button");
+        button.className = "button ghost";
+        button.textContent = caption;
+        button.addEventListener("click", () => showLoanEntries(rows, target));
+        list.append(button);
+      }
+    }
+    byId("auditAllEntries")?.addEventListener("click", () => showEntries(lines));
     const shareButton = byId("openAuditShareRegister");
     const sharePanel = byId("auditShareRegister");
-    shareButton.addEventListener("click", () => {
+    shareButton?.addEventListener("click", () => {
       const opening = sharePanel.hidden;
       sharePanel.hidden = !opening;
       shareButton.textContent = opening ? "Hide share register" : "Open share register";
@@ -3583,7 +3975,9 @@
         movement(line, source) && products.get(line.fundCode)?.fundSource !== source);
       showEntries(rows, code ? `Posted entries · ${products.get(code).fundName || code}` : `Other ${source} movements`);
     }));
-    showEntries(lines);
+    if (loanFocused) showLoanEntries(loanRows);
+    else if (focusedSource) showEntries(lines.filter((line) => movement(line, focusedSource)), `${label(focusedSource)} transactions`);
+    else showEntries(lines);
   }
 
   async function renderTreasurerAccounting(message = "") {
@@ -3913,8 +4307,10 @@
             <button class="button primary" type="button" data-collect="deposit">Receive cash deposit</button>
             <button class="button ghost" type="button" data-collect="split">Split cash deposit</button>
             <button class="button ghost" type="button" data-collect="repayment">Receive cash loan repayment</button>
+            <button class="button ghost" type="button" data-collect="bank">Record bank deposit slip</button>
             <button class="button ghost" type="button" data-collect="mobile"${options.networks.length ? "" : " disabled"}>Request mobile money</button>
           </div>
+          <p class="muted">Cash receipt numbers are generated automatically. For a direct bank payment, record the deposit-slip reference as evidence. Members can also pay online in the app.</p>
           ${options.networks.length ? '<p class="muted">The member authorizes the mobile-money prompt on their phone.</p>'
             : '<p class="muted">Mobile money requires verified collection settings for this SACCO.</p>'}
         </article>
@@ -3926,12 +4322,12 @@
             <button type="button" class="button ghost" data-cash-drill="out">View cash paid out</button></div>
         </div><details class="meeting-card"><summary>Recent cash entries</summary>
           ${(cashBook.entries ?? []).slice(0, 20).map((entry) => `<div class="detail-row">
-            <span>${escapeHtml(entry.reference || label(entry.purpose))} · ${date(entry.entryDate)}</span>
+            <span>${entry.memberName ? `<strong>${escapeHtml(entry.memberName)}</strong><br>` : ""}${escapeHtml(entry.reference || label(entry.purpose))} · ${date(entry.entryDate)}</span>
             <strong>${entry.direction === "out" ? "−" : "+"}${money.format(number(entry.amount))}</strong></div>`).join("") || empty("No cash entries yet.")}
         </details></article>` : ""}
         ${canReadCashBook ? `<article class="content-card"><h2>Recent mobile-money requests</h2>
           ${payments.length ? payments.slice(0, 20).map((payment, index) => `<div class="detail-row">
-            <span>${escapeHtml(payment.externalReference)}<br>${escapeHtml(label(payment.purpose))}</span>
+            <span>${payment.memberName ? `<strong>${escapeHtml(payment.memberName)}</strong><br>` : ""}${escapeHtml(payment.externalReference)}<br>${escapeHtml(label(payment.purpose))}</span>
             <span><strong>${money.format(number(payment.amount))}</strong><br>${escapeHtml(label(payment.status))}</span>
             ${["pending_provider_callback", "paid_pending_callback"].includes(payment.status)
               ? `<button class="button ghost" type="button" data-refresh-collection="${index}">Check status</button>` : ""}
@@ -3961,15 +4357,18 @@
           return;
         }
         const mobile = mode === "mobile";
+        const bank = mode === "bank";
+        const productCollection = mode === "deposit" || bank;
         try {
           const [members, products, sharePrice] = await Promise.all([
             api("/members/names?activeOnly=true"),
-            mode === "deposit" ? api("/financial-products") : [],
+            productCollection ? api("/financial-products") : [],
             mode === "deposit" ? api("/financial-transactions/share-price").catch(() => null) : null
           ]);
           if (!isCurrent()) return;
           const contributionTypes = { savings: "savings_deposit", shares: "share_purchase", welfare: "welfare_contribution" };
-          const funds = mobile ? options.funds : products.filter((product) => product.status === "active" && product.ledgerCode)
+          const funds = mobile ? options.funds : products.filter((product) => product.status === "active" && product.ledgerCode
+              && (!bank || product.productType !== "shares"))
             .map((product) => {
               const code = product.ledgerCode.toLowerCase();
               return { name: product.name, purpose: contributionTypes[code] ?? `${code}_contribution`, category: product.productType };
@@ -3979,7 +4378,10 @@
             `<option value="${escapeHtml(value)}">${escapeHtml(name)}</option>`).join("");
           const reference = `SC-${Array.from(crypto.getRandomValues(new Uint8Array(16)),
             (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
-          const action = mobile ? "Request mobile money" : mode === "deposit" ? "Receive cash deposit" : "Receive cash loan repayment";
+          const shareReference = `SHARE-${Array.from(crypto.getRandomValues(new Uint8Array(12)),
+            (byte) => byte.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
+          const action = mobile ? "Request mobile money" : bank ? "Record bank deposit slip"
+            : mode === "deposit" ? "Receive cash deposit" : "Receive cash loan repayment";
           showAccountDialog(action, `
             <label><span>Member</span><select name="memberId" required><option value="">Select a member</option>
             ${selectOptions(members.map(({ id, name }) => [id, name]))}</select></label>
@@ -3988,29 +4390,65 @@
               ${mobile ? '<option value="loan_repayment">Loan repayment</option>' : ""}</select></label>` : ""}
             <label id="collectionLoanField" hidden><span>Loan and outstanding balance</span><select name="loanId"></select></label>
             <label><span>Amount (UGX)</span><input name="amount" type="number" min="0.01" step="0.01" required></label>
+            <p id="collectionAmountHelp" class="muted" hidden></p>
             ${mobile ? `<label><span>Network</span><select name="network" required>${selectOptions(options.networks.map((network) => [network, network === "mtn" ? "MTN" : "Airtel"]))}</select></label>
               <label><span>Mobile-money phone</span><input name="phone" type="tel" required></label>`
-              : `<label><span>${mode === "repayment" ? "Receipt reference" : "Narration (optional)"}</span>
-                 <input name="${mode === "repayment" ? "reference" : "narration"}"${mode === "repayment" ? " required" : ""}></label>
-                 <p class="muted">Record cash after you have received it.</p>`}`,
-          mobile ? "Send payment prompt" : "Post cash receipt", async (data, dialogCurrent) => {
+              : bank ? `<label><span>Deposit-slip / bank transaction reference</span><input name="externalReference" maxlength="120" required></label>
+                  <label><span>Narration (optional)</span><input name="narration" maxlength="240"></label>
+                  <p class="muted">The slip reference is evidence, not the SACCO receipt number. A SACCO receipt is issued automatically after another authorised officer approves the payment. Savings and Welfare are recorded here; use the dated share workflow for share purchases.</p>`
+                : `<label><span>Narration (optional)</span><input name="narration" maxlength="240"></label>
+                  <p class="muted">Record cash only after you have received it. The receipt number will be generated automatically.</p>`}`,
+          mobile ? "Send payment prompt" : bank ? "Record for approval" : "Post cash receipt", async (data, dialogCurrent) => {
             const body = Object.fromEntries(data);
             const purpose = mode === "repayment" ? "loan_repayment" : body.purpose;
             const amount = body.amount;
-            if (funds.find((fund) => fund.purpose === purpose)?.category === "shares" && unitPrice == null) {
+            const selectedFund = funds.find((fund) => fund.purpose === purpose);
+            const sharePurchase = selectedFund?.category === "shares";
+            if (sharePurchase && unitPrice == null) {
               throw new Error("The Chairperson must set the share price.");
             }
             if (!/^\d{1,16}(?:\.\d{1,2})?$/.test(amount) || Number(amount) <= 0) throw new Error("Enter a positive amount with up to two decimal places.");
+            if (purpose === "loan_repayment") {
+              const selectedLoan = outstandingLoans.find((loan) => loan.id === body.loanId);
+              if (!selectedLoan) throw new Error("Choose an active loan with an outstanding balance.");
+              const repaymentError = loanRepaymentAmountError(amount, selectedLoan.balance);
+              if (repaymentError) throw new Error(repaymentError);
+            }
+            const depositMinor = moneyMinorUnits(amount);
+            const sharePriceMinor = sharePurchase ? moneyMinorUnits(unitPrice) : null;
+            if (sharePurchase && (sharePriceMinor == null || sharePriceMinor <= 0n || depositMinor % sharePriceMinor !== 0n)) {
+              throw new Error(`A share deposit must be an exact multiple of ${money.format(number(unitPrice))}. No remainder is allowed.`);
+            }
+            const shareUnits = sharePurchase ? depositMinor / sharePriceMinor : 0n;
             let result;
             if (mobile) {
               result = await api(`${paymentPath}/staff-collections`, { method: "POST", body: {
                 memberId: body.memberId, purpose, loanId: body.loanId || null, amount,
                 network: body.network, phone: body.phone.trim(), reference
               } });
+            } else if (bank) {
+              result = await api("/financial-transactions", { method: "POST", body: {
+                memberId: body.memberId, type: purpose, amount, channel: "bank",
+                externalReference: body.externalReference.trim(), narration: body.narration.trim()
+              } });
             } else if (purpose === "loan_repayment") {
               result = await api(`/loans/${encodeURIComponent(body.loanId)}/repayments`, { method: "POST", body: {
-                amount, channel: "cash", reference: body.reference.trim()
+                amount, channel: "cash", narration: body.narration.trim()
               } });
+            } else if (sharePurchase) {
+              const shareBody = { memberId: body.memberId, purpose, amount };
+              const shown = await api("/financial-transactions/share-deposits/quote", {
+                method: "POST", body: shareBody,
+              });
+              const slots = shown.slots ?? [];
+              if (shown.purpose !== purpose || BigInt(shown.shareUnits ?? 0) !== shareUnits
+                  || BigInt(slots.length) !== shareUnits || moneyMinorUnits(shown.unitPrice) !== sharePriceMinor) {
+                throw new Error("The available share dates changed. Preview the deposit again.");
+              }
+              result = await api("/financial-transactions/share-deposits", { method: "POST", body: {
+                ...shareBody, reference: shareReference, quoteToken: shown.quoteToken,
+              } });
+              result = { ...result, status: "scheduled", scheduledShares: slots.length };
             } else {
               result = await api("/financial-transactions", { method: "POST", body: {
                 memberId: body.memberId, type: purpose, amount, channel: "cash", narration: body.narration.trim()
@@ -4018,42 +4456,84 @@
             }
             if (!dialogCurrent() || !isCurrent()) return;
             byId("accountDialog").close();
-            const receipt = result.externalReference || result.reference;
-            const outcome = mobile ? "Mobile-money request created" : result.status === "posted" ? "Cash receipt posted" : "Cash payment recorded";
-            await renderTreasurerCollections(`${outcome}${receipt ? ` · ${receipt}` : ""}`);
+            const receipt = result.receiptNo || (!mobile && result.status === "posted" && result.reference
+              ? `RCT-${result.reference}` : null);
+            const tracking = mobile ? result.externalReference || result.reference : null;
+            const outcome = mobile ? "Mobile-money request created"
+              : bank ? "Bank deposit recorded for approval"
+              : result.status === "scheduled" ? `${integer.format(result.scheduledShares)} shares scheduled`
+                : result.status === "posted" ? "Cash receipt posted" : "Cash payment recorded";
+            const evidence = bank ? ` · Slip ${body.externalReference.trim()}` : tracking ? ` · ${tracking}` : "";
+            await renderTreasurerCollections(`${outcome}${receipt ? ` · ${receipt}` : ""}${evidence}`);
           });
           const dialog = byId("accountDialog");
           const memberField = dialog.querySelector('[name="memberId"]');
           const purposeField = dialog.querySelector('[name="purpose"]');
           const amountField = dialog.querySelector('[name="amount"]');
+          const amountHelp = byId("collectionAmountHelp");
+          const collectionStatus = dialog.querySelector('[role="status"]');
           const loanField = byId("collectionLoanField");
           const loanSelect = loanField.querySelector("select");
           let loanRequest = 0;
+          let outstandingLoans = [];
+          const updateAmountRules = () => {
+            const isShare = funds.find((fund) => fund.purpose === purposeField?.value)?.category === "shares";
+            const forLoan = mode === "repayment" || purposeField?.value === "loan_repayment";
+            const loan = forLoan ? outstandingLoans.find((row) => row.id === loanSelect.value) : null;
+            if (isShare || amountField.readOnly) amountField.value = isShare ? unitPrice ?? "" : "";
+            amountField.readOnly = false;
+            amountField.step = "0.01";
+            amountField.removeAttribute("max");
+            if (isShare) {
+              amountField.min = unitPrice == null ? "0.01" : String(unitPrice);
+              amountHelp.hidden = false;
+              amountHelp.textContent = unitPrice == null ? "The Chairperson must set the share price."
+                : `Enter an exact multiple of ${money.format(number(unitPrice))}. One share settles per day from the next available date.`;
+              return;
+            }
+            if (forLoan) {
+              amountField.min = String(loan ? Math.min(500, number(loan.balance)) : 500);
+              if (loan) amountField.max = String(loan.balance);
+              amountHelp.hidden = false;
+              amountHelp.textContent = loan
+                ? `Pay from ${money.format(Math.min(500, number(loan.balance)))} up to the demanded balance of ${money.format(number(loan.balance))}.`
+                : "Loan repayments start at UGX 500. Select a loan to see the demanded balance.";
+              return;
+            }
+            amountField.min = "0.01";
+            amountHelp.hidden = true;
+            amountHelp.textContent = "";
+          };
           const loadLoans = async () => {
             const current = ++loanRequest;
             const forLoan = mode === "repayment" || purposeField?.value === "loan_repayment";
+            outstandingLoans = [];
             loanField.hidden = !forLoan;
             loanSelect.required = forLoan;
             loanSelect.disabled = !forLoan;
             loanSelect.innerHTML = '<option value="">Select a member to load loans</option>';
+            updateAmountRules();
             if (!forLoan || !memberField.value) return;
             loanSelect.innerHTML = '<option value="">Loading loans…</option>';
             const memberId = memberField.value;
             try {
               const result = await api(`/loans?search=${encodeURIComponent(memberId)}`);
               if (current !== loanRequest || !loanSelect.isConnected) return;
-              const loans = result.filter((loan) => loan.memberId === memberId && loan.status === "active" && number(loan.balance) > 0);
-              loanSelect.innerHTML = `<option value="">${loans.length ? "Select an outstanding loan" : "No outstanding loans"}</option>
-                ${selectOptions(loans.map((loan) => [loan.id, `${loan.product} · ${money.format(number(loan.balance))} remaining`]))}`;
+              outstandingLoans = result.filter((loan) => loan.memberId === memberId && loan.status === "active" && number(loan.balance) > 0);
+              loanSelect.innerHTML = `<option value="">${outstandingLoans.length ? "Select an outstanding loan" : "No outstanding loans"}</option>
+                ${selectOptions(outstandingLoans.map((loan) => [loan.id, `${loan.product} · ${money.format(number(loan.balance))} remaining`]))}`;
+              updateAmountRules();
             } catch (error) {
               if (current === loanRequest && loanSelect.isConnected) loanSelect.innerHTML = `<option value="">${escapeHtml(error.message)}</option>`;
             }
           };
           memberField.addEventListener("change", loadLoans);
+          loanSelect.addEventListener("change", updateAmountRules);
+          amountField.addEventListener("input", () => {
+            if (collectionStatus.classList.contains("error")) showMessage(collectionStatus, "");
+          });
           purposeField?.addEventListener("change", () => {
-            const isShare = funds.find((fund) => fund.purpose === purposeField.value)?.category === "shares";
-            if (isShare || amountField.readOnly) amountField.value = isShare ? unitPrice ?? "" : "";
-            amountField.readOnly = isShare;
+            updateAmountRules();
             void loadLoans();
           });
           void loadLoans();
@@ -4066,40 +4546,73 @@
     }
   }
 
+  function openSplitCashReversal(receipt, memberLabel, isCurrent, onComplete) {
+    const reference = receipt.reference;
+    const receiptLabel = receipt.receiptNo || `RCT-${reference}`;
+    showAccountDialog("Reverse full split receipt", `
+      <p><strong>${escapeHtml(displayReference(receiptLabel))}</strong> · ${escapeHtml(memberLabel || "Member")}</p>
+      ${receipt.amount == null ? "" : `<p>Original cash received: <strong>${money.format(number(receipt.amount))}</strong></p>`}
+      <p>This posts linked correcting entries for every product allocation and cancels share dates that have not posted yet. The original receipt remains in the audit trail.</p>
+      <label><span>Reason for reversal</span><textarea name="reason" required minlength="8" maxlength="240" rows="3"></textarea></label>
+      <label><input type="checkbox" required> I confirm that the entire split cash receipt should be reversed.</label>`,
+    "Post full reversal", async (data, dialogCurrent) => {
+      const reason = data.get("reason").trim();
+      if (reason.length < 8) throw new Error("Enter a reversal reason of at least eight characters.");
+      const result = await api(`/financial-transactions/split-cash-deposits/${encodeURIComponent(reference)}/reversal`, {
+        method: "POST", body: { reason },
+      });
+      if (!dialogCurrent() || !isCurrent()) return;
+      byId("accountDialog").close();
+      const details = [
+        `${integer.format(result.reversedTransactions ?? 0)} posted allocation${number(result.reversedTransactions) === 1 ? "" : "s"} corrected`,
+        `${integer.format(result.cancelledShareSlots ?? 0)} future share date${number(result.cancelledShareSlots) === 1 ? "" : "s"} cancelled`,
+      ].join(" · ");
+      await onComplete(`Split cash receipt reversed · ${displayReference(result.receiptNo || receiptLabel)} · ${details}`);
+    });
+  }
+
   function openSplitCashDeposit(isCurrent) {
     const path = "/financial-transactions/split-cash-deposits";
     let memberId = "";
+    let products = [];
     let quote = null;
     let searchRevision = 0;
-    const reference = `SPLIT-${Array.from(crypto.getRandomValues(new Uint8Array(12)),
-      (byte) => byte.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
+    let optionsRevision = 0;
+    let receiptsRevision = 0;
+    const reference = shortReference("SPL");
     showAccountDialog("Split cash deposit", `
       <label><span>Search member by name or number</span><input type="search" name="search" maxlength="100"></label>
       <button class="button ghost compact" type="button" data-find-split-member>Find member</button>
       <div data-split-member-list aria-live="polite"></div>
       <p data-split-member-selection class="muted">Select a member</p>
+      <section><h3>Recent split cash receipts</h3>
+        <p class="muted">A reversal corrects the full receipt; it never deletes the original record.</p>
+        <div data-split-receipts aria-live="polite">Select a member to view recent receipts.</div>
+      </section>
       <label><span>Cash received (UGX)</span><input name="amount" type="number" min=".01" step=".01" required></label>
-      <label class="check"><input name="includeShare" type="checkbox"> Include shares if the annual policy allows a choice</label>
+      <fieldset><legend>Distribute the cash</legend>
+        <p class="muted">Every configured product is shown. Enter amounts only for the products receiving this payment.</p>
+        <div data-split-products aria-live="polite">Select a member to load products.</div>
+      </fieldset>
+      <div data-split-total class="message" role="status" hidden></div>
       <div data-split-quote aria-live="polite"></div>`, "Preview allocation", async (data, dialogCurrent) => {
       if (!memberId) throw new Error("Select a member first.");
-      const body = { memberId, amount: data.get("amount"), includeShare: data.has("includeShare") };
+      const body = allocationBody();
+      const snapshot = JSON.stringify(body);
       if (!quote) {
         const shown = await api(`${path}/quote`, { method: "POST", body });
-        if (!dialogCurrent() || !isCurrent() || body.memberId !== memberId || body.amount !== form.elements.amount.value
-            || body.includeShare !== form.elements.includeShare.checked) return;
+        if (!dialogCurrent() || !isCurrent() || snapshot !== JSON.stringify(allocationBody())) return;
         quote = shown;
-        const status = {
-          included: "This deposit includes one share.",
-          daily_limit_reached: "The member already bought or reserved a share today. The full deposit goes to the remainder products.",
-          optional_not_selected: "No share is included in this deposit.",
-        };
-        const slots = shown.shareSlots ?? [];
-        const schedule = slots.length
-          ? `${integer.format(slots.length)} shares at ${money.format(shown.sharePrice)} each · ${date(slots[0].date)} to ${date(slots.at(-1).date)}.`
-          : "No share fits the available slots. The full amount goes to Savings.";
-        preview.innerHTML = `<p>${escapeHtml(shown.shareStatus === "prepaid" ? schedule : status[shown.shareStatus])}</p><dl class="detail-list">
-          ${slots.length ? `<div class="detail-row"><dt>Shares funded</dt><dd>${money.format(slots.length * shown.sharePrice)}</dd></div>` : ""}
-          ${shown.allocations.map((line) => `<div class="detail-row"><dt>${escapeHtml(line.name)}</dt><dd>${money.format(line.amount)}</dd></div>`).join("")}</dl>`;
+        preview.innerHTML = `<h3>Allocation preview</h3><dl class="detail-list">
+          ${(shown.allocations ?? []).map((line) => {
+            const slots = line.shareSlots ?? [];
+            const schedule = slots.length
+              ? `<small>${integer.format(slots.length)} shares at ${money.format(line.unitPrice)} · ${date(slots[0].date)} to ${date(slots.at(-1).date)}</small>`
+              : line.category === "loan" ? `<small>Outstanding balance ${money.format(line.maximumAmount)}</small>` : "";
+            return `<div class="detail-row"><dt>${escapeHtml(line.name)}${schedule}</dt><dd>${money.format(line.amount)}</dd></div>`;
+          }).join("")}
+          <div class="detail-row"><dt><strong>Total cash allocated</strong></dt><dd><strong>${money.format(shown.allocated)}</strong></dd></div>
+        </dl><p class="muted">Posting is atomic: if one allocation fails, none of the products is credited.</p>`;
         submit.textContent = "Post split cash deposit";
         return;
       }
@@ -4107,20 +4620,130 @@
         .catch((error) => { if (error.code === "SPLIT_QUOTE_CHANGED") invalidate(); throw error; });
       if (!dialogCurrent() || !isCurrent()) return;
       byId("accountDialog").close();
-      await renderTreasurerCollections(`Split cash deposit posted · ${result.reference}`);
+      await renderTreasurerCollections(`Split cash deposit posted · ${displayReference(result.receiptNo || `RCT-${result.reference}`)}`);
     });
     const form = byId("accountDialog").querySelector("form");
     const preview = form.querySelector("[data-split-quote]");
     const submit = form.querySelector('[type="submit"]');
     const list = form.querySelector("[data-split-member-list]");
     const selection = form.querySelector("[data-split-member-selection]");
+    const receiptList = form.querySelector("[data-split-receipts]");
+    const productList = form.querySelector("[data-split-products]");
+    const totalStatus = form.querySelector("[data-split-total]");
     function invalidate() {
       quote = null;
       preview.replaceChildren();
       submit.textContent = "Preview allocation";
     }
-    form.elements.amount.addEventListener("input", invalidate);
-    form.elements.includeShare.addEventListener("change", invalidate);
+    function allocationBody() {
+      const amount = form.elements.amount.value.trim();
+      const received = moneyMinorUnits(amount);
+      if (received == null || received <= 0n) throw new Error("Enter a positive cash amount with up to two decimal places.");
+      const allocations = [];
+      let allocated = 0n;
+      productList.querySelectorAll("[data-split-allocation]").forEach((input) => {
+        const value = input.value.trim();
+        if (!value) return;
+        const minor = moneyMinorUnits(value);
+        if (minor == null || minor <= 0n) throw new Error(`Enter a valid amount for ${input.dataset.productName}.`);
+        const product = products.find((row) => row.target === input.dataset.splitAllocation);
+        if (product?.category === "loan") {
+          const repaymentError = loanRepaymentAmountError(value, product.maximumAmount);
+          if (repaymentError) throw new Error(`${product.name}: ${repaymentError}`);
+        }
+        allocations.push({ target: input.dataset.splitAllocation, amount: value });
+        allocated += minor;
+      });
+      if (!allocations.length) throw new Error("Allocate the cash to at least one product.");
+      if (allocated !== received) {
+        const difference = received > allocated ? received - allocated : allocated - received;
+        const direction = received > allocated ? "still unallocated" : "over-allocated";
+        throw new Error(`${money.format(Number(difference) / 100)} is ${direction}. Allocations must equal the cash received.`);
+      }
+      return { memberId, amount, includeShare: false, allocations };
+    }
+    function updateTotal() {
+      const received = moneyMinorUnits(form.elements.amount.value);
+      let allocated = 0n;
+      productList.querySelectorAll("[data-split-allocation]").forEach((input) => {
+        const value = moneyMinorUnits(input.value);
+        if (value != null && value > 0n) allocated += value;
+      });
+      if (received == null || received <= 0n) {
+        showMessage(totalStatus, "Enter the cash received, then distribute it among the products.");
+        return;
+      }
+      const difference = received - allocated;
+      const message = difference === 0n
+        ? `Fully allocated · ${money.format(Number(allocated) / 100)}`
+        : difference > 0n
+          ? `${money.format(Number(allocated) / 100)} allocated · ${money.format(Number(difference) / 100)} remaining`
+          : `${money.format(Number(allocated) / 100)} allocated · ${money.format(Number(-difference) / 100)} over`;
+      showMessage(totalStatus, message, difference === 0n ? "success" : difference < 0n ? "error" : "");
+    }
+    function renderProducts() {
+      productList.innerHTML = products.length ? products.map((product) => {
+        const rule = product.unavailableReason
+          || (product.category === "shares" && product.unitPrice != null
+            ? `Exact multiples of ${money.format(product.unitPrice)}; one share is dated per available day.`
+            : product.category === "loan" ? `Minimum ${money.format(Math.min(500, number(product.maximumAmount)))}; maximum ${money.format(product.maximumAmount)} demanded.`
+              : "Available for this cash receipt.");
+        return `<article class="meeting-card">
+          <label><span><strong>${escapeHtml(product.name)}</strong><small>${escapeHtml(label(product.category))} · ${escapeHtml(label(product.status))}</small></span>
+            <input type="number" min="${product.category === "loan" ? escapeHtml(Math.min(500, number(product.maximumAmount))) : "0.01"}" step="0.01" ${product.maximumAmount > 0 ? `max="${escapeHtml(product.maximumAmount)}"` : ""}
+              aria-label="${escapeHtml(product.name)} allocation (UGX)" data-product-name="${escapeHtml(product.name)}"
+              data-split-allocation="${escapeHtml(product.target)}"${product.eligible ? "" : " disabled"}></label>
+          <p class="muted">${escapeHtml(rule)}</p>
+        </article>`;
+      }).join("") : empty("No configured products are available for this member.");
+      productList.querySelectorAll("[data-split-allocation]").forEach((input) => input.addEventListener("input", () => {
+        invalidate();
+        updateTotal();
+      }));
+      updateTotal();
+    }
+    async function loadProducts() {
+      const revision = ++optionsRevision;
+      products = [];
+      productList.innerHTML = '<p class="loading">Loading all products…</p>';
+      invalidate();
+      try {
+        const result = await api(`${path}/options?${new URLSearchParams({ memberId })}`);
+        if (!form.isConnected || revision !== optionsRevision || !isCurrent()) return;
+        products = result.products ?? [];
+        renderProducts();
+      } catch (error) {
+        if (form.isConnected && revision === optionsRevision && isCurrent()) productList.innerHTML = empty(error.message);
+      }
+    }
+    async function loadReceipts() {
+      const revision = ++receiptsRevision;
+      receiptList.innerHTML = '<p class="loading">Loading recent receipts…</p>';
+      try {
+        const receipts = await api(`${path}/receipts?${new URLSearchParams({ memberId })}`);
+        if (!form.isConnected || revision !== receiptsRevision || !isCurrent()) return;
+        const canReverse = state.session?.permissionIds?.includes("transactions:create")
+          && state.session?.permissionIds?.includes("transactions:approve");
+        receiptList.innerHTML = receipts.length ? receipts.map((receipt, index) => `<article class="meeting-card">
+          <p><strong>${escapeHtml(displayReference(receipt.receiptNo || `RCT-${receipt.reference}`))}</strong> · ${money.format(number(receipt.amount))}</p>
+          <p class="muted">${escapeHtml(date(receipt.createdAt))} · ${escapeHtml(label(receipt.status))}
+            ${receipt.reversalReason ? ` · ${escapeHtml(receipt.reversalReason)}` : ""}</p>
+          ${canReverse && receipt.status === "posted"
+            ? `<button class="button ghost compact" type="button" data-reverse-split-receipt="${index}">Reverse full split receipt</button>` : ""}
+        </article>`).join("") : empty("No split cash receipts have been posted for this member.");
+        receiptList.querySelectorAll("[data-reverse-split-receipt]").forEach((button) => button.addEventListener("click", () => {
+          const receipt = receipts[Number(button.dataset.reverseSplitReceipt)];
+          openSplitCashReversal(receipt, selection.textContent, isCurrent,
+            (message) => renderTreasurerCollections(message));
+        }));
+      } catch (error) {
+        if (form.isConnected && revision === receiptsRevision && isCurrent()) receiptList.innerHTML = empty(error.message);
+      }
+    }
+    form.elements.amount.addEventListener("input", () => {
+      invalidate();
+      updateTotal();
+    });
     form.querySelector("[data-find-split-member]").addEventListener("click", async () => {
       const search = form.elements.search.value.trim();
       if (!search) return;
@@ -4137,7 +4760,8 @@
           memberId = member.id;
           selection.textContent = `${member.fullName} · ${member.membershipNo}`;
           list.replaceChildren();
-          invalidate();
+          void loadProducts();
+          void loadReceipts();
         }));
       } catch (error) {
         if (form.isConnected && request === searchRevision && isCurrent()) list.innerHTML = empty(error.message);
@@ -4214,7 +4838,10 @@
     }
   }
 
-  async function renderOperations(page = 0) {
+  async function renderOperations(page = 0, search = "", loanView = {}) {
+    if (state.kind === "staff" && state.currentView === "loans") {
+      return renderStaffLoanRegister(page, search, loanView);
+    }
     const request = ++operationsRequest;
     const { currentView: view, session, kind } = state;
     const content = byId("workspaceContent");
@@ -4235,40 +4862,290 @@
         return;
       }
       const loans = kind === "member" ? data.loans ?? [] : data.data ?? [];
-      content.innerHTML = renderLoanCards(loans);
-      if (kind === "staff" && cashRole("treasurer") && session.permissionIds?.includes("loans:create")) {
-        content.insertAdjacentHTML("afterbegin", '<div class="action-row"><button id="recordSignedLoan" class="button primary" type="button">Record signed paid loan</button></div><div id="loanCaptureFeedback" class="message" role="status" hidden></div>');
-        byId("recordSignedLoan").addEventListener("click", () => void openSignedTreasurerLoan(isCurrent));
-      }
-      for (const [label, target, allowed] of [["Previous page", page - 1, page > 0], ["Next page", page + 1, page + 1 < (data.page?.totalPages ?? 0)]]) {
-        if (kind !== "staff" || !allowed) continue;
-        const button = document.createElement("button");
-        button.className = "button ghost loan-page";
-        button.textContent = label;
-        button.addEventListener("click", () => renderOperations(target));
-        content.append(button);
-      }
+      content.innerHTML = renderLoanCards(loans, kind === "member");
+      if (kind === "member") wireMemberLoanHistory(content, isCurrent);
     } catch (error) {
       if (isCurrent()) content.innerHTML = `<p class="empty-state">${escapeHtml(error.status === 403 ? "Your role does not have access to this view." : error.message)}</p>`;
     }
   }
 
-  function renderLoanCards(loans) {
+  async function renderStaffLoanRegister(page = 0, search = "", view = {}) {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const isCurrent = () => request === operationsRequest && state.currentView === "loans"
+      && state.kind === "staff" && state.session === session;
+    const content = byId("workspaceContent");
+    const requestedPage = Math.max(0, Math.trunc(number(page)));
+    const allowedPageSizes = [20, 50, 100];
+    const allowedSorts = ["balance", "amount", "disbursedAt", "monthlyInstallment", "createdAt"];
+    const size = allowedPageSizes.includes(number(view.size)) ? number(view.size) : 20;
+    const sort = allowedSorts.includes(view.sort) ? view.sort : "balance";
+    const direction = ["asc", "desc"].includes(view.direction) ? view.direction : "desc";
+    const registerStatus = view.status === "closed" ? "closed" : "active";
+    const apiStatus = registerStatus === "closed" ? "paid" : "open";
+    const registerLabel = registerStatus === "closed" ? "closed" : "active";
+    const viewState = { size, sort, direction, status: registerStatus };
+    const params = new URLSearchParams({
+      status: apiStatus,
+      page: String(requestedPage),
+      size: String(size),
+      sort,
+      direction,
+    });
+    if (search) params.set("search", search);
+    content.innerHTML = `<p class="loading">Loading ${registerLabel} loans…</p>`;
+    try {
+      const [result, portfolio] = await Promise.all([
+        api(`/loans?${params}`, { keepEnvelope: true }),
+        registerStatus === "active" ? api("/loans/portfolio-summary").catch(() => null) : Promise.resolve(null),
+      ]);
+      if (!isCurrent()) return;
+      const loans = result.data ?? [];
+      const pageMeta = result.page ?? {};
+      const totalPages = Math.max(0, Math.trunc(number(pageMeta.totalPages)));
+      const currentPage = totalPages
+        ? Math.min(totalPages - 1, Math.max(0, Math.trunc(pageMeta.number == null ? requestedPage : number(pageMeta.number))))
+        : 0;
+      if (totalPages && requestedPage >= totalPages) {
+        return renderStaffLoanRegister(totalPages - 1, search, viewState);
+      }
+      const effectiveSize = Math.max(1, Math.trunc(number(pageMeta.size) || size));
+      const hasTotal = pageMeta.totalElements != null && Number.isFinite(Number(pageMeta.totalElements));
+      const totalElements = hasTotal ? Math.max(0, Math.trunc(number(pageMeta.totalElements))) : loans.length;
+      const firstLoan = loans.length ? currentPage * effectiveSize + 1 : 0;
+      const lastLoan = loans.length ? firstLoan + loans.length - 1 : 0;
+      const resultSummary = hasTotal
+        ? (loans.length
+            ? `${integer.format(firstLoan)}–${integer.format(lastLoan)} of ${integer.format(totalElements)} ${registerLabel} loans`
+            : `0 ${registerLabel} loans`)
+        : `${integer.format(loans.length)} ${registerLabel} loan${loans.length === 1 ? "" : "s"} on this page`;
+      const pageSummary = totalPages
+        ? `Page ${integer.format(currentPage + 1)} of ${integer.format(totalPages)}`
+        : "No pages";
+      const selected = (value, current) => value === current ? " selected" : "";
+      const formatLoanDate = (value) => {
+        if (!value) return "—";
+        const raw = String(value);
+        const parsed = new Date(/^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T12:00:00Z` : raw);
+        return Number.isNaN(parsed.getTime()) ? raw : new Intl.DateTimeFormat("en-UG", {
+          day: "numeric", month: "short", year: "numeric", timeZone: "Africa/Kampala",
+        }).format(parsed);
+      };
+      const detail = (name, value) => `<div class="detail-row"><dt>${escapeHtml(name)}</dt><dd>${escapeHtml(value)}</dd></div>`;
+      const loanRow = (loan) => {
+        const principal = number(loan.amount ?? loan.principal);
+        const balance = number(loan.balance ?? loan.outstanding);
+        const totalPayable = number(loan.totalPayable) || principal;
+        const paid = Math.max(number(loan.repaymentTotal), Math.max(0, totalPayable - balance));
+        const progress = totalPayable > 0 ? Math.min(100, Math.max(0, Math.round((paid / totalPayable) * 100))) : 0;
+        const arrears = number(loan.arrearsAmount);
+        const status = String(loan.status || "active").toLowerCase();
+        const memberName = loan.memberName || loan.memberId || "Member unavailable";
+        const memberReference = [loanCode(loan), loan.membershipNo, loan.product].filter(Boolean).join(" · ");
+        const interest = number(loan.interestAmount);
+        const rate = number(loan.interestRate);
+        const interestLabel = rate ? `${money.format(interest)} (${rate}%)` : money.format(interest);
+        const instalments = loan.scheduledInstallments
+          ? `${integer.format(number(loan.paidInstallments))} of ${integer.format(number(loan.scheduledInstallments))} paid`
+          : "Schedule not generated";
+        const arrearsLabel = arrears > 0
+          ? `${money.format(arrears)}${number(loan.oldestArrearsDays) ? ` · ${integer.format(number(loan.oldestArrearsDays))} days` : ""}`
+          : "None";
+        const dueOrClosedDate = registerStatus === "closed"
+          ? formatLoanDate(loan.updatedAt || loan.disbursedAt)
+          : formatLoanDate(loan.nextDueDate);
+        return `<tr>
+          <td data-label="Member"><span class="loan-member-cell"><strong>${escapeHtml(memberName)}</strong>
+            <small>${escapeHtml(memberReference || "Membership number unavailable")}</small></span></td>
+          <td data-label="Loan principal"><strong>${escapeHtml(money.format(principal))}</strong></td>
+          <td data-label="Paid"><strong>${escapeHtml(money.format(paid))}</strong>
+            <progress max="100" value="${progress}" aria-label="${escapeHtml(`Repayment progress for ${memberName}`)}">${progress}%</progress></td>
+          <td data-label="Balance"><strong>${escapeHtml(money.format(balance))}</strong></td>
+          <td data-label="Monthly instalment">${escapeHtml(money.format(number(loan.monthlyInstallment)))}</td>
+          <td data-label="${registerStatus === "closed" ? "Closed on" : "Next due"}"><strong>${escapeHtml(dueOrClosedDate)}</strong>
+            ${registerStatus === "active" && arrears > 0 ? `<small class="loan-arrears">${escapeHtml(`${money.format(arrears)} in arrears`)}</small>` : ""}</td>
+          <td data-label="Status"><span class="pill ${status === "overdue" ? "warning" : "active"}">${escapeHtml(label(status))}</span></td>
+          <td data-label="More"><details class="loan-register-details"><summary>Details</summary>
+            <dl class="detail-list loan-details">
+              ${detail("Product", loan.product || "—")}
+              ${detail("Loan code", loanCode(loan))}
+              ${detail("Total payable", money.format(totalPayable))}
+              ${detail("Interest", interestLabel)}
+              ${detail("Charges", money.format(number(loan.chargeFee)))}
+              ${detail("Repayment term", loan.repaymentMonths ? `${integer.format(number(loan.repaymentMonths))} months` : "—")}
+              ${detail("Instalments", instalments)}
+              ${detail("Arrears", arrearsLabel)}
+              ${detail("Disbursed", formatLoanDate(loan.disbursedAt))}
+              ${registerStatus === "closed" ? detail("Closed", formatLoanDate(loan.updatedAt)) : ""}
+              ${detail("Purpose", loan.purpose || "—")}
+              ${detail("Channel", label(loan.channel))}
+            </dl></details></td>
+        </tr>`;
+      };
+      const canRecord = cashRole("treasurer") && session.permissionIds?.includes("loans:create");
+      const portfolioCards = registerStatus === "closed"
+        ? `<section class="metric-grid loan-portfolio-metrics" aria-label="Closed loan register summary">
+          <article class="metric-card"><span>Closed loans</span><strong>${integer.format(totalElements)}</strong><small>Fully repaid loan accounts</small></article>
+        </section>`
+        : portfolio ? `<section class="metric-grid loan-portfolio-metrics" aria-label="Active loan portfolio summary">
+        <article class="metric-card"><span>Active loans</span><strong>${integer.format(number(portfolio.openCount))}</strong><small>Loans with an open balance</small></article>
+        <article class="metric-card"><span>Principal issued</span><strong>${escapeHtml(money.format(number(portfolio.disbursedOpen)))}</strong><small>Original principal for active loans</small></article>
+        <article class="metric-card metric-balance"><span>Outstanding balance</span><strong>${escapeHtml(money.format(number(portfolio.outstandingOpen)))}</strong><small>Still expected from members</small></article>
+        <article class="metric-card"><span>Loans in arrears</span><strong>${integer.format(number(portfolio.arrearsCount))}</strong><small>${escapeHtml(money.format(number(portfolio.arrearsAmount)))} overdue</small></article>
+      </section>` : '<p class="message warning">Portfolio totals are temporarily unavailable. The active loans remain available below.</p>';
+      content.innerHTML = `${portfolioCards}<article class="content-card wide loan-register-card">
+        <div class="card-heading"><div><h2>Loan register</h2><p class="muted">${registerStatus === "closed"
+          ? "Fully repaid member loans." : "Members with active or overdue loan balances."}</p></div>
+          ${canRecord ? '<button id="recordSignedLoan" class="button primary" type="button">Record signed paid loan</button>' : ""}</div>
+        <div id="loanCaptureFeedback" class="message" role="status" hidden></div>
+        <form id="staffLoanSearch" class="loan-register-controls">
+          <label><span>Find a loan</span><input name="search" type="search" value="${escapeHtml(search)}" placeholder="Member name, number or product"></label>
+          <label><span>Loan status</span><select id="staffLoanStatus" name="status">
+            <option value="active"${selected("active", registerStatus)}>Active loans</option>
+            <option value="closed"${selected("closed", registerStatus)}>Closed loans</option>
+          </select></label>
+          <label><span>Sort by</span><select name="sort">
+            <option value="balance"${selected("balance", sort)}>Outstanding balance</option>
+            <option value="amount"${selected("amount", sort)}>Loan principal</option>
+            <option value="disbursedAt"${selected("disbursedAt", sort)}>Disbursement date</option>
+            <option value="monthlyInstallment"${selected("monthlyInstallment", sort)}>Monthly instalment</option>
+            <option value="createdAt"${selected("createdAt", sort)}>Date recorded</option>
+          </select></label>
+          <label><span>Order</span><select name="direction">
+            <option value="desc"${selected("desc", direction)}>Highest or newest first</option>
+            <option value="asc"${selected("asc", direction)}>Lowest or oldest first</option>
+          </select></label>
+          <label><span>Loans per page</span><select name="size">
+            ${allowedPageSizes.map((value) => `<option value="${value}"${value === size ? " selected" : ""}>${value}</option>`).join("")}
+          </select></label>
+          <button class="button ghost" type="submit">Search</button>
+        </form>
+        <div class="loan-register-summary" role="status" aria-live="polite"><strong>${resultSummary}</strong><span>${pageSummary}</span></div>
+        ${loans.length ? `<div class="table-wrap"><table class="active-loan-table" aria-label="Members with ${registerLabel} loans">
+          <thead><tr><th scope="col">Member</th><th scope="col">Loan principal</th><th scope="col">Paid</th><th scope="col">Balance</th>
+            <th scope="col">Monthly instalment</th><th scope="col">${registerStatus === "closed" ? "Closed on" : "Next due"}</th><th scope="col">Status</th><th scope="col">More</th></tr></thead>
+          <tbody>${loans.map(loanRow).join("")}</tbody></table></div>` : empty(`No ${registerLabel} loans to display.`)}
+        ${totalPages > 1 ? `<nav class="loan-register-pager" aria-label="${label(registerStatus)} loan register pages">
+          <div class="loan-register-page-buttons">
+            <button id="firstStaffLoans" class="button ghost compact" type="button"${currentPage === 0 ? " disabled" : ""}>First page</button>
+            <button id="previousStaffLoans" class="button ghost compact" type="button"${currentPage === 0 ? " disabled" : ""}>Previous page</button>
+            <button id="nextStaffLoans" class="button ghost compact" type="button"${currentPage + 1 >= totalPages ? " disabled" : ""}>Next page</button>
+            <button id="lastStaffLoans" class="button ghost compact" type="button"${currentPage + 1 >= totalPages ? " disabled" : ""}>Last page</button>
+          </div>
+          <form id="staffLoanPageJump" class="loan-page-jump">
+            <label><span>Go to page</span><input name="page" type="number" min="1" max="${totalPages}" value="${currentPage + 1}" inputmode="numeric" required></label>
+            <button class="button ghost compact" type="submit">Go</button>
+          </form>
+        </nav>` : ""}</article>`;
+      byId("staffLoanSearch").addEventListener("submit", (event) => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        void renderStaffLoanRegister(0, String(data.get("search") ?? "").trim(), {
+          size: number(data.get("size")),
+          sort: String(data.get("sort") ?? ""),
+          direction: String(data.get("direction") ?? ""),
+          status: String(data.get("status") ?? "active"),
+        });
+      });
+      byId("staffLoanStatus")?.addEventListener("change", (event) => {
+        const data = new FormData(event.currentTarget.form);
+        void renderStaffLoanRegister(0, String(data.get("search") ?? "").trim(), {
+          size: number(data.get("size")),
+          sort: String(data.get("sort") ?? ""),
+          direction: String(data.get("direction") ?? ""),
+          status: String(data.get("status") ?? "active"),
+        });
+      });
+      byId("firstStaffLoans")?.addEventListener("click", () => void renderStaffLoanRegister(0, search, viewState));
+      byId("previousStaffLoans")?.addEventListener("click", () => void renderStaffLoanRegister(currentPage - 1, search, viewState));
+      byId("nextStaffLoans")?.addEventListener("click", () => void renderStaffLoanRegister(currentPage + 1, search, viewState));
+      byId("lastStaffLoans")?.addEventListener("click", () => void renderStaffLoanRegister(totalPages - 1, search, viewState));
+      byId("staffLoanPageJump")?.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const target = Math.min(totalPages, Math.max(1, Math.trunc(number(new FormData(event.currentTarget).get("page"))))) - 1;
+        void renderStaffLoanRegister(target, search, viewState);
+      });
+      byId("recordSignedLoan")?.addEventListener("click", () => void openSignedTreasurerLoan(isCurrent));
+    } catch (error) {
+      if (isCurrent()) {
+        const message = error.status === 403 ? `Your role does not have access to ${registerLabel} loans.` : error.message;
+        content.innerHTML = `<article class="content-card"><h2>Loan register unavailable</h2>
+          <p class="message error">${escapeHtml(message)}</p><button id="retryStaffLoans" class="button ghost" type="button">Retry</button></article>`;
+        byId("retryStaffLoans")?.addEventListener("click", () => void renderStaffLoanRegister(requestedPage, search, viewState));
+      }
+    }
+  }
+
+  function renderLoanCards(loans, memberView = false) {
     const field = (name, value) => `<div class="detail-row"><dt>${name}</dt><dd>${escapeHtml(value)}</dd></div>`;
     const formatter = new Intl.DateTimeFormat("en-UG", { day: "numeric", month: "short", year: "numeric", timeZone: "Africa/Kampala" });
     return loans.length ? `<div class="content-grid loan-grid">${loans.map((loan) => {
       const loanDate = loan.disbursedAt || loan.createdAt;
       const parsed = new Date(loanDate);
       const formatted = loanDate && !Number.isNaN(parsed.getTime()) ? formatter.format(parsed) : "—";
-      return `<article class="content-card"><div class="card-heading"><h2>${escapeHtml(loan.product ?? "Loan")}</h2><span class="pill">${escapeHtml(loan.status ?? "")}</span></div>
-        <dl class="detail-list loan-details">${field(loan.disbursedAt ? "Disbursed on" : "Recorded on", formatted)}
+      return `<article class="content-card"><div class="card-heading"><div><h2>${escapeHtml(loan.product ?? "Loan")}</h2><small>${escapeHtml(loanCode(loan))}</small></div><span class="pill">${escapeHtml(loan.status ?? "")}</span></div>
+        <dl class="detail-list loan-details">${field("Loan code", loanCode(loan))}${field(loan.disbursedAt ? "Disbursed on" : "Recorded on", formatted)}
           ${field("Loan amount", money.format(loan.amount ?? loan.principal ?? 0))}
-          ${field("Balance", money.format(loan.balance ?? loan.outstanding ?? loan.loanBalance ?? 0))}</dl></article>`;
+          ${field("Balance", money.format(loan.balance ?? loan.outstanding ?? loan.loanBalance ?? 0))}</dl>
+        ${memberView ? `<button class="button ghost" type="button" data-member-loan-history="${escapeHtml(loan.id)}">View payment history</button>
+          <div data-member-loan-history-panel="${escapeHtml(loan.id)}" aria-live="polite" hidden></div>` : ""}</article>`;
     }).join("")}</div>` : '<p class="empty-state">No loans to display.</p>';
   }
 
-  function openSignedTreasurerLoan(isCurrent) {
+  function wireMemberLoanHistory(container, isCurrent) {
+    container.querySelectorAll("[data-member-loan-history]").forEach((button) => button.addEventListener("click", async () => {
+      const loanId = button.dataset.memberLoanHistory;
+      const panel = container.querySelector(`[data-member-loan-history-panel="${CSS.escape(loanId)}"]`);
+      if (!panel) return;
+      if (panel.dataset.loaded === "true") {
+        panel.hidden = !panel.hidden;
+        button.textContent = panel.hidden ? "View payment history" : "Hide payment history";
+        return;
+      }
+      panel.hidden = false;
+      panel.innerHTML = '<p class="loading">Loading payment history…</p>';
+      button.disabled = true;
+      try {
+        const rows = await api(`/member-auth/loans/${encodeURIComponent(loanId)}/repayments`);
+        if (!isCurrent() || !panel.isConnected) return;
+        const field = (name, value) => `<div class="detail-row"><dt>${name}</dt><dd>${escapeHtml(value)}</dd></div>`;
+        panel.innerHTML = rows.length ? `<div class="statement-list">${rows.map((row) => {
+          const reversal = Boolean(row.originalRepaymentId);
+          const reversed = !reversal && Boolean(row.reversalReference);
+          const status = reversal ? "Reversal posted" : reversed ? "Reversed" : "Posted";
+          const amount = `${reversal ? "−" : "+"}${money.format(number(row.amount))}`;
+          return `<details class="statement-entry"><summary><span><strong>${escapeHtml(status)}</strong><small>${escapeHtml(date(row.paidAt))}</small></span>
+            <span class="statement-amount"><strong>${escapeHtml(amount)}</strong><small>${escapeHtml(label(row.channel))}</small></span></summary>
+            <dl class="detail-list loan-details">${field("Reference", displayReference(row.reference) || "—")}${field("Status", status)}
+              ${row.reversalReference ? field("Reversed by", displayReference(row.reversalReference)) : ""}
+              ${row.originalRepaymentId ? field("Original repayment", row.originalRepaymentId) : ""}
+              ${row.reversalReason ? field("Reversal reason", row.reversalReason) : ""}
+              ${row.narration ? field("Description", row.narration) : ""}</dl></details>`;
+        }).join("")}</div>` : '<p class="empty-state">No posted repayments yet.</p>';
+        panel.dataset.loaded = "true";
+        button.textContent = "Hide payment history";
+      } catch (error) {
+        if (isCurrent() && panel.isConnected) panel.textContent = error.message;
+      } finally {
+        if (button.isConnected) button.disabled = false;
+      }
+    }));
+  }
+
+  async function openSignedTreasurerLoan(isCurrent) {
     if (!isCurrent()) return;
+    let loanProducts;
+    try {
+      loanProducts = await api("/loans/products");
+    } catch (error) {
+      if (isCurrent()) showMessage(byId("loanCaptureFeedback"), `Could not load loan products. ${error.message}`, "error");
+      return;
+    }
+    if (!isCurrent()) return;
+    if (!Array.isArray(loanProducts) || !loanProducts.length) {
+      showMessage(byId("loanCaptureFeedback"), "No active loan product is available. Ask the Chairperson to add one under Settings, Loan products.", "error");
+      return;
+    }
     let borrower = null;
     const guarantors = new Map();
     const searchFields = (kind, title) => `
@@ -4280,7 +5157,8 @@
     showAccountDialog("Record signed paid loan", `
       ${searchFields("borrower", "Search borrower")}
       <div id="signedLoanBorrower" aria-live="polite"></div>
-      <label><span>Loan product</span><select name="product"><option>Development Loan</option><option>Emergency Loan</option><option>Agriculture Loan</option><option>School Fees Loan</option></select></label>
+      <label><span>Loan product</span><select name="product">${loanProducts.map((product) =>
+        `<option value="${escapeHtml(product.id)}">${escapeHtml(product.name)}</option>`).join("")}</select></label>
       <label><span>Amount (UGX)</span><input type="number" name="amount" min="0.01" step="0.01" required></label>
       <label><span>Repayment months</span><input type="number" name="repaymentMonths" min="1" step="1" required></label>
       <label><span>Loan purpose</span><input name="purpose" required></label>
@@ -4469,13 +5347,28 @@
     const purchases = new Map();
     for (const row of shares.purchaseDays ?? []) {
       const day = Number(row.date.slice(8));
-      const counts = purchases.get(day) ?? { posted: 0, reversed: 0 };
+      const counts = purchases.get(day) ?? { posted: 0, reversed: 0, scheduled: 0, opening: 0 };
       counts[row.reversed ? "reversed" : "posted"]++;
+      purchases.set(day, counts);
+    }
+    for (const row of shares.scheduledDays ?? []) {
+      const day = Number(row.date.slice(8));
+      const counts = purchases.get(day) ?? { posted: 0, reversed: 0, scheduled: 0, opening: 0 };
+      counts.scheduled++;
+      purchases.set(day, counts);
+    }
+    for (const row of shares.openingDays ?? []) {
+      const day = Number(row.date.slice(8));
+      const counts = purchases.get(day) ?? { posted: 0, reversed: 0, scheduled: 0, opening: 0 };
+      counts.opening++;
       purchases.set(day, counts);
     }
     return `<section class="share-calendar">
       <h3>Daily share calendar</h3>
-      <p class="share-calendar-legend"><span><strong>✓</strong> Posted share</span><span><strong>−</strong> Reversed share</span></p>
+      <p class="share-calendar-legend"><span class="posted"><strong>✓</strong> Posted share</span>
+        <span class="opening"><strong>✓</strong> Dated opening share</span>
+        <span class="scheduled"><strong>○</strong> Scheduled share</span>
+        <span class="reversed"><strong>−</strong> Reversed share</span></p>
       <table aria-label="Daily share calendar for ${escapeHtml(period)}">
         <thead><tr>${["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) => `<th scope="col">${day}</th>`).join("")}</tr></thead>
         <tbody>${Array.from({ length: Math.ceil((offset + days) / 7) }, (_, week) => `<tr>${
@@ -4483,11 +5376,16 @@
             const day = week * 7 + dayOfWeek - offset + 1;
             if (day < 1 || day > days) return '<td class="share-calendar-blank"></td>';
             const purchase = purchases.get(day);
-            const mark = purchase ? `<span class="share-calendar-mark${purchase.posted + purchase.reversed > 1 ? " share-calendar-multiple" : ""}">
+            const mark = purchase ? `<span class="share-calendar-mark${purchase.posted + purchase.reversed + purchase.scheduled + purchase.opening > 1 ? " share-calendar-multiple" : ""}">
               ${purchase.posted ? `<span role="img" aria-label="Posted share purchase">${purchase.posted === 1 ? "✓" : `✓×${purchase.posted}`}</span>` : ""}
+              ${purchase.opening ? `<span role="img" aria-label="Dated opening share">${purchase.opening === 1 ? "✓" : `✓×${purchase.opening}`}</span>` : ""}
+              ${purchase.scheduled ? `<span role="img" aria-label="Scheduled share purchase">${purchase.scheduled === 1 ? "○" : `○×${purchase.scheduled}`}</span>` : ""}
               ${purchase.reversed ? `<span role="img" aria-label="Reversed share purchase">${purchase.reversed === 1 ? "−" : `−×${purchase.reversed}`}</span>` : ""}
             </span>` : "";
-            return `<td${purchase ? ` class="${purchase.posted ? "share-calendar-bought" : "share-calendar-reversed"}"` : ""}>
+            const state = purchase ? purchase.posted ? "share-calendar-bought"
+              : purchase.opening ? "share-calendar-opening"
+                : purchase.reversed ? "share-calendar-reversed" : "share-calendar-scheduled" : "";
+            return `<td${state ? ` class="${state}"` : ""}>
               <time datetime="${escapeHtml(shares.month)}-${String(day).padStart(2, "0")}">${day}</time>${mark}</td>`;
           }).join("")}</tr>`).join("")}</tbody>
       </table>
@@ -4505,23 +5403,28 @@
       if (!host.isConnected) return;
       const currency = new Intl.NumberFormat("en-UG", { style: "currency", currency: "UGX", maximumFractionDigits: 2 });
       const amount = (value) => currency.format(value);
-      const period = new Intl.DateTimeFormat("en-UG", { month: "long", year: "numeric", timeZone: "UTC" })
-        .format(new Date(`${shares.month}-01T00:00:00Z`));
-      const entries = [...shares.entries].reverse();
+      const periodFormatter = new Intl.DateTimeFormat("en-UG", { month: "long", year: "numeric", timeZone: "UTC" });
+      const monthName = (value) => periodFormatter.format(new Date(`${value}-01T00:00:00Z`));
+      const period = monthName(shares.month);
+      const entries = [
+        ...(shares.entries ?? []).map((entry) => ({ ...entry, opening: false })),
+        ...(shares.openingDays ?? []).map((entry) => ({ ...entry, units: 1, opening: true })),
+      ].sort((left, right) => left.date.localeCompare(right.date) || String(left.reference).localeCompare(String(right.reference)));
       const products = path === "/member-auth/share-register" ? (shares.products ?? []) : [];
       const hasUnverifiedOpening = number(shares.legacyValue) > 0;
-      const mark = (show, reversal = false) => show
+      const mark = (show, reversal = false, opening = false) => show
         ? `<span class="share-passbook-slot share-passbook-mark${reversal ? " reversal" : ""}" role="img"
-          aria-label="${reversal ? "One share reversed" : "One share bought"}">${reversal ? "−" : "✓"}</span>`
+          aria-label="${reversal ? "One share reversed" : opening ? "One opening share dated" : "One share bought"}">${reversal ? "−" : "✓"}</span>`
         : '<span class="share-passbook-slot" aria-hidden="true"></span>';
       const totals = [
         [hasUnverifiedOpening ? "Starting recorded shares" : "Starting number of shares", shares.openingShares],
+        ...(number(shares.openingDated) ? [["Opening shares dated this period", shares.openingDated]] : []),
         ["Shares bought this period", shares.bought],
         ["Shares reversed this period", shares.reversed],
         [hasUnverifiedOpening ? "Recorded shares carried forward" : "Net shares carried forward", shares.closingShares],
       ];
-      const openingShares = Math.max(0, number(shares.openingShares));
-      const openingPageSize = 50;
+      const calendarMonths = [...new Set(shares.calendarMonths ?? [])]
+        .filter((value) => /^\d{4}-(0[1-9]|1[0-2])$/.test(value));
       host.innerHTML = `<div class="share-passbook">
         <header class="share-passbook-heading">
           <div><h2>Share Register</h2><p>${escapeHtml(period)}</p></div>
@@ -4541,16 +5444,12 @@
           <label><span>Register period</span><input type="month" name="month" required value="${escapeHtml(shares.month)}"></label>
           <button class="button ghost compact" type="submit">View period</button>
         </form>
-        ${openingShares ? `<section class="share-opening" aria-label="Opening shares">
-          <h3>Opening shares</h3>
-          <p>${integer.format(openingShares)} carried forward into ${escapeHtml(period)}. Each box represents one share.</p>
-          <div class="share-opening-grid" aria-hidden="true"></div>
-          ${openingShares > openingPageSize ? `<div class="share-opening-controls">
-            <button class="button ghost compact" type="button" data-opening-page="-1">Previous boxes</button>
-            <span aria-live="polite"></span>
-            <button class="button ghost compact" type="button" data-opening-page="1">Next boxes</button>
-          </div>` : ""}
-        </section>` : ""}
+        ${calendarMonths.length ? `<nav class="share-calendar-months" aria-label="Months containing share dates">
+          <strong>Months containing share dates</strong>
+          <div>${calendarMonths.map((value) => `<button class="button ghost compact" type="button"
+            data-share-month="${escapeHtml(value)}"${value === shares.month ? ' aria-current="page" disabled' : ""}>
+            ${escapeHtml(monthName(value))}</button>`).join("")}</div>
+        </nav>` : ""}
         ${renderShareCalendar(shares, period)}
         <table class="share-passbook-grid" aria-label="Share movements for ${escapeHtml(period)}">
           <colgroup><col class="share-passbook-date-col"><col class="share-passbook-tick-col">
@@ -4559,36 +5458,22 @@
             <th scope="col">Reversed</th><th scope="col">Value</th></tr></thead>
           <tbody>${entries.length ? entries.map((entry) => `<tr>
             <th scope="row"><time datetime="${escapeHtml(entry.date)}">${escapeHtml(date(entry.date))}</time>
-              <small>${escapeHtml([!shares.productCode && entry.productName, entry.reference].filter(Boolean).join(" · "))}</small></th>
-            <td>${mark(entry.units > 0)}</td><td>${mark(entry.units < 0, true)}</td><td>${amount(entry.amount)}</td>
+              <small>${escapeHtml([!shares.productCode && entry.productName, entry.reference,
+                entry.opening ? `Opening ${entry.sequence} of ${entry.total}` : ""].filter(Boolean).join(" · "))}</small></th>
+            <td>${mark(entry.units > 0, false, entry.opening)}</td><td>${mark(entry.units < 0, true)}</td><td>${amount(entry.amount)}</td>
           </tr>`).join("") : '<tr><td class="share-passbook-empty" colspan="4">No share movements this month.</td></tr>'}</tbody>
           <tfoot>${totals.map(([name, value]) => `<tr><th scope="row" colspan="3">${name}</th>
             <td>${integer.format(value)}</td></tr>`).join("")}</tfoot>
         </table>
       </div>`;
-      if (openingShares) {
-        const grid = host.querySelector(".share-opening-grid");
-        const controls = host.querySelector(".share-opening-controls");
-        let offset = 0;
-        const showOpeningBoxes = () => {
-          const end = Math.min(offset + openingPageSize, openingShares);
-          grid.innerHTML = '<span class="share-passbook-slot share-passbook-mark">✓</span>'.repeat(end - offset);
-          if (controls) {
-            controls.querySelector("span").textContent = `${integer.format(offset + 1)}–${integer.format(end)} of ${integer.format(openingShares)}`;
-            controls.firstElementChild.disabled = offset === 0;
-            controls.lastElementChild.disabled = end === openingShares;
-          }
-        };
-        controls?.querySelectorAll("button").forEach((button) => button.addEventListener("click", () => {
-          offset += Number(button.dataset.openingPage) * openingPageSize;
-          showOpeningBoxes();
-        }));
-        showOpeningBoxes();
-      }
       const form = host.querySelector("form");
       const apply = () => void renderShareRegister(host, {
         path, month: form.elements.month.value, product: form.elements.product?.value || "",
       });
+      host.querySelectorAll("[data-share-month]").forEach((button) => button.addEventListener("click", () => {
+        form.elements.month.value = button.dataset.shareMonth;
+        apply();
+      }));
       form.elements.product?.addEventListener("change", apply);
       form.addEventListener("submit", (event) => {
         event.preventDefault();
@@ -4866,6 +5751,43 @@
       </details>`).join("")}</div>`;
   }
 
+  async function renderTreasurerOverview(content) {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const current = () => request === operationsRequest && state.currentView === "overview"
+      && state.session === session && cashRole("treasurer");
+    content.innerHTML = '<p class="loading">Loading SACCO totals…</p>';
+    try {
+      const summary = await api("/treasurer-overview");
+      if (!current()) return;
+      const genderParts = [
+        `Male ${integer.format(number(summary.maleMembers))}`,
+        `Female ${integer.format(number(summary.femaleMembers))}`,
+      ];
+      if (number(summary.genderNotSpecified) > 0) {
+        genderParts.push(`Not specified ${integer.format(number(summary.genderNotSpecified))}`);
+      }
+      content.innerHTML = `<section class="metric-grid treasurer-overview-metrics" aria-label="SACCO financial overview">
+        ${metric("Total savings", money.format(number(summary.totalSavings)), "All registered member savings")}
+        ${metric("Total shares", money.format(number(summary.totalShares)), "All registered member shares")}
+        ${metric("Total welfare", money.format(number(summary.totalWelfare)), "All registered member welfare funds")}
+        ${metric("Members", integer.format(number(summary.totalMembers)), genderParts.join(" · "))}
+        ${metric("Loan balance", money.format(number(summary.loanBalance)), "Outstanding active and overdue loans")}
+        ${metric("Platform amount due", money.format(number(summary.platformAmountDue)), "Amount currently demanded from the SACCO")}
+      </section><div class="content-grid"><article class="content-card wide"><div class="card-heading"><div>
+        <h2>Your SACCO subscription</h2><p class="muted">Review access, capacity and the platform amount due.</p>
+        </div><span class="pill active">Live</span></div>${subscriptionTable(state.subscriptions.slice(0, 8))}
+        <div class="action-row"><button class="button primary" data-action="view-subscriptions">Manage subscriptions</button>
+        <button class="button ghost" data-action="view-sms">Buy SMS credits</button></div></article></div>`;
+    } catch (error) {
+      if (!current()) return;
+      content.innerHTML = `<article class="content-card"><h2>Treasurer overview unavailable</h2>
+        <p class="message error">${escapeHtml(error.message)}</p>
+        <button id="retryTreasurerOverview" class="button ghost" type="button">Retry</button></article>`;
+      byId("retryTreasurerOverview")?.addEventListener("click", () => void renderTreasurerOverview(content));
+    }
+  }
+
   function renderStaffView() {
     if (state.currentView === "subscriptions") return renderStaffSubscriptions();
     if (state.currentView === "sms") return renderStaffSms();
@@ -5017,7 +5939,7 @@
   function metric(name, value, note) {
     const icon = state.kind === "member" && state.currentView === "overview"
       ? portalIcon({ Subscription: "meetings", "Balance due": "wallet", "SMS credits": "sms" }[name]) : "";
-    return `<article class="metric-card${name === "Balance due" ? " metric-balance" : ""}">${icon}<span>${name}</span><strong>${value}</strong><small>${note}</small></article>`;
+    return `<article class="metric-card${["Balance due", "Platform amount due"].includes(name) ? " metric-balance" : ""}">${icon}<span>${name}</span><strong>${value}</strong><small>${note}</small></article>`;
   }
 
   function portalIcon(name) {
@@ -5058,6 +5980,59 @@
   function statusPill(status) { const value = String(status || "pending").toLowerCase(); const tone = ["active", "trial"].includes(value) ? "active" : ["expired", "pending_payment", "expiring", "grace"].includes(value) ? "warning" : ""; return `<span class="pill ${tone}">${escapeHtml(label(value))}</span>`; }
   function empty(message) { return `<div class="empty-state">${escapeHtml(message)}</div>`; }
   function number(value) { const parsed = Number(value); return Number.isFinite(parsed) ? parsed : 0; }
+  function loanCode(loan) {
+    const supplied = String(loan?.applicationNo || "").trim();
+    if (supplied) return supplied;
+    const source = String(loan?.id || "").replace(/^loan[_-]?/i, "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (!source) return "LN-UNKNOWN";
+    return `LN-${source.length <= 10 ? source : `${source.slice(0, 5)}${source.slice(-5)}`}`;
+  }
+  function displayReference(value) {
+    const reference = String(value || "").trim();
+    if (!reference) return reference;
+    if (reference.startsWith("RCT-")) return `RCT-${displayReference(reference.slice(4))}`;
+    if (/^loan-payout-loan_/i.test(reference)) return loanCode({ id: reference.slice("loan-payout-".length) });
+    if (/^loan_/i.test(reference)) return loanCode({ id: reference });
+    const legacyRepayment = reference.match(/^[A-Z0-9]{2,16}-LR-([A-F0-9]{10})$/i);
+    if (legacyRepayment) return `LR-${legacyRepayment[1].toUpperCase()}`;
+    const legacySplit = reference.match(/^SPLIT-([A-F0-9]{16,32})(.*)$/i);
+    if (!legacySplit) return reference;
+    const token = legacySplit[1].toUpperCase();
+    return `SPL-${token.slice(0, 5)}${token.slice(-5)}${legacySplit[2].toUpperCase()}`;
+  }
+  function shortReference(prefix) {
+    const alphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+    const token = [];
+    const unbiasedLimit = Math.floor(256 / alphabet.length) * alphabet.length;
+    while (token.length < 10) {
+      const bytes = crypto.getRandomValues(new Uint8Array((10 - token.length) * 2));
+      for (const byte of bytes) {
+        if (byte >= unbiasedLimit) continue;
+        token.push(alphabet[byte % alphabet.length]);
+        if (token.length === 10) break;
+      }
+    }
+    return `${prefix}-${token.join("")}`;
+  }
+  function moneyMinorUnits(value) {
+    const match = /^(\d{1,16})(?:\.(\d{1,2}))?$/.exec(String(value ?? "").trim());
+    if (!match) return null;
+    return BigInt(match[1]) * 100n + BigInt((match[2] ?? "").padEnd(2, "0"));
+  }
+  function loanRepaymentAmountError(value, outstandingBalance) {
+    const payment = moneyMinorUnits(value);
+    const demanded = moneyMinorUnits(outstandingBalance);
+    if (payment == null || payment <= 0n) return "Enter a positive loan repayment with up to two decimal places.";
+    if (demanded == null || demanded <= 0n) return "This loan has no outstanding balance to repay.";
+    if (payment > demanded) return `Loan payment cannot exceed the demanded balance of ${money.format(Number(demanded) / 100)}.`;
+    const minimum = demanded < 50000n ? demanded : 50000n;
+    if (payment < minimum) {
+      return demanded < 50000n
+        ? `Pay the exact final balance of ${money.format(Number(demanded) / 100)}.`
+        : "Loan payment must be at least UGX 500.";
+    }
+    return "";
+  }
   function positiveInteger(value) { const parsed = Number.parseInt(String(value || "").replaceAll(",", ""), 10); return Number.isFinite(parsed) && parsed > 0 ? parsed : null; }
   function label(value) { return String(value || "-").replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase()); }
   function webDeviceLabel() {

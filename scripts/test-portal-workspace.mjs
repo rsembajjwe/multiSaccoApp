@@ -110,15 +110,20 @@ try {
     }
     if (pathname.endsWith("/group-registrations/name-availability")) {
       groupRegistrationRequests += 1;
-      assert.equal(searchParams.get("name"), "Fixture Community Group");
-      return route.fulfill({ json: { data: { available: true } } });
+      const name = searchParams.get("name");
+      assert.ok(["Existing Community SACCO", "Fixture Community Group"].includes(name));
+      return route.fulfill({ json: { data: { available: name === "Fixture Community Group" } } });
     }
     if (pathname.endsWith("/group-registrations")) {
       groupRegistrationRequests += 1;
       const data = route.request().postDataJSON();
+      assert.equal(data.expectedMemberCount, 40);
       assert.equal(data.viceChairPerson.fullName, "Test Vice Chairperson");
       assert.equal(data.treasurer.phone, "0772000004");
-      return route.fulfill({ status: 201, json: { data: { organizationCode: "FCT" } } });
+      return route.fulfill({ status: 201, json: { data: {
+        organizationCode: "FCT", expectedMemberCount: 40,
+        annualMemberPrice: 5000, estimatedAnnualSubscription: 200000,
+      } } });
     }
     if (pathname.endsWith("/auth/first-login-password")) {
       assert.deepEqual(route.request().postDataJSON(), {
@@ -130,10 +135,7 @@ try {
     if (pathname.endsWith("/auth/login")) {
       const login = route.request().postDataJSON();
       assert.equal(login.platform, "web");
-      assert.match(
-        login.deviceLabel,
-        /^(Chrome|Edge|Firefox|Safari|Web browser) on (Windows|macOS|Linux|Android|iOS|device)$/,
-      );
+      assert.match(login.deviceLabel, /Chrome on Windows|Chrome on device/);
       if (login.saccoCode === "TEST") {
         return route.fulfill({ json: { data: { passwordChangeRequired: true, verificationChannel: "email" } } });
       }
@@ -397,8 +399,11 @@ try {
   await dialog.getByRole("button", { name: "Reset password" }).click();
   await recovery.getByText("Password reset. Sign in with your new password.").waitFor();
   await recovery.getByRole("button", { name: "Register group" }).click();
-  await dialog.getByLabel("Group name").fill("Fixture Community Group");
+  await dialog.getByLabel("SACCO / group name").fill("Fixture Community Group");
   await dialog.getByLabel("Address").fill("Fixture Town");
+  await dialog.getByLabel("Expected total members").fill("40");
+  await dialog.getByText(/40 expected members.*UGX.*200,000.*estimated per year/).waitFor();
+  await dialog.getByText("Each registered person costs UGX 5,000 per year.", { exact: false }).waitFor();
   await dialog.getByText("Temporary-password SMS costs are covered by the proprietor SMS account.").waitFor();
   const registrationOfficials = ["Chairperson", "Vice Chairperson", "Secretary", "Treasurer"];
   for (const [index, role] of registrationOfficials.entries()) {
@@ -424,14 +429,23 @@ try {
   await dialog.getByText("Each group official must have a different email address.").waitFor();
   assert.equal(groupRegistrationRequests, 0);
   await viceChairperson.getByLabel("Email (optional)").fill("vice@example.test");
+  await dialog.getByLabel("SACCO / group name").fill("Existing Community SACCO");
+  await dialog.getByRole("button", { name: "Check SACCO name" }).click();
+  await dialog.getByText("A SACCO with the same or a similar name already exists.", { exact: true }).waitFor();
+  assert.equal(groupRegistrationRequests, 1);
+  await dialog.getByLabel("SACCO / group name").fill("Fixture Community Group");
+  await dialog.getByRole("button", { name: "Check SACCO name" }).click();
+  await dialog.getByText("This SACCO name is available.", { exact: true }).waitFor();
+  assert.equal(groupRegistrationRequests, 2);
   await dialog.getByRole("button", { name: "Register group" }).click();
   await dialog.getByRole("heading", { name: "Group registered" }).waitFor();
   await dialog.getByText("FCT", { exact: true }).waitFor();
+  await dialog.getByText(/Planning estimate:.*40 people.*UGX 5,000.*UGX.*200,000 per year/).waitFor();
   await dialog.getByText("Each official should check their active telephone for a temporary password. Email is an optional additional contact.").waitFor();
   await dialog.getByRole("button", { name: "Continue to sign in" }).click();
   await recovery.getByText("Group registered. SACCO ID: FCT.").waitFor();
   assert.equal(await recovery.getByLabel("SACCO ID").inputValue(), "FCT");
-  assert.equal(groupRegistrationRequests, 2);
+  assert.equal(groupRegistrationRequests, 3);
   await recovery.goto(`${origin}/AdminPortal/`);
   await recovery.getByRole("heading", { name: "Platform admin sign in" }).waitFor();
   assert.deepEqual(await recovery.locator("#loginForm input:visible").evaluateAll((fields) => fields.map((field) => field.name)), ["identifier", "password"]);
@@ -711,6 +725,27 @@ try {
     const complaints = [];
     const staffMeetings = [];
     const registeredMembers = [];
+    const treasurerRegisterMember = { id: "m1", fullName: "Sample Member", membershipNo: "TEST-001", status: "active",
+      savingsBalance: 450000, sharesBalance: 125000, welfareBalance: 35000, loanBalance: 80000,
+      guaranteeCount: 1, guaranteeExposureAmount: 7500000, guaranteeDemandedAmount: 2500000,
+      guarantees: [{
+        guaranteeId: "guarantee-1", loanId: "borrower-loan-1", borrowerName: "Borrower Example",
+        borrowerMembershipNo: "TEST-099", product: "Development Loan", guaranteedAmount: 10000000,
+        demandedAmount: 2500000, remainingExposure: 7500000, loanBalance: 8000000,
+        loanStatus: "active", guaranteeStatus: "accepted",
+      }] };
+    const treasurerRegisterMembers = [treasurerRegisterMember, ...Array.from({ length: 44 }, (_, index) => ({
+      id: `member-${String(index + 2).padStart(3, "0")}`,
+      fullName: `Member ${String(index + 2).padStart(3, "0")}`,
+      membershipNo: `TEST-${String(index + 2).padStart(3, "0")}`,
+      status: index % 8 === 0 ? "pending_approval" : "active",
+      savingsBalance: 10000000,
+      sharesBalance: 10000000,
+      welfareBalance: 10000000,
+      loanBalance: 10000000,
+    }))];
+    const memberListRequests = [];
+    const loanListRequests = [];
     const followUpMember = { id: "follow-up", branchId: "branch-1", membershipNo: "EX-0010", memberType: "individual",
       fullName: "Follow-up Example", phone: "+256772000010", nationalId: "EXAMPLE-ID", status: "active", kycStatus: "pending_verification" };
     const followUpEvidence = { id: "evidence-1", documentType: "national_id", verificationStatus: "pending_verification", uploadedByUserId: "fixture-other" };
@@ -718,18 +753,24 @@ try {
     let memberCollectionsEnabled = false;
     let setupConfirmed = role !== "Chairperson";
     const savedSetupSteps = new Set();
-    const configuredProducts = [{ id: "dev", productType: "savings", code: "DEV", status: "active", ledgerCode: "development", name: "Development" }];
+    const configuredProducts = [
+      { id: "dev", productType: "savings", code: "DEV", status: "active", ledgerCode: "development", name: "Development" },
+      ...(role === "Treasurer" ? [{ id: "shares", productType: "shares", code: "SHR", status: "active",
+        ledgerCode: "shares", name: "Ordinary Shares" }] : []),
+      { id: "general", productType: "loan", code: "GENERAL_LOAN", status: "active",
+        ledgerCode: "general_loan", name: "General Loan", interestRate: 0 },
+    ];
     const setupStatus = () => ({
       confirmed: setupConfirmed,
-      missingSteps: ["fund-sources", "fund-products", "loan-products", "withdrawal-fees", "withdrawal-window", "loan-charge"]
-        .filter((step) => !savedSetupSteps.has(step)
-          && !(step === "fund-products" && configuredProducts.some((product) => product.productType !== "loan"))
-          && !(step === "loan-products" && configuredProducts.some((product) => product.productType === "loan"))),
+      missingSteps: ["fund-sources", "withdrawal-fees", "withdrawal-window", "loan-charge"]
+        .filter((step) => !savedSetupSteps.has(step)),
     });
     const memberPaymentRequests = [];
-    let fixtureSharePrice = null;
+    let fixtureSharePrice = role === "Treasurer" ? 5000 : null;
+    let splitCashReceipt = null;
     const duesRates = [];
-    const collectionRequests = [];
+    const collectionRequests = [{ id: "collection-existing", memberId: "m1", memberName: "Amina Nakitende",
+      externalReference: "MM-EXISTING-1", purpose: "development_contribution", amount: 5000, status: "posted" }];
     const reminderSchedules = [];
     const reminderTime = new Date(Math.floor(Date.now() / 60000) * 60000 + 86400000);
     const kampalaInput = new Intl.DateTimeFormat("sv-SE", { dateStyle: "short", timeStyle: "short", timeZone: "Africa/Kampala" });
@@ -864,15 +905,32 @@ try {
         return route.fulfill({ json: { data: tenantRoles } });
       }
       if (pathname.endsWith("/loans/collection-loan/repayments")) {
-        assert.deepEqual(route.request().postDataJSON(), { amount: "1000", channel: "cash", reference: "CASH-LOAN-001" });
-        return route.fulfill({ status: 201, json: { data: { reference: "CASH-LOAN-001", status: "posted" } } });
+        if (route.request().method() === "GET") {
+          return route.fulfill({ json: { data: [{
+            id: "loan-payment-fixture", loanId: "collection-loan", memberId: "m1", amount: 80000,
+            channel: "cash", reference: "LOAN-PAY-FIXTURE", receiptNo: "RCT-LOAN-PAY-FIXTURE",
+            status: "posted", receivedAt: "2026-12-18T08:00:00Z",
+          }] } });
+        }
+        assert.deepEqual(route.request().postDataJSON(), { amount: "1000", channel: "cash", narration: "" });
+        return route.fulfill({ status: 201, json: { data: {
+          reference: "EX-LR-AUTO-001", receiptNo: "RCT-EX-LR-AUTO-001", status: "posted"
+        } } });
       }
       if (pathname.endsWith("/loans") && new URL(route.request().url()).searchParams.get("search") === "m1") {
-        return route.fulfill({ json: { data: [{ id: "collection-loan", memberId: "m1", product: "Emergency Loan", status: "active", balance: 30000 }] } });
+        return route.fulfill({ json: { data: [{
+          id: "collection-loan", memberId: "m1", product: "Emergency Loan", status: "active",
+          amount: 100000, totalPayable: 110000, repaymentTotal: 80000, balance: 30000,
+          signedFormReference: "LOAN-FORM-FIXTURE", disbursedAt: "2026-11-18T08:00:00Z",
+        }], page: { number: 0, size: 100, totalElements: 1, totalPages: 1 } } });
+      }
+      if (pathname.endsWith("/loans/products")) {
+        return route.fulfill({ json: { data: [{ id: "general", code: "GENERAL_LOAN", name: "General Loan" }] } });
       }
       if (pathname.endsWith("/loans") && route.request().method() === "POST") {
         const body = route.request().postDataJSON();
         assert.equal(body.applicationSource, "staff_recorded_paid_form");
+        assert.equal(body.product, "general");
         assert.equal(body.treasurerConfirmedEligibility, true);
         assert.equal(body.paperSignerOffice, "chairperson");
         assert.equal(body.signedFormReference, "PAID-FIXTURE");
@@ -897,23 +955,33 @@ try {
         }], page: { totalPages: 100 } } });
       }
       if (pathname.endsWith("/staff-collections/options")) return route.fulfill({ json: { data: {
-        networks: ["mtn", "airtel"], funds: [{ purpose: "development_contribution", name: "Development" }]
+        networks: ["mtn", "airtel"], shareUnitPrice: 5000, funds: [
+          { purpose: "development_contribution", name: "Development", category: "savings" },
+          { purpose: "share_purchase", name: "Ordinary Shares", category: "shares" },
+        ]
+      } } });
+      if (pathname.endsWith("/treasurer-overview")) return route.fulfill({ json: { data: {
+        totalSavings: 12500000, totalShares: 4200000, totalWelfare: 1600000,
+        totalMembers: 40, maleMembers: 18, femaleMembers: 20, genderNotSpecified: 2,
+        loanBalance: 7300000, platformAmountDue: 750000,
       } } });
       if (pathname.endsWith("/staff-collections")) {
         const body = route.request().postDataJSON();
         assert.equal(body.memberId, "m1");
-        assert.equal(body.purpose, "development_contribution");
+        assert.ok(["development_contribution", "share_purchase"].includes(body.purpose));
         assert.equal(body.network, "airtel");
-        assert.equal(body.amount, "5000");
+        assert.equal(body.amount, body.purpose === "share_purchase" ? "10000" : "5000");
         assert.match(body.reference, /^SC-[a-f0-9]{32}$/);
-        const payment = { id: "collection-1", externalReference: body.reference, purpose: body.purpose,
-          amount: 5000, status: "pending_provider_callback" };
+        const payment = { id: "collection-1", memberId: body.memberId, memberName: "Amina Nakitende",
+          externalReference: body.reference, purpose: body.purpose,
+          amount: Number(body.amount), status: "pending_provider_callback" };
         collectionRequests.push(payment);
         return route.fulfill({ status: 202, json: { data: payment } });
       }
       if (pathname.endsWith("/payment-requests/collection-1/provider-status")) {
-        collectionRequests[0].status = "pending_approval";
-        return route.fulfill({ json: { data: collectionRequests[0] } });
+        const payment = collectionRequests.find((entry) => entry.id === "collection-1");
+        payment.status = "pending_approval";
+        return route.fulfill({ json: { data: payment } });
       }
       if (pathname.endsWith("/integrations/mobile-money/payment-options")) {
         const enabled = memberCollectionsEnabled;
@@ -974,7 +1042,10 @@ try {
         return route.fulfill({ status: 201, json: { data: {} } });
       }
       if (pathname.endsWith("/treasury/cash-entries")) return route.fulfill({ json: { data: {
-        cashOnHand: 5000, totalIn: 5000, totalOut: 0, entries: []
+        cashOnHand: 5000, totalIn: 5000, totalOut: 0, entries: [
+          { id: "cash-member-1", memberId: "m1", memberName: "Amina Nakitende", direction: "in",
+            purpose: "collection", amount: 5000, reference: "RCT-CASH-MEMBER-1", entryDate: "2026-12-10" }
+        ]
       } } });
       if (pathname.endsWith("/treasury/cash-register")) {
         const query = new URL(route.request().url()).searchParams;
@@ -1004,7 +1075,13 @@ try {
           type: "development_contribution", channel: "cash", status: "posted",
           amount: 5000, reference: next ? "NEXT-TXN-FIXTURE" : "TXN-FIXTURE", memberId: "m1",
           memberName: "Sample Member", membershipNo: "TEST-001",
-          reversalReference: reversalPosted ? "NEXT-TXN-FIXTURE-REV" : null }],
+          reversalReference: reversalPosted ? "NEXT-TXN-FIXTURE-REV" : null },
+        { id: "txn-legacy-repayment", date: "2026-12-03T10:00:00Z", entryKind: "loan_repayment",
+          type: "loan_repayment", channel: "cash", status: "reversed", amount: 5000,
+          reference: "MYTE-LR-85E8488536", memberId: "m1", memberName: "Sample Member", membershipNo: "TEST-001" },
+        { id: "txn-legacy-split", date: "2026-12-02T10:00:00Z", type: "savings_deposit",
+          channel: "cash", status: "reversed", amount: 5000,
+          reference: "SPLIT-EC075A93794531F68E824B4B-A2", memberId: "m1", memberName: "Sample Member", membershipNo: "TEST-001" }],
           page: { totalPages: 2, totalElements: 21 } } });
       }
       if (pathname.endsWith("/financial-transactions/txn-1/reversal")) {
@@ -1053,23 +1130,34 @@ try {
       }
       if (pathname.endsWith("/members/m1/fund-balances")) return route.fulfill({ json: { data: [
         { fundCode: "development", fundSource: "savings", fundName: "Development", balance: 300000 },
-        { fundCode: "school", fundSource: "savings", fundName: "School Fees", balance: 650000 }
+        { fundCode: "school", fundSource: "savings", fundName: "School Fees", balance: 650000 },
+        { fundCode: "shares", fundSource: "shares", fundName: "Ordinary Shares", balance: 125000 },
+        { fundCode: "welfare", fundSource: "welfare", fundName: "General Welfare", balance: 35000 }
       ] } });
       if (pathname.endsWith("/members/m1/share-register")) {
         const month = new URL(route.request().url()).searchParams.get("month") || "2026-12";
         return route.fulfill({ json: { data: {
           month, unitPrice: 500, shareCount: 2, balance: 1000, legacyValue: 0,
-          openingShares: 1, bought: 1, reversed: 0, closingShares: 2,
+          openingShares: 0, openingDated: 1, bought: 1, reversed: 0, closingShares: 2,
+          openingDays: [{ date: `${month}-08`, reference: "TEST-STAFF-OPENING", amount: 500,
+            productName: "Ordinary Shares", sequence: 1, total: 1 }],
+          purchaseDays: [{ date: `${month}-09`, reversed: false }], calendarMonths: [month],
           entries: [{ date: `${month}-09`, reference: `TEST-STAFF-SHARE-${month}`, amount: 500, units: 1 }],
         } } });
       }
       if (pathname.endsWith("/members/m1/statement")) return route.fulfill({ json: { data: {
         memberName: "Sample Member", membershipNo: "TEST-001",
         openingBalances: { savings: 0, shares: 0, welfare: 0 },
-        closingBalances: { savings: 950000, shares: 0, welfare: 0 },
+        closingBalances: { savings: 950000, shares: 125000, welfare: 35000 },
         lines: [
-          { fundCode: "development", fundSource: "savings", fundName: "Development", savingsMovement: 300000, reference: "DEV-AUDIT" },
-          { fundCode: "school", fundSource: "savings", fundName: "School Fees", savingsMovement: 650000, reference: "SCHOOL-AUDIT" }
+          { fundCode: "development", fundSource: "savings", fundName: "Development", savingsMovement: 300000,
+            reference: "DEV-AUDIT", postedAt: "2026-12-16T08:00:00Z" },
+          { fundCode: "school", fundSource: "savings", fundName: "School Fees", savingsMovement: 650000,
+            reference: "SCHOOL-AUDIT", postedAt: "2026-12-17T08:00:00Z" },
+          { fundCode: "shares", fundSource: "shares", fundName: "Ordinary Shares", sharesMovement: 125000,
+            reference: "SHARE-AUDIT", postedAt: "2026-12-18T08:00:00Z" },
+          { fundCode: "welfare", fundSource: "welfare", fundName: "General Welfare", welfareMovement: 35000,
+            reference: "WELFARE-AUDIT", postedAt: "2026-12-19T08:00:00Z" }
         ]
       } } });
       if (pathname.endsWith("/fund-types")) return route.fulfill({ json: { data: [{ name: "Savings", code: "savings" }] } });
@@ -1100,8 +1188,17 @@ try {
           assert.equal(body.authorizationReference, "SINGLE-001");
           return route.fulfill({ status: 201, json: { data: { status: "posted" } } });
         }
+        if (body.channel === "bank") {
+          assert.deepEqual(body, { memberId: "m1", type: "development_contribution", amount: "7000",
+            channel: "bank", externalReference: "BANK-SLIP-700", narration: "Counter deposit" });
+          return route.fulfill({ status: 201, json: { data: {
+            reference: "EX-TX-BANK-001", externalReference: "BANK-SLIP-700", status: "pending_approval"
+          } } });
+        }
         assert.deepEqual(body, { memberId: "m1", type: "development_contribution", amount: "5000", channel: "cash", narration: "" });
-        return route.fulfill({ status: 201, json: { data: { reference: "CASH-FIXTURE", status: "posted" } } });
+        return route.fulfill({ status: 201, json: { data: {
+          reference: "CASH-FIXTURE", receiptNo: "RCT-CASH-FIXTURE", status: "posted"
+        } } });
       }
       if (pathname.endsWith("/withdrawals/quote")) return route.fulfill({ json: { data: { payout: 1000, fee: 500 } } });
       if (pathname.endsWith("/governance-meetings") && !pathname.includes("/member-auth/")) {
@@ -1183,7 +1280,7 @@ try {
         if (route.request().method() === "PUT") {
           assert.equal(staffRole, "Chairperson");
           fixtureSharePrice = Number(route.request().postDataJSON().unitPrice);
-          assert.equal(fixtureSharePrice, 500);
+          assert.equal(fixtureSharePrice, 5000);
         }
         return route.fulfill({ json: { data: { unitPrice: fixtureSharePrice } } });
       }
@@ -1199,11 +1296,88 @@ try {
           { category: "savings", purpose: "development_contribution", name: "Development" },
         ] } } });
       }
+      if (pathname.endsWith("/split-cash-deposits/options")) {
+        assert.equal(new URL(route.request().url()).searchParams.get("memberId"), "follow-up");
+        return route.fulfill({ json: { data: { products: [
+          { target: "product:savings", productId: "savings", purpose: "savings_deposit", name: "Member Savings",
+            category: "savings", status: "active", eligible: true },
+          { target: "product:shares", productId: "shares", purpose: "share_purchase", name: "Ordinary Shares",
+            category: "shares", status: "active", eligible: true, unitPrice: 5000 },
+          { target: "product:welfare", productId: "welfare", purpose: "welfare_contribution", name: "Welfare",
+            category: "welfare", status: "active", eligible: true },
+          { target: "product:loan", productId: "loan", purpose: "loan_repayment", name: "Development Loan",
+            category: "loan", status: "active", eligible: false,
+            unavailableReason: "This member has no outstanding balance for this loan product.", maximumAmount: 0 },
+        ] } } });
+      }
+      if (pathname.endsWith("/split-cash-deposits/receipts")) {
+        assert.equal(new URL(route.request().url()).searchParams.get("memberId"), "follow-up");
+        return route.fulfill({ json: { data: splitCashReceipt ? [splitCashReceipt] : [] } });
+      }
       if (pathname.endsWith("/split-cash-deposits/quote")) {
-        assert.equal(route.request().postDataJSON().amount, "35000");
-        return route.fulfill({ json: { data: { shareStatus: "prepaid", sharePrice: 5000,
-          shareSlots: Array.from({ length: 7 }, (_, index) => ({ date: `2026-12-${10 + index}`, index: 1 })),
-          allocations: [], quoteToken: "f".repeat(64),
+        const request = route.request().postDataJSON();
+        assert.deepEqual(request, { memberId: "follow-up", amount: "35000", includeShare: false, allocations: [
+          { target: "product:savings", amount: "25000" },
+          { target: "product:shares", amount: "10000" },
+        ] });
+        return route.fulfill({ json: { data: {
+          amount: 35000, allocated: 35000, unallocated: 0,
+          allocations: [
+            { target: "product:savings", purpose: "savings_deposit", name: "Member Savings", category: "savings", amount: 25000,
+              shareSlots: [] },
+            { target: "product:shares", purpose: "share_purchase", name: "Ordinary Shares", category: "shares", amount: 10000,
+              unitPrice: 5000, shareSlots: [{ date: "2026-12-10" }, { date: "2026-12-11" }] },
+          ], quoteToken: "e".repeat(64),
+        } } });
+      }
+      if (pathname.endsWith("/split-cash-deposits") && route.request().method() === "POST") {
+        const request = route.request().postDataJSON();
+        assert.deepEqual({ memberId: request.memberId, amount: request.amount, includeShare: request.includeShare,
+          allocations: request.allocations, quoteToken: request.quoteToken }, {
+          memberId: "follow-up", amount: "35000", includeShare: false, allocations: [
+          { target: "product:savings", amount: "25000" },
+          { target: "product:shares", amount: "10000" },
+        ], quoteToken: "e".repeat(64) });
+        assert.match(request.reference, /^SPL-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{10}$/);
+        splitCashReceipt = {
+          reference: request.reference, receiptNo: `RCT-${request.reference}`, amount: 35000,
+          createdAt: "2026-12-10T09:00:00Z", status: "posted", reversedAt: null, reversalReason: null,
+        };
+        return route.fulfill({ status: 201, json: { data: {
+          reference: request.reference, receiptNo: `RCT-${request.reference}`, amount: 35000,
+        } } });
+      }
+      if (/\/split-cash-deposits\/SPL-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{10}\/reversal$/.test(pathname)) {
+        assert.equal(route.request().method(), "POST");
+        assert.equal(route.request().postDataJSON().reason, "Allocated to the wrong products");
+        assert.ok(splitCashReceipt);
+        splitCashReceipt.status = "reversed";
+        splitCashReceipt.reversedAt = "2026-12-10T09:05:00Z";
+        splitCashReceipt.reversalReason = route.request().postDataJSON().reason;
+        return route.fulfill({ status: 201, json: { data: {
+          reference: splitCashReceipt.reference, receiptNo: splitCashReceipt.receiptNo, amount: 35000,
+          reversedAt: splitCashReceipt.reversedAt, reversedTransactions: 2, cancelledShareSlots: 1,
+        } } });
+      }
+      if (pathname.endsWith("/share-deposits/quote")) {
+        const request = route.request().postDataJSON();
+        const shares = Number(request.amount) / 5000;
+        assert.equal(Number.isInteger(shares), true);
+        assert.equal(request.purpose, "share_purchase");
+        return route.fulfill({ json: { data: { date: "2026-12-10", purpose: "share_purchase", amount: request.amount,
+          unitPrice: 5000, shareUnits: shares,
+          slots: Array.from({ length: shares }, (_, index) => ({ date: `2026-12-${10 + index}` })),
+          quoteToken: "f".repeat(64),
+        } } });
+      }
+      if (pathname.endsWith("/share-deposits") && route.request().method() === "POST") {
+        const request = route.request().postDataJSON();
+        assert.deepEqual({ memberId: request.memberId, purpose: request.purpose, amount: request.amount,
+          quoteToken: request.quoteToken }, { memberId: "m1", purpose: "share_purchase", amount: "10000",
+          quoteToken: "f".repeat(64) });
+        assert.match(request.reference, /^SHARE-[A-F0-9]{24}$/);
+        return route.fulfill({ status: 201, json: { data: {
+          reference: request.reference, receiptNo: `RCT-${request.reference}`, amount: 10000
         } } });
       }
       if (pathname.endsWith("/member-auth/share-register")) {
@@ -1211,19 +1385,25 @@ try {
         const products = [{ code: "shares", name: "Ordinary Shares" }, { code: "premium", name: "Premium Shares" }];
         if (product === "shares") return route.fulfill({ json: { data: {
           month: "2026-12", unitPrice: 500, shareCount: 0, balance: 130000, legacyValue: 130000, products, productCode: product,
-          openingShares: 0, bought: 0, reversed: 0, closingShares: 0, entries: [],
+          openingShares: 0, openingDated: 0, bought: 0, reversed: 0, closingShares: 0, entries: [],
+          openingDays: [], calendarMonths: [],
         } } });
         if (product === "premium") return route.fulfill({ json: { data: {
           month: "2026-12", unitPrice: 500, shareCount: 1, balance: 500, legacyValue: 0, products, productCode: product,
-          openingShares: 0, bought: 1, reversed: 0, closingShares: 1,
+          openingShares: 0, openingDated: 0, bought: 1, reversed: 0, closingShares: 1,
           purchaseDays: [{ date: "2026-12-08", reversed: false }],
           entries: [{ date: "2026-12-08", reference: "TEST-PREMIUM-SHARE", amount: 500, units: 1, productName: "Premium Shares" }],
+          openingDays: [], calendarMonths: ["2026-12"],
         } } });
         return route.fulfill({ json: { data: {
-          month: "2026-12", unitPrice: 500, shareCount: 6, balance: 3000, legacyValue: 0,
+          month: "2026-12", unitPrice: 500, shareCount: 31, balance: 15500, legacyValue: 0,
           products, productCode: product,
-          openingShares: 26, bought: 6, reversed: 1, closingShares: 31,
+          openingShares: 23, openingDated: 3, bought: 6, reversed: 1, closingShares: 31,
           purchaseDays: [8, 7, 5, 4, 3, 1].map((day) => ({ date: `2026-12-0${day}`, reversed: day === 7 })),
+          scheduledDays: [10, 11].map((day) => ({ date: `2026-12-${day}` })),
+          openingDays: [12, 13, 14].map((day, index) => ({ date: `2026-12-${day}`, reference: "OPENING-26",
+            amount: 500, productName: "Ordinary Shares", sequence: 24 + index, total: 26 })),
+          calendarMonths: ["2026-11", "2026-12"],
           entries: [
             { date: "2026-12-09", reference: "TEST-REV-1", amount: -500, units: -1 },
             ...[8, 7, 5, 4, 3, 1].map((day) => ({
@@ -1361,8 +1541,8 @@ try {
       if (pathname.endsWith("/members/new-member/sacco-dues")) {
         assert.equal(staffRole, "Secretary");
         if (route.request().method() === "GET") return route.fulfill({ json: { data: [] } });
-        assert.deepEqual(route.request().postDataJSON(), { method: "cash", receipt: "FIXTURE-01", cashAmount: "15000" });
-        return route.fulfill({ json: { data: { amount: 15000, status: "paid" } } });
+        assert.deepEqual(route.request().postDataJSON(), { method: "cash", cashAmount: "15000" });
+        return route.fulfill({ json: { data: { amount: 15000, status: "paid", receipt: "RCT-EX-DUES-AUTO" } } });
       }
       if (pathname.endsWith("/member-auth/sacco-dues")) return route.fulfill({ json: { data: [
         { id: "dues-fixture", year: 2026, frequency: "annual", amount: 15000, paymentMethod: "mobile_money", status: "pending" }
@@ -1384,6 +1564,7 @@ try {
         if (route.request().method() === "POST") {
           const body = route.request().postDataJSON();
           assert.equal(body.fullName, "Registration Example");
+          assert.equal(body.gender, "female");
           assert.equal(body.phone, "+256700940858");
           assert.equal(body.branchId, "branch-1");
           assert.equal(body.nationalId, "");
@@ -1391,11 +1572,23 @@ try {
           registeredMembers.push(member);
           return route.fulfill({ status: 201, json: { data: member } });
         }
-        const query = new URL(route.request().url()).searchParams.get("search");
-        const matches = query === "TEST-001"
-          ? [{ id: "m1", fullName: "Sample Member", membershipNo: "TEST-001" }]
-          : query === "EX-0010" ? [followUpMember] : registeredMembers;
-        return route.fulfill({ json: { data: matches, page: { totalPages: 1 } } });
+        const memberUrl = new URL(route.request().url());
+        const query = memberUrl.searchParams.get("search") || "";
+        const pageNumber = Number(memberUrl.searchParams.get("page") || 0);
+        const pageSize = Number(memberUrl.searchParams.get("size") || 20);
+        const sort = memberUrl.searchParams.get("sort") || "membershipNo";
+        const direction = memberUrl.searchParams.get("direction") || "asc";
+        memberListRequests.push({ query, pageNumber, pageSize, sort, direction });
+        let matches = query === "EX-0010" ? [followUpMember]
+          : (staffRole === "Treasurer" ? treasurerRegisterMembers : registeredMembers)
+            .filter((entry) => `${entry.fullName} ${entry.membershipNo}`.toLowerCase().includes(query.toLowerCase()));
+        matches = [...matches].sort((left, right) => String(left[sort] ?? "").localeCompare(String(right[sort] ?? "")));
+        if (direction === "desc") matches.reverse();
+        const totalPages = matches.length ? Math.ceil(matches.length / pageSize) : 0;
+        return route.fulfill({ json: {
+          data: matches.slice(pageNumber * pageSize, (pageNumber + 1) * pageSize),
+          page: { number: pageNumber, size: pageSize, totalElements: matches.length, totalPages },
+        } });
       }
       if (pathname.endsWith("/loans/follow-up")) return route.fulfill({ json: { data: [
         { overdue: true, partiallyPaid: true, loan: { memberId: "m1", product: "Overdue development loan", balance: 5000, arrearsAmount: 1000, repaymentTotal: 1000 } },
@@ -1430,13 +1623,55 @@ try {
           ledgerMarker: "fixture-ledger", closing, variance: 0,
         } });
       }
-      const loan = { product: "Development Loan", amount: 150000, balance: 0, disbursedAt: "2026-11-17", status: "paid" };
+      if (pathname.endsWith("/loans/portfolio-summary")) return route.fulfill({ json: { data: {
+        openCount: 21, disbursedOpen: 210000000, outstandingOpen: 168000000, arrearsCount: 4, arrearsAmount: 2000000,
+      } } });
+      const activeLoan = {
+        id: "active-development-loan", memberId: "m1", memberName: "Sample Member", membershipNo: "TEST-001",
+        applicationNo: "LN-ABCDE12345",
+        product: "Development Loan", amount: 10000000, balance: 8000000, repaymentTotal: 3000000, totalPayable: 11000000,
+        monthlyInstallment: 1833333, interestRate: 10, interestAmount: 1000000, chargeFee: 0, repaymentMonths: 6,
+        scheduledInstallments: 6, paidInstallments: 1, arrearsInstallments: 1, arrearsAmount: 500000,
+        oldestArrearsDays: 12, nextDueDate: "2026-12-20", disbursedAt: "2026-11-17T00:00:00Z",
+        status: "overdue", purpose: "Business expansion", channel: "cash",
+      };
+      const closedLoan = {
+        ...activeLoan,
+        id: "closed-development-loan",
+        balance: 0,
+        repaymentTotal: 11000000,
+        paidInstallments: 6,
+        arrearsInstallments: 0,
+        arrearsAmount: 0,
+        oldestArrearsDays: 0,
+        nextDueDate: null,
+        status: "paid",
+        updatedAt: "2026-12-16T12:00:00Z",
+      };
+      if (pathname.endsWith("/loans")) {
+        const loanUrl = new URL(route.request().url());
+        const pageNumber = Number(loanUrl.searchParams.get("page") || 0);
+        const pageSize = Number(loanUrl.searchParams.get("size") || 20);
+        const query = loanUrl.searchParams.get("search") || "";
+        const sort = loanUrl.searchParams.get("sort") || "balance";
+        const direction = loanUrl.searchParams.get("direction") || "desc";
+        const status = loanUrl.searchParams.get("status");
+        assert.ok(["open", "paid"].includes(status));
+        loanListRequests.push({ query, pageNumber, pageSize, sort, direction, status });
+        const closed = status === "paid";
+        return route.fulfill({ json: {
+          data: [closed ? closedLoan : activeLoan],
+          page: { number: pageNumber, size: pageSize, totalElements: closed || query ? 1 : 21,
+            totalPages: closed || query ? 1 : 2 },
+        } });
+      }
+      const loan = { id: "member-development-loan", applicationNo: "LN-MEMBE00001", product: "Development Loan", amount: 150000, balance: 0, disbursedAt: "2026-11-17", status: "paid" };
       const payload = pathname.endsWith("/me")
         ? { member, user: { id: staffId, fullName: "Staff Example" }, tenant: { id: "fixture", name: "Example SACCO" }, roleNames: [staffRole], permissionIds: kind === "staff" ? ["members:view", ...(staffLoanAccess ? ["loans:view"] : []), ...(staffTransactionViewAccess ? ["transactions:view"] : []), ...(staffAccountingViewAccess ? ["accounting:view"] : []), ...(staffAccountingPostAccess ? ["accounting:post"] : []), "governance:view", "governance:manage", "notifications:sms-manage", ...(staffRole === "Secretary" ? ["members:create", "members:approve"] : []), ...(staffRole === "Chairperson" ? ["sacco-profile:manage", "users:view", "users:create", "roles:view", "roles:create"] : []), ...(staffRole === "Treasurer" ? [...(staffTransactionCreateAccess ? ["transactions:create"] : []), "transactions:approve", "loans:create"] : [])] : [], balances: {} }
         : pathname.endsWith("/mobile-dashboard") ? { loans: [{ ...loan, balance: 45000 },
           { id: "active-loan", product: "Emergency Loan", amount: 30000, balance: 12000, status: "active" }],
           balances: { savings: 1230000, shares: 130000, welfare: 40000, availableSavings: 1220000, savingsHold: 10000 } }
-        : pathname.endsWith("/loans") ? { data: [loan], page: { totalPages: 2 } } : [];
+        : [];
       return route.fulfill({ json: payload });
     });
     await page.goto(`${origin}/portal/`);
@@ -1447,13 +1682,9 @@ try {
       await verifyLightWorkspace(page, 1280);
       await verifyLightWorkspace(page, width);
       await page.getByRole("button", { name: "Continue", exact: true }).click();
-      await page.getByText("Development DEV").waitFor();
-      await page.getByRole("button", { name: "Continue", exact: true }).click();
-      await page.getByLabel("Product name").fill("Emergency Loan");
-      await page.getByLabel("Product code").fill("EMERGENCY");
-      await page.getByLabel("Interest rate (%)").fill("12");
-      await page.getByRole("button", { name: "Add loan product" }).click();
-      await page.getByRole("button", { name: "Continue", exact: true }).click();
+      await page.getByRole("heading", { name: "Withdrawal fees" }).waitFor();
+      assert.equal(await page.getByRole("heading", { name: "Fund products" }).count(), 0);
+      assert.equal(await page.getByRole("heading", { name: "Loan products" }).count(), 0);
       await page.getByRole("combobox", { name: "Fee method" }).selectOption("none");
       await page.getByRole("button", { name: "Save withdrawal fees" }).click();
       await page.getByRole("heading", { name: "Withdrawal window" }).waitFor();
@@ -1470,14 +1701,17 @@ try {
       await page.reload();
       await page.getByRole("heading", { name: "Welcome, Staff" }).waitFor();
       await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByRole("tab", { name: "Loan products Optional", exact: true }).click();
+      await page.getByText("General Loan GENERAL_LOAN", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add loan product", exact: true }).waitFor();
       await page.getByRole("tab", { name: "Share price Not set", exact: true }).click();
-      await page.getByLabel("Single share value (UGX)").fill("500");
+      await page.getByLabel("Single share value (UGX)").fill("5000");
       await page.getByRole("button", { name: "Save share price" }).click();
       await page.getByText("Share price saved.", { exact: true }).waitFor();
       await page.getByRole("tab", { name: "Annual deposit split Not set", exact: true }).click();
       await page.locator('#annualDepositForm select[name="sharePurpose"]').selectOption("share_purchase");
       await page.getByLabel("Allow deposits to prepay future share dates").check();
-      await page.getByLabel("Share price for this year (UGX)").fill("5000");
+      await page.getByLabel("Share price (UGX)").fill("5000");
       await page.locator('#annualDepositForm select[name="overflowPurpose"]').selectOption("development_contribution");
       await page.getByRole("button", { name: "Save annual deposit split" }).click();
       await page.getByText("Annual deposit split saved.", { exact: true }).waitFor();
@@ -1489,18 +1723,24 @@ try {
       await page.getByRole("tabpanel", { name: "Savings" }).getByText("Development", { exact: true }).waitFor();
       await page.getByRole("tab", { name: "Shares" }).click();
       const passbook = page.locator("#memberShareRegister .share-passbook");
-      await passbook.getByText("6 recorded shares", { exact: true }).waitFor();
+      await passbook.getByText("31 recorded shares", { exact: true }).waitFor();
       await passbook.getByText("TEST-SHARE-1", { exact: true }).waitFor();
       assert.equal(await passbook.getByRole("img", { name: "One share bought" }).count(), 6);
       assert.equal(await passbook.getByRole("img", { name: "One share reversed" }).count(), 1);
       const calendar = page.getByRole("table", { name: "Daily share calendar for December 2026" });
       assert.equal(await calendar.getByRole("img", { name: "Posted share purchase" }).count(), 5);
+      assert.equal(await calendar.getByRole("img", { name: "Scheduled share purchase" }).count(), 2);
+      assert.equal(await calendar.getByRole("img", { name: "Dated opening share" }).count(), 3);
       const boughtBox = calendar.locator('td:has(time[datetime="2026-12-08"])');
       const emptyBox = calendar.locator('td:has(time[datetime="2026-12-06"])');
       assert.equal(await boughtBox.getByRole("img", { name: "Posted share purchase" }).innerText(), "✓");
       assert.equal(await emptyBox.getByRole("img").count(), 0);
-      assert.equal(await passbook.locator(".share-passbook-grid .share-passbook-slot.share-passbook-mark").count(), 7);
-      assert.equal(await passbook.getByRole("region", { name: "Opening shares" }).locator(".share-passbook-mark").count(), 26);
+      assert.equal(await passbook.locator(".share-passbook-grid .share-passbook-slot.share-passbook-mark").count(), 10);
+      assert.equal(await passbook.getByRole("region", { name: "Opening shares" }).count(), 0);
+      assert.equal(await passbook.getByRole("img", { name: "One opening share dated" }).count(), 3);
+      const shareMonths = passbook.getByRole("navigation", { name: "Months containing share dates" });
+      await shareMonths.getByRole("button", { name: "November 2026" }).waitFor();
+      await shareMonths.getByRole("button", { name: "December 2026" }).waitFor();
       assert.equal(await calendar.locator('td:has(time[datetime="2026-12-07"])').getByRole("img", { name: "Reversed share purchase" }).count(), 1);
       if (process.env.PORTAL_SHARE_PREVIEW) {
         await passbook.screenshot({ path: `${process.env.PORTAL_SHARE_PREVIEW}/share-passbook-${width}.png` });
@@ -1558,16 +1798,60 @@ try {
       await paymentForm.locator('[name="target"]').selectOption("active-loan");
       await paymentForm.getByText(/Outstanding balance.*12,000/).waitFor();
       assert.equal(await paymentForm.getByLabel("Amount (UGX)").getAttribute("max"), "12000");
+      assert.equal(await paymentForm.getByLabel("Amount (UGX)").getAttribute("min"), "500");
+      await paymentForm.getByLabel("Amount (UGX)").fill("499");
+      assert.equal(await paymentForm.getByLabel("Amount (UGX)").evaluate((input) => input.checkValidity()), false);
       await paymentForm.getByLabel("Amount (UGX)").fill("3000");
       await pay.click();
       await page.locator("#memberPaymentHistory").getByText(/Provider confirmed/).waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
     }
+    if (kind === "staff" && role === "Treasurer") {
+      const overview = page.getByRole("region", { name: "SACCO financial overview" });
+      await overview.getByText("Total savings", { exact: true }).waitFor();
+      assert.deepEqual(await overview.locator(".metric-card > span").allTextContents(), [
+        "Total savings", "Total shares", "Total welfare", "Members", "Loan balance", "Platform amount due",
+      ]);
+      await overview.getByText(/12,500,000/).waitFor();
+      await overview.getByText("Male 18 · Female 20 · Not specified 2", { exact: true }).waitFor();
+      await overview.getByText(/750,000/).waitFor();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    }
     await page.getByRole("button", { name: "Loans", exact: true }).click();
-    await page.getByText("Development Loan").waitFor();
+    await page.getByText(kind === "staff" ? "LN-ABCDE12345 · TEST-001 · Development Loan" : "Development Loan", { exact: true }).waitFor();
     assert.equal(await page.locator("body").evaluate((body) => getComputedStyle(body).colorScheme), "light");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
     if (kind === "staff") {
+      await page.getByRole("heading", { name: "Loan register" }).waitFor();
+      await page.getByText("Sample Member", { exact: true }).waitFor();
+      await page.getByText("LN-ABCDE12345 · TEST-001 · Development Loan", { exact: true }).waitFor();
+      assert.doesNotMatch(await page.locator("body").innerText(), /active-development-loan/);
+      await page.getByText("Outstanding balance", { exact: true }).first().waitFor();
+      const activeLoanRow = page.getByRole("row").filter({ hasText: "Sample Member" });
+      await activeLoanRow.getByText(/10,000,000/).waitFor();
+      await activeLoanRow.getByText(/8,000,000/).waitFor();
+      await activeLoanRow.getByText(/3,000,000/).waitFor();
+      await activeLoanRow.getByText("Details", { exact: true }).click();
+      await activeLoanRow.getByText("Business expansion", { exact: true }).waitFor();
+      const loanFilters = page.locator("#staffLoanSearch");
+      await loanFilters.getByLabel("Find a loan").fill("Sample Member");
+      await loanFilters.getByLabel("Sort by").selectOption("amount");
+      await loanFilters.getByLabel("Order").selectOption("asc");
+      await loanFilters.getByLabel("Loans per page").selectOption("50");
+      await loanFilters.getByRole("button", { name: "Search", exact: true }).click();
+      await page.getByText("1–1 of 1 active loans", { exact: true }).waitFor();
+      assert.deepEqual(loanListRequests.at(-1), {
+        query: "Sample Member", pageNumber: 0, pageSize: 50, sort: "amount", direction: "asc", status: "open",
+      });
+      await loanFilters.getByLabel("Loan status").selectOption("closed");
+      await page.getByText("1–1 of 1 closed loans", { exact: true }).waitFor();
+      const closedLoanRow = page.getByRole("row").filter({ hasText: "Sample Member" });
+      await closedLoanRow.getByText("Paid", { exact: true }).waitFor();
+      await closedLoanRow.getByText("16 Dec 2026", { exact: true }).first().waitFor();
+      assert.deepEqual(loanListRequests.at(-1), {
+        query: "Sample Member", pageNumber: 0, pageSize: 50, sort: "amount", direction: "asc", status: "paid",
+      });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
       await page.getByRole("button", { name: "Meetings", exact: true }).click();
       await page.getByRole("button", { name: "New meeting", exact: true }).click();
       const meeting = page.locator("#accountDialog");
@@ -1606,6 +1890,69 @@ try {
       await meeting.getByRole("button", { name: "Save attendance" }).click();
       await page.getByText("Attendance saved.", { exact: true }).waitFor();
       assert.equal(await page.getByRole("button", { name: "Confirm resolution", exact: true }).count(), 0);
+      await page.getByRole("button", { name: "Members", exact: true }).click();
+      await page.getByText("Only the currently assigned Secretary can register a new member.", { exact: true }).waitFor();
+      assert.equal(await page.getByRole("button", { name: "Register member", exact: true }).count(), 0);
+      if (role === "Treasurer") {
+        const account = page.getByRole("region", { name: "Sample Member account summary" });
+        await account.getByRole("heading", { name: "Summary account" }).waitFor();
+        for (const name of ["Savings", "Shares", "Welfare", "Loan balance"]) {
+          await account.getByText(name, { exact: true }).waitFor();
+          await account.getByRole("button", {
+            name: `View ${name} transactions for Sample Member`, exact: true,
+          }).waitFor();
+        }
+        for (const amount of ["450,000", "125,000", "35,000", "80,000"]) {
+          await account.getByText(new RegExp(amount)).waitFor();
+        }
+        await account.getByRole("button", { name: "View Savings transactions for Sample Member", exact: true }).click();
+        await page.getByRole("heading", { name: "Sample Member · TEST-001" }).waitFor();
+        await page.getByRole("heading", { name: "Savings transactions", exact: true }).waitFor();
+        await page.locator("#auditEntries").getByText("DEV-AUDIT", { exact: false }).waitFor();
+        await page.locator("#auditEntries").getByText("SCHOOL-AUDIT", { exact: false }).waitFor();
+        assert.equal(await page.locator("#auditEntries").getByText("SHARE-AUDIT", { exact: false }).count(), 0);
+        await page.getByRole("button", { name: "Back to member register", exact: true }).click();
+        await page.getByRole("heading", { name: "Member register" }).waitFor();
+        await account.getByRole("button", { name: "View Loan balance transactions for Sample Member", exact: true }).click();
+        await page.getByRole("heading", { name: "Loan transactions", exact: true }).waitFor();
+        await page.getByRole("heading", { name: "Loan accounts", exact: true }).waitFor();
+        await page.getByText("Emergency Loan", { exact: true }).first().waitFor();
+        await page.locator("#auditEntries").getByText("RCT-LOAN-PAY-FIXTURE", { exact: false }).waitFor();
+        await page.locator("#auditEntries").getByText("Loan disbursed", { exact: false }).waitFor();
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+        await page.getByRole("button", { name: "Back to member register", exact: true }).click();
+        await page.getByRole("heading", { name: "Member register" }).waitFor();
+        const guarantees = account.getByRole("region", { name: "Sample Member loan guarantees" });
+        await guarantees.getByRole("heading", { name: "Loan guarantees" }).waitFor();
+        await guarantees.getByText("Borrower Example", { exact: true }).waitFor();
+        await guarantees.getByText("TEST-099 · Development Loan", { exact: true }).waitFor();
+        await guarantees.getByText(/10,000,000/).waitFor();
+        await guarantees.getByText(/2,500,000/).first().waitFor();
+        await guarantees.getByText(/7,500,000/).first().waitFor();
+        const largeAccount = page.getByRole("region", { name: "Member 002 account summary" });
+        assert.equal(await largeAccount.getByText(/10,000,000/).count(), 4);
+        await page.getByText("1–20 of 45 members", { exact: true }).waitFor();
+        await page.getByText("Page 1 of 3", { exact: true }).waitFor();
+        const memberPager = page.getByRole("navigation", { name: "Member register pages" });
+        await memberPager.getByLabel("Go to page").fill("3");
+        await memberPager.getByRole("button", { name: "Go", exact: true }).click();
+        await page.getByText("41–45 of 45 members", { exact: true }).waitFor();
+        await page.getByText("Page 3 of 3", { exact: true }).waitFor();
+        assert.deepEqual(memberListRequests.at(-1), {
+          query: "", pageNumber: 2, pageSize: 20, sort: "membershipNo", direction: "asc",
+        });
+        const memberFilters = page.locator("#staffMemberSearch");
+        await memberFilters.getByLabel("Sort by").selectOption("fullName");
+        await memberFilters.getByLabel("Order").selectOption("desc");
+        await memberFilters.getByLabel("Members per page").selectOption("50");
+        await memberFilters.getByRole("button", { name: "Search", exact: true }).click();
+        await page.getByText("1–45 of 45 members", { exact: true }).waitFor();
+        await page.getByText("Page 1 of 1", { exact: true }).waitFor();
+        assert.deepEqual(memberListRequests.at(-1), {
+          query: "", pageNumber: 0, pageSize: 50, sort: "fullName", direction: "desc",
+        });
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      }
       staffRole = "Secretary";
       await page.reload();
       await page.getByRole("button", { name: "Member dues", exact: true }).click();
@@ -1620,6 +1967,7 @@ try {
       await page.getByRole("button", { name: "Members", exact: true }).click();
       await page.getByRole("button", { name: "Register member", exact: true }).click();
       await meeting.getByLabel("Full name", { exact: true }).fill("Registration Example");
+      await meeting.locator('select[name="gender"]').selectOption("female");
       await meeting.getByLabel("Telephone", { exact: true }).fill("0700 940858");
       await meeting.getByRole("button", { name: "Save registration", exact: true }).click();
       await page.getByText("Registered EX-0001. Approval is pending.", { exact: true }).waitFor();
@@ -1631,9 +1979,9 @@ try {
       await page.getByRole("button", { name: "Record dues", exact: true }).click();
       await meeting.locator('select[name="method"]').selectOption("cash");
       await meeting.getByLabel("Cash received (UGX)", { exact: true }).fill("15000");
-      await meeting.getByLabel("Cash receipt reference", { exact: true }).fill("FIXTURE-01");
+      await meeting.getByText("The receipt number is generated automatically after saving.", { exact: true }).waitFor();
       await meeting.getByRole("button", { name: "Save dues choice", exact: true }).click();
-      await page.getByText(/Cash receipt recorded/).waitFor();
+      await page.getByText(/Cash receipt RCT-EX-DUES-AUTO recorded/).waitFor();
       await page.getByLabel("Find a member").fill("EX-0010");
       await page.locator("#staffMemberSearch").getByRole("button", { name: "Search" }).click();
       await page.getByRole("button", { name: "Open member record" }).click();
@@ -1738,27 +2086,74 @@ try {
       await page.getByText("Expected closing cash").waitFor();
       if (role === "Treasurer") {
         await page.getByRole("button", { name: "Collections", exact: true }).click();
+        const recentCashEntries = page.locator("details").filter({ hasText: "Recent cash entries" });
+        await recentCashEntries.getByText("Recent cash entries", { exact: true }).click();
+        await recentCashEntries.getByText("Amina Nakitende", { exact: true }).waitFor();
+        const recentMobileRequests = page.getByRole("heading", { name: "Recent mobile-money requests" }).locator("..");
+        await recentMobileRequests.getByText("Amina Nakitende", { exact: true }).waitFor();
         await page.getByRole("button", { name: "Split cash deposit" }).click();
         await meeting.getByLabel("Search member by name or number").fill("EX-0010");
         await meeting.getByRole("button", { name: "Find member" }).click();
         await meeting.getByRole("button", { name: /Follow-up Example/ }).click();
+        await meeting.getByText("Development Loan", { exact: true }).waitFor();
+        assert.equal(await meeting.getByLabel("Development Loan allocation (UGX)").isDisabled(), true);
         await meeting.getByLabel("Cash received (UGX)").fill("35000");
+        await meeting.getByLabel("Member Savings allocation (UGX)").fill("25000");
+        await meeting.getByLabel("Ordinary Shares allocation (UGX)").fill("10000");
+        await meeting.getByText(/Fully allocated/).waitFor();
         await meeting.getByRole("button", { name: "Preview allocation" }).click();
-        await meeting.getByText(/7 shares at .*5,000/).waitFor();
-        await page.keyboard.press("Escape");
+        await meeting.getByText(/2 shares at .*5,000/).waitFor();
+        await meeting.getByRole("button", { name: "Post split cash deposit" }).click();
+        await page.getByText(/Split cash deposit posted/).waitFor();
+        await page.getByRole("button", { name: "Split cash deposit" }).click();
+        await meeting.getByLabel("Search member by name or number").fill("EX-0010");
+        await meeting.getByRole("button", { name: "Find member" }).click();
+        await meeting.getByRole("button", { name: /Follow-up Example/ }).click();
+        await meeting.getByText(splitCashReceipt.receiptNo, { exact: true }).waitFor();
+        await meeting.getByRole("button", { name: "Reverse full split receipt" }).click();
+        await meeting.getByLabel("Reason for reversal").fill("Allocated to the wrong products");
+        await meeting.getByRole("checkbox", { name: /entire split cash receipt/ }).check();
+        await meeting.getByRole("button", { name: "Post full reversal" }).click();
+        await page.getByText(/Split cash receipt reversed/).waitFor();
+        assert.equal(splitCashReceipt.status, "reversed");
+        await page.getByRole("button", { name: "Receive cash deposit" }).click();
+        await meeting.locator('[name="memberId"]').selectOption("m1");
+        await meeting.locator('[name="purpose"]').selectOption("share_purchase");
+        assert.equal(await meeting.locator('[name="amount"]').isEditable(), true);
+        await meeting.locator('[name="amount"]').fill("5500");
+        await meeting.getByRole("button", { name: "Post cash receipt" }).click();
+        await meeting.locator('.message.error').getByText(/No remainder is allowed/).waitFor();
+        await meeting.locator('[name="amount"]').fill("10000");
+        await meeting.locator('#collectionAmountHelp').getByText(/exact multiple of .*5,000/).waitFor();
+        await meeting.getByRole("button", { name: "Post cash receipt" }).click();
+        await page.getByText(/2 shares scheduled · RCT-SHARE-/).waitFor();
         await page.getByRole("button", { name: "Receive cash deposit" }).click();
         await meeting.locator('[name="memberId"]').selectOption("m1");
         await meeting.locator('[name="purpose"]').selectOption("development_contribution");
         await meeting.locator('[name="amount"]').fill("5000");
         await meeting.getByRole("button", { name: "Post cash receipt" }).click();
-        await page.getByText("Cash receipt posted · CASH-FIXTURE", { exact: true }).waitFor();
+        await page.getByText("Cash receipt posted · RCT-CASH-FIXTURE", { exact: true }).waitFor();
         await page.getByRole("button", { name: "Receive cash loan repayment" }).click();
         await meeting.locator('[name="memberId"]').selectOption("m1");
         await meeting.locator('[name="loanId"]').selectOption("collection-loan");
+        assert.equal(await meeting.locator('[name="amount"]').getAttribute("min"), "500");
+        assert.equal(await meeting.locator('[name="amount"]').getAttribute("max"), "30000");
+        await meeting.locator('#collectionAmountHelp').getByText(/500.*30,000/).waitFor();
+        await meeting.locator('[name="amount"]').fill("499");
+        assert.equal(await meeting.locator('[name="amount"]').evaluate((input) => input.checkValidity()), false);
         await meeting.locator('[name="amount"]').fill("1000");
-        await meeting.locator('[name="reference"]').fill("CASH-LOAN-001");
+        assert.equal(await meeting.locator('[name="reference"]').count(), 0);
+        await meeting.getByText("The receipt number will be generated automatically.", { exact: false }).waitFor();
         await meeting.getByRole("button", { name: "Post cash receipt" }).click();
-        await page.getByText("Cash receipt posted · CASH-LOAN-001", { exact: true }).waitFor();
+        await page.getByText("Cash receipt posted · RCT-EX-LR-AUTO-001", { exact: true }).waitFor();
+        await page.getByRole("button", { name: "Record bank deposit slip" }).click();
+        await meeting.locator('[name="memberId"]').selectOption("m1");
+        await meeting.locator('[name="purpose"]').selectOption("development_contribution");
+        await meeting.locator('[name="amount"]').fill("7000");
+        await meeting.getByLabel("Deposit-slip / bank transaction reference").fill("BANK-SLIP-700");
+        await meeting.getByLabel("Narration (optional)").fill("Counter deposit");
+        await meeting.getByRole("button", { name: "Record for approval" }).click();
+        await page.getByText("Bank deposit recorded for approval · Slip BANK-SLIP-700", { exact: true }).waitFor();
         await page.getByRole("button", { name: "Request mobile money" }).click();
         await meeting.locator('[name="memberId"]').selectOption("m1");
         await meeting.locator('[name="purpose"]').selectOption("development_contribution");
@@ -1769,6 +2164,16 @@ try {
         await page.getByText(/Mobile-money request created/).waitFor();
         await page.getByRole("button", { name: "Check status" }).click();
         await page.locator("#collectionFeedback").getByText(/Pending Approval/).waitFor();
+        await page.getByRole("button", { name: "Request mobile money" }).click();
+        await meeting.locator('[name="memberId"]').selectOption("m1");
+        await meeting.locator('[name="purpose"]').selectOption("share_purchase");
+        assert.equal(await meeting.locator('[name="amount"]').isEditable(), true);
+        await meeting.locator('[name="amount"]').fill("10000");
+        await meeting.locator('#collectionAmountHelp').getByText(/one share settles per day/i).waitFor();
+        await meeting.locator('[name="network"]').selectOption("airtel");
+        await meeting.locator('[name="phone"]').fill("0700940858");
+        await meeting.getByRole("button", { name: "Send payment prompt" }).click();
+        await page.getByText(/Mobile-money request created/).waitFor();
         await page.getByRole("button", { name: "View cash paid out", exact: true }).click();
         await page.getByText(/OUT-FIXTURE/).waitFor();
         await page.getByRole("button", { name: "Print or save PDF", exact: true }).click();
@@ -1784,6 +2189,9 @@ try {
         await page.getByText(/OUT-FIXTURE/).waitFor();
         await page.getByRole("button", { name: "Transactions", exact: true }).click();
         await page.getByText(/TXN-FIXTURE/).waitFor();
+        await page.getByText("LR-85E8488536", { exact: false }).first().waitFor();
+        await page.getByText("SPL-EC07524B4B-A2", { exact: false }).first().waitFor();
+        assert.equal(await page.getByText(/MYTE-LR-85E8488536|SPLIT-EC075A93794531F68E824B4B-A2/).count(), 0);
         await page.getByLabel("Member name or number").fill("TEST-001");
         await page.locator('#registerFilters select[name="type"]').selectOption("development_contribution");
         await page.locator('#registerFilters select[name="channel"]').selectOption("cash");
@@ -1798,6 +2206,8 @@ try {
         assert.equal(workbook.readUInt32LE(0), 0x04034b50);
         assert.match(workbook.toString("utf8"), /<t xml:space="preserve">TXN-FIXTURE<\/t>/);
         assert.match(workbook.toString("utf8"), /NEXT-TXN-FIXTURE/);
+        assert.match(workbook.toString("utf8"), /LR-85E8488536/);
+        assert.match(workbook.toString("utf8"), /SPL-EC07524B4B-A2/);
         await page.getByRole("button", { name: "Reverse transaction", exact: true }).click();
         await meeting.getByLabel("Reason for reversal").fill("Duplicate fixture receipt");
         await meeting.getByRole("checkbox", { name: /confirm that this entry/ }).check();
@@ -1805,7 +2215,7 @@ try {
         await page.getByText("Reversed by NEXT-TXN-FIXTURE-REV", { exact: false }).waitFor();
         assert.equal(await page.getByRole("button", { name: "Reverse transaction", exact: true }).count(), 0);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
-        await page.getByRole("button", { name: "View member audit", exact: true }).click();
+        await page.getByRole("button", { name: "View member audit", exact: true }).first().click();
         await page.getByRole("heading", { name: "Sample Member · TEST-001" }).waitFor();
         await page.getByText(/Closing balance/).first().waitFor();
         await page.getByText(/950,000/).first().waitFor();
@@ -1831,6 +2241,10 @@ try {
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
         await page.getByRole("button", { name: "Loans", exact: true }).click();
         await page.getByRole("button", { name: "Record signed paid loan", exact: true }).click();
+        const loanProduct = meeting.getByRole("combobox", { name: "Loan product" });
+        await loanProduct.waitFor();
+        assert.equal(await loanProduct.inputValue(), "general");
+        assert.equal(await loanProduct.locator("option:checked").textContent(), "General Loan");
         await meeting.getByRole("searchbox", { name: "Search borrower" }).fill("TEST-001");
         await meeting.getByRole("button", { name: "Select borrower Sample Member" }).click();
         await meeting.getByRole("searchbox", { name: "Search guarantors who signed" }).fill("Guarantor");
@@ -1956,14 +2370,15 @@ try {
         .getByText("Ordinary Shares", { exact: true }).waitFor();
       await page.getByText(/10,000.*on hold/).waitFor();
       const balanceRegister = page.getByRole("article", { name: "Shares and register" });
-      await balanceRegister.getByText("6 recorded shares", { exact: true }).waitFor();
+      await balanceRegister.getByText("31 recorded shares", { exact: true }).waitFor();
       await balanceRegister.getByText(/TEST-SHARE-1/).waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
       await page.getByRole("button", { name: "Statement", exact: true }).click();
       await page.getByText("Savings · Development", { exact: true }).waitFor();
-      assert.equal(await page.getByText("Deposit narration", { exact: true }).count(), 0);
+      assert.equal(await page.getByText("Deposit narration", { exact: true }).isVisible(), false);
       assert.equal(await page.getByLabel("Statement layout").inputValue(), "list");
       await page.getByText("Savings · Development", { exact: true }).click();
+      await page.getByText("Deposit narration", { exact: true }).waitFor();
       await page.getByText("ST-1", { exact: true }).waitFor();
       await page.getByLabel("Statement layout").selectOption("ledger");
       await page.getByRole("columnheader", { name: "Running balance" }).waitFor();
