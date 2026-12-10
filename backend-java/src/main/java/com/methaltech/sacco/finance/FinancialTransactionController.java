@@ -1508,7 +1508,8 @@ class FinancialTransactionController {
     }
 
     private ResponseEntity<?> postingAuthorization(AuthService.CurrentSession currentSession) {
-        if (!authService.canPostSaccoFunds(currentSession.user())) {
+		if (!authService.isPlatform(currentSession.user())
+				&& !authService.canPostSaccoFunds(currentSession.user())) {
             return authService.fundPostingOfficialRequired();
         }
         if (!authService.hasPermission(currentSession.user(), "transactions:create")) {
