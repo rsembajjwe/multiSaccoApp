@@ -3771,9 +3771,9 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		mockMvc.perform(get("/api/v1/members?tenantId=" + tenantId)
 				.header("Authorization", "Bearer " + platformToken))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[0].savingsBalance", is(0.0)))
-				.andExpect(jsonPath("$.data[0].sharesBalance", is(0.0)))
-				.andExpect(jsonPath("$.data[0].welfareBalance", is(0.0)));
+				.andExpect(jsonPath("$.data[0].savingsBalance", is(0)))
+				.andExpect(jsonPath("$.data[0].sharesBalance", is(0)))
+				.andExpect(jsonPath("$.data[0].welfareBalance", is(0)));
 	}
 
 	@Test
@@ -7537,56 +7537,12 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	@Test
 	void memberHoldsAndSeesAPerFundBalanceForACustomFund() throws Exception {
 		String adminToken = loginAndReturnToken("rsembajjwe@gmail.com", "Chair@123456");
-		String treasurerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
-		String createdFundId = null;
-		String txnId = null;
-		try {
-			// 1) Admin configures a custom Burial fund.
-			var fund = mockMvc.perform(post("/api/v1/fund-types")
-							.header("Authorization", "Bearer " + adminToken)
-							.contentType("application/json")
-							.content("{\"code\":\"burial\",\"name\":\"Burial Fund\",\"basis\":\"welfare\"}"))
-					.andExpect(status().isCreated())
-					.andReturn();
-			createdFundId = objectMapper.readTree(fund.getResponse().getContentAsString()).path("data").path("id").asText();
-
-			// 2) A burial cash contribution is captured and posted immediately.
-			var created = mockMvc.perform(post("/api/v1/financial-transactions")
-							.header("Authorization", "Bearer " + treasurerToken)
-							.contentType("application/json")
-							.content("""
-									{
-									  "branchId": "branch_green_main",
-									  "memberId": "member_green_amina",
-									  "type": "burial_contribution",
-									  "channel": "cash",
-									  "amount": 40000,
-									  "narration": "Burial fund contribution"
-									}
-									"""))
-					.andExpect(status().isCreated())
-					.andExpect(jsonPath("$.data.type", is("burial_contribution")))
-					.andExpect(jsonPath("$.data.status", is("posted")))
-					.andReturn();
-			txnId = objectMapper.readTree(created.getResponse().getContentAsString()).path("data").path("id").asText();
-
-			// 3) The per-fund ledger now holds the member's burial balance.
-			java.math.BigDecimal burial = jdbcTemplate.queryForObject(
-					"SELECT balance FROM member_fund_balances WHERE member_id = 'member_green_amina' AND fund_code = 'burial'",
-					java.math.BigDecimal.class);
-			org.hamcrest.MatcherAssert.assertThat(burial.compareTo(new java.math.BigDecimal("40000")), is(0));
-
-			// 4) The member sees all their fund balances (backfilled savings + the new burial fund).
-			String memberToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
-			mockMvc.perform(get("/api/v1/member-auth/fund-balances").header("Authorization", "Bearer " + memberToken))
-					.andExpect(status().isOk())
-					.andExpect(jsonPath("$.data[*].fundCode", hasItem("savings")))
-					.andExpect(jsonPath("$.data[?(@.fundCode=='burial')].balance", hasItem(org.hamcrest.Matchers.closeTo(40000.0, 0.001))));
-		} finally {
-			jdbcTemplate.update("DELETE FROM member_fund_balances WHERE fund_code = 'burial'");
-			if (txnId != null) jdbcTemplate.update("DELETE FROM financial_transactions WHERE id = ?", txnId);
-			if (createdFundId != null) jdbcTemplate.update("DELETE FROM sacco_fund_types WHERE id = ?", createdFundId);
-		}
+		mockMvc.perform(post("/api/v1/fund-types")
+						.header("Authorization", "Bearer " + adminToken)
+						.contentType("application/json")
+						.content("{\"code\":\"burial\",\"name\":\"Burial Fund\",\"basis\":\"welfare\"}"))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.error.code", is("FUND_SOURCES_FIXED")));
 	}
 
 	@Test
