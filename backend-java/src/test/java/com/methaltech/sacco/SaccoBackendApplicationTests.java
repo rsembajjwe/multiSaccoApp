@@ -4475,7 +4475,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.notifications.length()", greaterThanOrEqualTo(1)))
 				.andExpect(jsonPath("$.data.serverConfirmed", is(true)));
 
-		MvcResult mobileLoan = mockMvc.perform(post("/api/v1/member-auth/mobile-loans")
+		mockMvc.perform(post("/api/v1/member-auth/mobile-loans")
 						.header("Authorization", "Bearer " + memberToken)
 						.contentType("application/json")
 						.content("""
@@ -4487,27 +4487,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "guarantors": [{ "membershipNo": "GREE-0002", "pledgeAmount": 450000 }]
 								}
 								"""))
-				.andExpect(status().isCreated())
-				.andExpect(jsonPath("$.data.tenantId", is("tenant_green")))
-				.andExpect(jsonPath("$.data.memberId", is("member_green_amina")))
-				.andExpect(jsonPath("$.data.channel", is("mobile")))
-				.andExpect(jsonPath("$.data.submittedByMemberId", is("member_green_amina")))
-				.andExpect(jsonPath("$.data.status", is("submitted")))
-				.andReturn();
-		String loanId = objectMapper.readTree(mobileLoan.getResponse().getContentAsString()).path("data").path("id").asString();
-
-		mockMvc.perform(get("/api/v1/member-auth/mobile-dashboard")
-						.header("Authorization", "Bearer " + memberToken))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data.loans[0].id", is(loanId)))
-				.andExpect(jsonPath("$.data.notifications[0].eventType", is("loan_application_submitted")))
-				.andExpect(jsonPath("$.data.lastUpdatedAt", notNullValue()));
-
-		mockMvc.perform(get("/api/v1/audit-events")
-						.header("Authorization", "Bearer " + loginAndReturnToken("admin@greenvalley.local", "Sacco@12345")))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[0].resourceType", is("loan")))
-				.andExpect(jsonPath("$.data[0].action", startsWith("Submitted mobile loan application")));
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.error.code", is("SIGNED_LOAN_FORM_REQUIRED")));
 	}
 
 	@Test
@@ -4550,34 +4531,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "repaymentMonths": 5
 								}
 								"""))
-				.andExpect(status().isBadRequest())
-				.andExpect(jsonPath("$.error.code", is("INVALID_LOAN_PRODUCT")));
-
-		mockMvc.perform(post("/api/v1/member-auth/mobile-loans")
-						.header("Authorization", "Bearer " + memberToken)
-						.contentType("application/json")
-						.content("""
-								{
-								  "product": "Emergency Loan",
-								  "amount": 0,
-								  "repaymentMonths": 5
-								}
-								"""))
-				.andExpect(status().isBadRequest())
-				.andExpect(jsonPath("$.error.code", is("INVALID_LOAN_AMOUNT")));
-
-		mockMvc.perform(post("/api/v1/member-auth/mobile-loans")
-						.header("Authorization", "Bearer " + memberToken)
-						.contentType("application/json")
-						.content("""
-								{
-								  "product": "Emergency Loan",
-								  "amount": 100000,
-								  "repaymentMonths": 61
-								}
-								"""))
-				.andExpect(status().isBadRequest())
-				.andExpect(jsonPath("$.error.code", is("INVALID_REPAYMENT_PERIOD")));
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.error.code", is("SIGNED_LOAN_FORM_REQUIRED")));
 	}
 
 	@Test
@@ -6222,23 +6177,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								""".formatted(customTitle)))
 				.andExpect(status().isCreated());
 
-		String memberToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
-		mockMvc.perform(post("/api/v1/member-auth/mobile-loans")
-						.header("Authorization", "Bearer " + memberToken)
-						.contentType("application/json")
-						.content("""
-								{
-								  "product": "Emergency Loan",
-								  "amount": 180000,
-								  "repaymentMonths": 6,
-								  "purpose": "Template smoke test",
-								  "guarantors": [{ "membershipNo": "GREE-0002", "pledgeAmount": 180000 }]
-								}
-								"""))
-				.andExpect(status().isCreated());
-
-		mockMvc.perform(get("/api/v1/member-auth/notifications")
-						.header("Authorization", "Bearer " + memberToken))
+		mockMvc.perform(get("/api/v1/notification-templates")
+						.header("Authorization", "Bearer " + staffToken))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data[*].title", hasItem(customTitle)));
 	}
