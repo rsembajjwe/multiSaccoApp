@@ -6899,8 +6899,13 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				"SELECT savings_balance FROM members WHERE id = 'member_green_amina'", java.math.BigDecimal.class);
 		java.math.BigDecimal originalShares = jdbcTemplate.queryForObject(
 				"SELECT shares_balance FROM members WHERE id = 'member_green_amina'", java.math.BigDecimal.class);
+		java.math.BigDecimal originalFundSavings = jdbcTemplate.queryForObject(
+				"SELECT balance FROM member_fund_balances WHERE member_id = 'member_green_amina' AND fund_code = 'savings'",
+				java.math.BigDecimal.class);
 		try {
 			jdbcTemplate.update("UPDATE members SET savings_balance = 100000 WHERE id = 'member_green_amina'");
+			jdbcTemplate.update("UPDATE member_fund_balances SET balance = 100000 WHERE member_id = 'member_green_amina' AND fund_code = 'savings'");
+			entityManager.clear();
 
 			// Treasurer (maker) initiates a savings -> shares transfer.
 			MvcResult created = mockMvc.perform(post("/api/v1/savings-transfers")
@@ -6981,6 +6986,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		} finally {
 			jdbcTemplate.update("DELETE FROM savings_transfers WHERE source_member_id = 'member_green_amina'");
 			jdbcTemplate.update("UPDATE members SET savings_balance = ?, shares_balance = ? WHERE id = 'member_green_amina'", originalSavings, originalShares);
+			jdbcTemplate.update("UPDATE member_fund_balances SET balance = ? WHERE member_id = 'member_green_amina' AND fund_code = 'savings'", originalFundSavings);
 		}
 	}
 
@@ -8180,6 +8186,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		jdbcTemplate.update("update loan_repayment_schedules set due_date = ? where loan_id = ? and installment_no = 2", today.minusDays(45), loanId);
 		jdbcTemplate.update("update loan_repayment_schedules set due_date = ? where loan_id = ? and installment_no = 3", today.minusDays(100), loanId);
 		jdbcTemplate.update("update loan_repayment_schedules set due_date = ? where loan_id = ? and installment_no = 4", today, loanId);
+		entityManager.clear();
 
 		MvcResult loans = mockMvc.perform(get("/api/v1/loans")
 						.header("Authorization", "Bearer " + staffToken))
@@ -10154,7 +10161,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		String borrowerId = newFundedActiveMember(saccoToken).memberId();
 
 		MvcResult createdLoan = mockMvc.perform(post("/api/v1/loans")
-						.header("Authorization", "Bearer " + loanOriginatorToken)
+						.header("Authorization", "Bearer " + saccoToken)
 						.contentType("application/json")
 						.content(paidLoanRequest("""
 								{
