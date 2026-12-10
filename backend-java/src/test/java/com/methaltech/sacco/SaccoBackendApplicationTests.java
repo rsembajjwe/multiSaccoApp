@@ -9337,6 +9337,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andReturn();
 		String managedMemberId = objectMapper.readTree(createdMember.getResponse().getContentAsString()).path("data").path("id").asString();
 		jdbcTemplate.update("update members set savings_balance = 20000, status = 'active' where id = ?", managedMemberId);
+		jdbcTemplate.update("update member_fund_balances set balance = 20000 where member_id = ? and fund_code = 'savings'", managedMemberId);
+		entityManager.clear();
 
 		mockMvc.perform(get("/api/v1/members")
 						.header("Authorization", "Bearer " + branchManagerToken))
@@ -9381,6 +9383,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isCreated())
 				.andReturn();
 		String reference = objectMapper.readTree(createdTransaction.getResponse().getContentAsString()).path("data").path("reference").asString();
+		entityManager.flush();
 		org.junit.jupiter.api.Assertions.assertEquals(1, jdbcTemplate.queryForObject(
 				"select count(*) from treasury_cash_entries where tenant_id = ? and reference = ? and purpose = 'member_payout' and direction = 'out'",
 				Integer.class,
@@ -9521,7 +9524,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		String branchManagerToken = loginAndReturnToken(managerEmail, "Plain@12345");
 
 		MvcResult createdLoan = mockMvc.perform(post("/api/v1/loans")
-						.header("Authorization", "Bearer " + branchManagerToken)
+						.header("Authorization", "Bearer " + saccoToken)
 						.contentType("application/json")
 						.content(paidLoanRequest("""
 								{
@@ -9680,6 +9683,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andReturn();
 		String memberId = objectMapper.readTree(member.getResponse().getContentAsString()).path("data").path("id").asString();
 		jdbcTemplate.update("update members set savings_balance = 30000 where id = ?", memberId);
+		jdbcTemplate.update("update member_fund_balances set balance = 30000 where member_id = ? and fund_code = 'savings'", memberId);
+		entityManager.clear();
 
 		mockMvc.perform(patch("/api/v1/members/" + memberId + "/status")
 						.header("Authorization", "Bearer " + saccoToken)

@@ -1,5 +1,6 @@
 package com.methaltech.sacco.notification;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.methaltech.sacco.api.ApiErrorResponse;
 import com.methaltech.sacco.api.ApiResponse;
 import com.methaltech.sacco.api.PageParams;
@@ -703,16 +704,20 @@ class NotificationController {
             String mode,
             Instant scheduledAt,
             List<Instant> scheduledAtList,
-            boolean sendEmail) {
-        BroadcastMessageRequest(String tenantId, String title, String body, List<String> memberIds,
-                String mode, Instant scheduledAt) {
-            this(tenantId, title, body, memberIds, mode, scheduledAt, List.of(), false);
-        }
+			boolean sendEmail) {
+		@JsonCreator
+		BroadcastMessageRequest {
+		}
 
-        BroadcastMessageRequest(String tenantId, String title, String body, List<String> memberIds) {
-            this(tenantId, title, body, memberIds, "custom", null, List.of(), false);
-        }
-    }
+		BroadcastMessageRequest(String tenantId, String title, String body, List<String> memberIds,
+				String mode, Instant scheduledAt) {
+			this(tenantId, title, body, memberIds, mode, scheduledAt, List.of(), false);
+		}
+
+		BroadcastMessageRequest(String tenantId, String title, String body, List<String> memberIds) {
+			this(tenantId, title, body, memberIds, "custom", null, List.of(), false);
+		}
+	}
 
     record BroadcastMessageResponse(int recipients, String title) {
     }
