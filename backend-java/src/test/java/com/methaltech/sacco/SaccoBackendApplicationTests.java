@@ -19,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.containsString;
@@ -2709,7 +2710,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		MvcResult created = mockMvc.perform(post("/api/v1/loans")
 						.header("Authorization", "Bearer " + admin)
 						.contentType("application/json")
-						.content("""
+						.content(paidLoanRequest("""
 								{
 								  "memberId": "%s",
 								  "product": "Emergency Loan",
@@ -2717,7 +2718,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "repaymentMonths": 4,
 								  "signedFormReference": "FORM-FINAL-APPROVER"
 								}
-								""".formatted(borrowerId)))
+								""".formatted(borrowerId))))
 				.andExpect(status().isCreated())
 				.andReturn();
 		String loanId = objectMapper.readTree(created.getResponse().getContentAsString())
@@ -8100,7 +8101,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		MvcResult createdLoan = mockMvc.perform(post("/api/v1/loans")
 						.header("Authorization", "Bearer " + token)
 						.contentType("application/json")
-						.content("""
+						.content(paidLoanRequest("""
 								{
 								  "memberId": "%s",
 								  "product": "Development Loan",
@@ -8109,7 +8110,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "signedFormReference": "FORM-TEST-APPLICATION",
 								  "purpose": "Stock expansion"
 								}
-								""".formatted(borrower.memberId())))
+								""".formatted(borrower.memberId()))))
 				.andExpect(status().isCreated())
 				.andExpect(jsonPath("$.data.tenantId", is("tenant_green")))
 				.andExpect(jsonPath("$.data.memberId", is(borrower.memberId())))
@@ -8185,7 +8186,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		MvcResult createdLoan = mockMvc.perform(post("/api/v1/loans")
 						.header("Authorization", "Bearer " + token)
 						.contentType("application/json")
-						.content("""
+						.content(paidLoanRequest("""
 								{
 								  "memberId": "%s",
 								  "product": "Emergency Loan",
@@ -8193,7 +8194,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "repaymentMonths": 4,
 								  "signedFormReference": "FORM-TEST-APPRAISAL"
 								}
-								""".formatted(borrowerId)))
+								""".formatted(borrowerId))))
 				.andExpect(status().isCreated())
 				.andReturn();
 		String loanId = objectMapper.readTree(createdLoan.getResponse().getContentAsString()).path("data").path("id").asString();
@@ -8299,7 +8300,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		MvcResult createdLoan = mockMvc.perform(post("/api/v1/loans")
 						.header("Authorization", "Bearer " + staffToken)
 						.contentType("application/json")
-						.content("""
+						.content(paidLoanRequest("""
 								{
 								  "memberId": "%s",
 								  "product": "Emergency Loan",
@@ -8308,7 +8309,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "signedFormReference": "FORM-TEST-DUAL-APPROVAL",
 								  "guarantorMemberIds": ["member_green_grace"]
 								}
-								""".formatted(borrowerId)))
+								""".formatted(borrowerId))))
 				.andExpect(status().isCreated())
 				.andReturn();
 		String loanId = objectMapper.readTree(createdLoan.getResponse().getContentAsString()).path("data").path("id").asString();
@@ -8342,7 +8343,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		MvcResult createdLoan = mockMvc.perform(post("/api/v1/loans")
 						.header("Authorization", "Bearer " + token)
 						.contentType("application/json")
-						.content("""
+						.content(paidLoanRequest("""
 								{
 								  "memberId": "%s",
 								  "product": "Emergency Loan",
@@ -8350,7 +8351,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "repaymentMonths": 4,
 								  "signedFormReference": "FORM-TEST-DECISION"
 								}
-								""".formatted(decisionBorrowerId)))
+								""".formatted(decisionBorrowerId))))
 				.andExpect(status().isCreated())
 				.andReturn();
 
@@ -8602,7 +8603,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		MvcResult createdLoan = mockMvc.perform(post("/api/v1/loans")
 						.header("Authorization", "Bearer " + staffToken)
 						.contentType("application/json")
-						.content("""
+						.content(paidLoanRequest("""
 								{
 								  "memberId": "%s",
 								  "product": "Emergency Loan",
@@ -8610,7 +8611,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "repaymentMonths": 4,
 								  "signedFormReference": "FORM-TEST-GUARANTOR"
 								}
-								""".formatted(applicant.memberId())))
+								""".formatted(applicant.memberId()))))
 				.andExpect(status().isCreated())
 				.andReturn();
 
@@ -8937,7 +8938,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		MvcResult duplicateLoan = mockMvc.perform(post("/api/v1/loans")
 						.header("Authorization", "Bearer " + staffToken)
 						.contentType("application/json")
-						.content("""
+						.content(paidLoanRequest("""
 								{
 								  "memberId": "%s",
 								  "product": "Emergency Loan",
@@ -8945,7 +8946,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "repaymentMonths": 4,
 								  "signedFormReference": "FORM-TEST-DUPLICATE-GUARANTOR"
 								}
-								""".formatted(duplicateBorrowerId)))
+								""".formatted(duplicateBorrowerId))))
 				.andExpect(status().isCreated())
 				.andReturn();
 
@@ -8978,7 +8979,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		MvcResult capacityLoan = mockMvc.perform(post("/api/v1/loans")
 						.header("Authorization", "Bearer " + staffToken)
 						.contentType("application/json")
-						.content("""
+						.content(paidLoanRequest("""
 								{
 								  "memberId": "%s",
 								  "product": "School Fees Loan",
@@ -8986,7 +8987,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "repaymentMonths": 4,
 								  "signedFormReference": "FORM-TEST-GUARANTOR-CAPACITY"
 								}
-								""".formatted(capacityBorrowerId)))
+								""".formatted(capacityBorrowerId))))
 				.andExpect(status().isCreated())
 				.andReturn();
 
@@ -9008,7 +9009,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		MvcResult invalidAmountLoan = mockMvc.perform(post("/api/v1/loans")
 						.header("Authorization", "Bearer " + staffToken)
 						.contentType("application/json")
-						.content("""
+						.content(paidLoanRequest("""
 								{
 								  "memberId": "%s",
 								  "product": "Development Loan",
@@ -9016,7 +9017,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "repaymentMonths": 4,
 								  "signedFormReference": "FORM-TEST-GUARANTOR-AMOUNT"
 								}
-								""".formatted(invalidAmountBorrowerId)))
+								""".formatted(invalidAmountBorrowerId))))
 				.andExpect(status().isCreated())
 				.andReturn();
 
@@ -9043,7 +9044,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		MvcResult createdLoan = mockMvc.perform(post("/api/v1/loans")
 						.header("Authorization", "Bearer " + staffToken)
 						.contentType("application/json")
-						.content("""
+						.content(paidLoanRequest("""
 								{
 								  "memberId": "%s",
 								  "product": "Emergency Loan",
@@ -9051,7 +9052,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "repaymentMonths": 3,
 								  "signedFormReference": "FORM-TEST-GUARANTOR-INVALID"
 								}
-								""".formatted(borrowerId)))
+								""".formatted(borrowerId))))
 				.andExpect(status().isCreated())
 				.andReturn();
 
@@ -9891,7 +9892,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		MvcResult createdLoan = mockMvc.perform(post("/api/v1/loans")
 						.header("Authorization", "Bearer " + branchManagerToken)
 						.contentType("application/json")
-						.content("""
+						.content(paidLoanRequest("""
 								{
 								  "tenantId": "tenant_green",
 								  "memberId": "%s",
@@ -9901,7 +9902,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "signedFormReference": "FORM-TEST-BRANCH-LOAN",
 								  "purpose": "Branch-scoped loan"
 								}
-								""".formatted(borrowerId)))
+								""".formatted(borrowerId))))
 				.andExpect(status().isCreated())
 				.andReturn();
 		String loanId = objectMapper.readTree(createdLoan.getResponse().getContentAsString()).path("data").path("id").asString();
@@ -10526,7 +10527,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		MvcResult createdLoan = mockMvc.perform(post("/api/v1/loans")
 						.header("Authorization", "Bearer " + loanOriginatorToken)
 						.contentType("application/json")
-						.content("""
+						.content(paidLoanRequest("""
 								{
 								  "memberId": "%s",
 								  "product": "Emergency Loan",
@@ -10534,7 +10535,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "repaymentMonths": 6,
 								  "signedFormReference": "FORM-TEST-PERMISSIONS"
 								}
-								""".formatted(borrowerId)))
+								""".formatted(borrowerId))))
 				.andExpect(status().isCreated())
 				.andExpect(jsonPath("$.data.tenantId", is("tenant_green")))
 				.andReturn();
@@ -10710,6 +10711,15 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	private String createApprovedAndDisbursedLoan(String staffToken, int amount) throws Exception {
 		return createApprovedAndDisbursedLoanForNewMember(staffToken, amount).loanId();
+	}
+
+	private String paidLoanRequest(String payload) throws Exception {
+		ObjectNode request = (ObjectNode) objectMapper.readTree(payload);
+		request.put("signedDisbursementOn", LocalDate.now(java.time.ZoneId.of("Africa/Kampala")).toString());
+		request.put("paperSignerOffice", "chairperson");
+		request.put("treasurerConfirmedEligibility", true);
+		request.put("paidChannel", "cash");
+		return objectMapper.writeValueAsString(request);
 	}
 
 	/**
