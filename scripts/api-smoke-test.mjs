@@ -161,7 +161,7 @@ try {
 
   const customRole = await api("POST", "/roles", {
     name: `Smoke Cashier ${Date.now()}`,
-    permissionIds: ["members:view", "transactions:create", "transactions:create"]
+    permissionIds: ["members:view", "roles:view", "members:view"]
   }, saccoToken);
   assert(customRole.data.tenantId === "tenant_green", "Custom role should be created in authenticated tenant");
   assert(customRole.data.permissionIds.length === 2, "Custom role should deduplicate permissions");
