@@ -200,9 +200,10 @@ try {
   assert(crossTenantAssignment.status === 400, "User role assignment should reject cross-tenant roles");
 
   const loanCheckerRole = await api("POST", "/roles", {
+    tenantId: "tenant_green",
     name: `Smoke Loan Checker ${Date.now()}`,
     permissionIds: ["loans:view", "loans:approve", "loans:disburse", "transactions:approve"]
-  }, saccoToken);
+  }, platformToken);
   await api("PUT", `/users/${user.data.id}/roles`, {
     roleIds: [loanCheckerRole.data.id]
   }, saccoToken);
