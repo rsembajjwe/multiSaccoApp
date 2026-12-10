@@ -348,7 +348,9 @@ class AuthController {
                 .toList();
         if (roleIds.isEmpty()) return false;
         return roleRepository.findAllById(roleIds).stream()
-                .anyMatch(role -> role.isProtectedRole() && role.getName().toLowerCase().contains("administrator"));
+                .anyMatch(role -> role.isProtectedRole()
+                        && (role.getName().toLowerCase().contains("administrator")
+                        || role.getName().equalsIgnoreCase("chairperson")));
     }
 
     private String mfaCode() {
