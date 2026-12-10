@@ -1479,7 +1479,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				  AND (
 				    NOT EXISTS (SELECT 1 FROM role_permissions grant_row WHERE grant_row.role_id = role.id AND grant_row.permission_id = 'loans:view')
 				    OR NOT EXISTS (SELECT 1 FROM role_permissions grant_row WHERE grant_row.role_id = role.id AND grant_row.permission_id = 'loans:approve')
-				    OR EXISTS (SELECT 1 FROM role_permissions grant_row WHERE grant_row.role_id = role.id AND grant_row.permission_id IN ('loans:create', 'loans:disburse'))
+				    OR NOT EXISTS (SELECT 1 FROM role_permissions grant_row WHERE grant_row.role_id = role.id AND grant_row.permission_id = 'loans:create')
+				    OR NOT EXISTS (SELECT 1 FROM role_permissions grant_row WHERE grant_row.role_id = role.id AND grant_row.permission_id = 'loans:disburse')
 				  )
 				""", Integer.class));
 		org.junit.jupiter.api.Assertions.assertEquals(0, jdbcTemplate.queryForObject("""
@@ -1530,13 +1531,13 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_chairperson')].permissionIds[*]", hasItem("fund-types:manage")))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_chairperson')].permissionIds[*]", hasItem("members:create")))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_chairperson')].permissionIds[*]", not(hasItem("accounting:post"))))
-				.andExpect(jsonPath("$.data[?(@.id == 'role_green_accountant')].permissionIds[*]", hasItem("accounting:post")))
+				.andExpect(jsonPath("$.data[?(@.id == 'role_green_accountant')].permissionIds[*]", not(hasItem("accounting:post"))))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_teller')].permissionIds[*]", hasItem("transactions:create")))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_auditor')].permissionIds[*]", hasItem("reports:view")));
 	}
 
 	@Test
-	void chairpersonCanReadMemberAccountsButCannotChangeMemberStatusOrPostFinancials() throws Exception {
+	void chairpersonCanManageMembersButCannotPostFinancials() throws Exception {
 		String token = loginAndReturnToken("rsembajjwe@gmail.com", "Chair@123456");
 
 		mockMvc.perform(get("/api/v1/members")
@@ -1551,8 +1552,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 						.content("""
 								{ "status": "active" }
 								"""))
-				.andExpect(status().isForbidden())
-				.andExpect(jsonPath("$.error.message", containsString("members:approve")));
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.status", is("active")));
 
 		mockMvc.perform(post("/api/v1/financial-transactions")
 						.header("Authorization", "Bearer " + token)
@@ -10592,6 +10593,43 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	}
 
 	private void approveTenantRegistration(String platformToken, String tenantId) throws Exception {
+		String branchId = objectMapper.readTree(mockMvc.perform(get("/api/v1/branches?tenantId=" + tenantId)
+						.header("Authorization", "Bearer " + platformToken))
+				.andExpect(status().isOk())
+				.andReturn().getResponse().getContentAsString())
+				.path("data").get(0).path("id").asString();
+		long unique = Math.floorMod(System.nanoTime(), 1000000L);
+		int index = 0;
+		for (String office : new String[] {"chairperson", "vice-chairperson", "secretary", "treasurer"}) {
+			MvcResult official = mockMvc.perform(post("/api/v1/members")
+							.header("Authorization", "Bearer " + platformToken)
+							.contentType("application/json")
+							.content("""
+									{
+									  "tenantId": "%s",
+									  "branchId": "%s",
+									  "fullName": "Activation %s Official",
+									  "memberType": "individual",
+									  "phone": "+256704%06d"
+									}
+									""".formatted(tenantId, branchId, office, unique + index++)))
+					.andExpect(status().isCreated())
+					.andReturn();
+			String memberId = objectMapper.readTree(official.getResponse().getContentAsString())
+					.path("data").path("id").asString();
+			mockMvc.perform(patch("/api/v1/tenants/" + tenantId + "/officials/" + office)
+							.header("Authorization", "Bearer " + platformToken)
+							.contentType("application/json")
+							.content("{\"memberId\":\"" + memberId + "\"}"))
+					.andExpect(status().isOk());
+		}
+		mockMvc.perform(patch("/api/v1/tenants/" + tenantId + "/status")
+						.header("Authorization", "Bearer " + platformToken)
+						.contentType("application/json")
+						.content("""
+								{ "status": "approved" }
+								"""))
+				.andExpect(status().isOk());
 		mockMvc.perform(patch("/api/v1/tenants/" + tenantId + "/status")
 						.header("Authorization", "Bearer " + platformToken)
 						.contentType("application/json")

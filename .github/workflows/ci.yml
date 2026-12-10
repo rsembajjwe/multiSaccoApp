@@ -154,6 +154,9 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      # The three Android builds resolve the same Gradle/Kotlin graph. Running them
+      # concurrently can trip Maven Central's per-runner HTTP 429 rate limit.
+      max-parallel: 1
       matrix:
         app: [member_app, staff_app, proprietor_app]
 
