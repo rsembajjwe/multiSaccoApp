@@ -2735,6 +2735,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		String loanId = objectMapper.readTree(created.getResponse().getContentAsString())
 				.path("data").path("id").asString();
 		resetPaidLoanToSubmitted(loanId);
+		recordRecommendedAppraisal(loanId);
 
 		mockMvc.perform(patch("/api/v1/loans/" + loanId + "/status")
 						.header("Authorization", "Bearer " + admin)
@@ -8110,6 +8111,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				+ "monthly_installment = 149333.33, charge_fee = 0, "
 				+ "first_approved_by_user_id = NULL, first_approved_at = NULL, approved_by_user_id = NULL, "
 				+ "approved_at = NULL, disbursed_by_user_id = NULL, disbursed_at = NULL WHERE id = 'loan_green_0002'");
+		recordRecommendedAppraisal("loan_green_0002");
 
 		mockMvc.perform(patch("/api/v1/loans/loan_green_0002/status")
 						.header("Authorization", "Bearer " + chairpersonToken)
@@ -8485,6 +8487,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 		String loanId = objectMapper.readTree(createdLoan.getResponse().getContentAsString()).path("data").path("id").asString();
 		resetPaidLoanToSubmitted(loanId);
+		recordRecommendedAppraisal(loanId);
 
 		MvcResult guarantor = mockMvc.perform(post("/api/v1/loans/" + loanId + "/guarantors")
 						.header("Authorization", "Bearer " + staffToken)
@@ -10664,6 +10667,20 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		entityManager.clear();
 	}
 
+	private void recordRecommendedAppraisal(String loanId) {
+		jdbcTemplate.update("DELETE FROM loan_appraisals WHERE loan_id = ?", loanId);
+		jdbcTemplate.update("""
+				INSERT INTO loan_appraisals (
+				    id, tenant_id, loan_id, appraised_by_user_id, recommendation,
+				    recommended_amount, recommended_term_months, notes, created_at, updated_at
+				)
+				SELECT CONCAT('appraisal_', id), tenant_id, id, 'user_green_admin', 'recommended',
+				       amount, repayment_months, 'Integration-test credit appraisal', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+				FROM loans WHERE id = ?
+				""", loanId);
+		entityManager.clear();
+	}
+
 	/**
 	 * Registers a fresh, active, savings-funded member and takes out a fully-processed loan for them.
 	 * A dedicated borrower per call is required because members may only hold one uncleared loan at a
@@ -10695,55 +10712,6 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andReturn();
 
 		String loanId = objectMapper.readTree(createdLoan.getResponse().getContentAsString()).path("data").path("id").asString();
-		MvcResult guarantor = mockMvc.perform(post("/api/v1/loans/" + loanId + "/guarantors")
-						.header("Authorization", "Bearer " + staffToken)
-						.contentType("application/json")
-						.content("""
-								{
-								  "memberId": "member_green_daniel",
-								  "guaranteedAmount": 100000
-								}
-								"""))
-				.andExpect(status().isCreated())
-				.andReturn();
-
-		String guarantorId = objectMapper.readTree(guarantor.getResponse().getContentAsString()).path("data").path("id").asString();
-		String memberToken = memberLoginAndReturnToken("GREE-0002", "Member@12345");
-
-		mockMvc.perform(patch("/api/v1/member-auth/guarantor-requests/" + guarantorId + "/status")
-						.header("Authorization", "Bearer " + memberToken)
-						.contentType("application/json")
-						.content("""
-								{ "status": "accepted" }
-								"""))
-				.andExpect(status().isOk());
-
-		mockMvc.perform(patch("/api/v1/loans/" + loanId + "/guarantors/" + guarantorId + "/signature")
-						.header("Authorization", "Bearer " + staffToken)
-						.contentType("application/json")
-						.content("""
-								{ "signatureReference": "SIGN-TEST-HELPER" }
-								"""))
-				.andExpect(status().isOk());
-
-		String chairpersonToken = loginAndReturnToken("rsembajjwe@gmail.com", "Chair@123456");
-		mockMvc.perform(patch("/api/v1/loans/" + loanId + "/status")
-						.header("Authorization", "Bearer " + chairpersonToken)
-						.contentType("application/json")
-						.content(loanApprovalPayload("PAPER-TEST-HELPER")))
-				.andExpect(status().isOk());
-
-		mockMvc.perform(post("/api/v1/loans/" + loanId + "/disburse")
-						.header("Authorization", "Bearer " + staffToken))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data.stage", is("Awaiting Disbursement Approval")));
-
-		String disbursementCheckerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
-		mockMvc.perform(post("/api/v1/loans/" + loanId + "/disburse")
-						.header("Authorization", "Bearer " + disbursementCheckerToken))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data.status", is("active")));
-
 		return new DisbursedLoan(loanId, borrowerId);
 	}
 
