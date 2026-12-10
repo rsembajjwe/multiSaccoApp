@@ -9759,13 +9759,13 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		mockMvc.perform(get("/api/v1/audit-events")
 						.header("Authorization", "Bearer " + branchManagerToken))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[*].action", hasItem("Posted cash financial transaction " + reference)))
+				.andExpect(jsonPath("$.data[*].action", hasItem("Submitted signed withdrawal " + reference)))
 				.andExpect(jsonPath("$.data[*].actorName", not(hasItem("Green Valley Administrator"))));
 
 		mockMvc.perform(get("/api/v1/audit-events?page=0&size=10")
 						.header("Authorization", "Bearer " + branchManagerToken))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[*].action", hasItem("Posted cash financial transaction " + reference)))
+				.andExpect(jsonPath("$.data[*].action", hasItem("Submitted signed withdrawal " + reference)))
 				.andExpect(jsonPath("$.data[*].actorName", not(hasItem("Green Valley Administrator"))));
 
 		String ownComplaintSubject = "Branch complaint " + suffix;
