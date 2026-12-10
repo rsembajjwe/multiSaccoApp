@@ -10721,6 +10721,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	private DisbursedLoan createApprovedAndDisbursedLoanForNewMember(String staffToken, int amount) throws Exception {
 		String adminToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
 		String borrowerId = newFundedActiveMember(adminToken).memberId();
+		String paidOn = LocalDate.now(java.time.ZoneId.of("Africa/Kampala")).toString();
 
 		MvcResult createdLoan = mockMvc.perform(post("/api/v1/loans")
 						.header("Authorization", "Bearer " + staffToken)
@@ -10731,9 +10732,13 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "product": "Emergency Loan",
 								  "amount": %d,
 								  "repaymentMonths": 4,
-								  "signedFormReference": "FORM-TEST-HELPER"
+								  "signedFormReference": "FORM-TEST-HELPER",
+								  "signedDisbursementOn": "%s",
+								  "paperSignerOffice": "chairperson",
+								  "treasurerConfirmedEligibility": true,
+								  "paidChannel": "cash"
 								}
-								""".formatted(borrowerId, amount)))
+								""".formatted(borrowerId, amount, paidOn)))
 				.andExpect(status().isCreated())
 				.andReturn();
 
