@@ -7088,11 +7088,16 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				"SELECT shares_balance FROM members WHERE id = 'member_green_daniel'", java.math.BigDecimal.class);
 		try {
 			jdbcTemplate.update("UPDATE members SET savings_balance = 10000000 WHERE id = 'member_green_daniel'");
-			jdbcTemplate.update("""
-					INSERT INTO member_fund_balances (id, tenant_id, member_id, fund_code, balance)
-					VALUES ('balance_test_high_value', 'tenant_green', 'member_green_daniel', 'savings', 10000000)
-					ON CONFLICT (tenant_id, member_id, fund_code) DO UPDATE SET balance = EXCLUDED.balance
+			int updatedFundBalance = jdbcTemplate.update("""
+					UPDATE member_fund_balances SET balance = 10000000
+					WHERE tenant_id = 'tenant_green' AND member_id = 'member_green_daniel' AND fund_code = 'savings'
 					""");
+			if (updatedFundBalance == 0) {
+				jdbcTemplate.update("""
+						INSERT INTO member_fund_balances (id, tenant_id, member_id, fund_code, balance)
+						VALUES ('balance_test_high_value', 'tenant_green', 'member_green_daniel', 'savings', 10000000)
+						""");
+			}
 			entityManager.flush();
 			entityManager.clear();
 
@@ -8173,7 +8178,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 						.contentType("application/json")
 						.content(loanApprovalPayload("PAPER-TEST-DECISION")))
 				.andExpect(status().isConflict())
-				.andExpect(jsonPath("$.error.code", is("GUARANTOR_REQUIRED")));
+				.andExpect(jsonPath("$.error.code", is("APPRAISAL_RECOMMENDATION_REQUIRED")));
 
 		mockMvc.perform(patch("/api/v1/loans/" + loanId + "/status")
 						.header("Authorization", "Bearer " + chairpersonToken)
@@ -8200,6 +8205,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	void loanRepaymentsReduceBalanceAndCloseLoan() throws Exception {
 		String staffToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
 		String loanId = createApprovedAndDisbursedLoan(staffToken, 200000);
+		String repaymentReference = "LR-TEST-" + System.currentTimeMillis();
 
 		mockMvc.perform(post("/api/v1/loans/" + loanId + "/repayments")
 						.header("Authorization", "Bearer " + staffToken)
@@ -8208,14 +8214,14 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								{
 								  "amount": 125000,
 								  "channel": "cash",
-								  "reference": "LR-TEST-001",
+								  "reference": "%s",
 								  "narration": "Counter repayment"
 								}
-								"""))
+								""".formatted(repaymentReference)))
 				.andExpect(status().isCreated())
 				.andExpect(jsonPath("$.data.loanId", is(loanId)))
 				.andExpect(jsonPath("$.data.amount", is(125000.0)))
-				.andExpect(jsonPath("$.data.reference", is("LR-TEST-001")))
+				.andExpect(jsonPath("$.data.reference", is(repaymentReference)))
 				.andExpect(jsonPath("$.data.receivedByUserId", is("user_green_admin")))
 				.andExpect(jsonPath("$.data.receivedAt", notNullValue()));
 
@@ -8223,7 +8229,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				"select count(*) from treasury_cash_entries where tenant_id = ? and reference = ? and purpose = 'collection'",
 				Integer.class,
 				"tenant_green",
-				"LR-TEST-001"));
+				repaymentReference));
 
 		mockMvc.perform(get("/api/v1/loans/" + loanId + "/repayments")
 						.header("Authorization", "Bearer " + staffToken))
