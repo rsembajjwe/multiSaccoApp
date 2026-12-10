@@ -265,32 +265,34 @@ void main() {
 
   testWidgets('financial contribution capture explains and validates posting',
       (tester) async {
-    const funds = [
-      FundType(
-        id: 'fund-savings',
-        code: 'savings',
+    const products = [
+      FinancialProduct(
+        id: 'product-savings',
+        productType: 'savings',
+        code: 'SAVINGS',
+        ledgerCode: 'savings',
         name: 'Savings',
-        basis: 'savings',
-        description: '',
-        system: true,
-        active: true,
-        displayOrder: 10,
+        contributionAmount: 0,
+        minimumBalance: 0,
+        interestRate: 0,
+        status: 'active',
       ),
-      FundType(
-        id: 'fund-welfare',
-        code: 'welfare',
+      FinancialProduct(
+        id: 'product-welfare',
+        productType: 'welfare',
+        code: 'WELFARE',
+        ledgerCode: 'welfare',
         name: 'Welfare',
-        basis: 'welfare',
-        description: '',
-        system: true,
-        active: true,
-        displayOrder: 20,
+        contributionAmount: 0,
+        minimumBalance: 0,
+        interestRate: 0,
+        status: 'active',
       ),
     ];
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
-          fundTypesProvider.overrideWith((ref) async => funds),
+          financialProductsProvider.overrideWith((ref) async => products),
           memberFundBalancesProvider.overrideWith((ref) async => const []),
         ],
         child: const MaterialApp(
@@ -533,7 +535,7 @@ void main() {
     await tester.tap(find.text('SACCO setup'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Fund types'), findsOneWidget);
+    expect(find.text('Funds & products'), findsOneWidget);
     expect(find.text('Loan interest rate'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('Subscriptions'), 250);
     await tester.pumpAndSettle();
