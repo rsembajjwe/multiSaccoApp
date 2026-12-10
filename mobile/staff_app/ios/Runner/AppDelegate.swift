@@ -12,7 +12,11 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
-    let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "StaffAppInfo")
+    guard let registrar = engineBridge.pluginRegistry.registrar(
+      forPlugin: "StaffAppInfo"
+    ) else {
+      return
+    }
     let channel = FlutterMethodChannel(
       name: "com.methaltech.sacco_staff_app/app_info",
       binaryMessenger: registrar.messenger()
