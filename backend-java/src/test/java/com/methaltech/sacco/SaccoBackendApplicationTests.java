@@ -9383,6 +9383,12 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isCreated())
 				.andReturn();
 		String reference = objectMapper.readTree(createdTransaction.getResponse().getContentAsString()).path("data").path("reference").asString();
+		String transactionId = objectMapper.readTree(createdTransaction.getResponse().getContentAsString()).path("data").path("id").asString();
+		mockMvc.perform(patch("/api/v1/financial-transactions/" + transactionId + "/status")
+						.header("Authorization", "Bearer " + saccoToken)
+						.contentType("application/json")
+						.content("{ \"status\": \"posted\" }"))
+				.andExpect(status().isOk());
 		entityManager.flush();
 		org.junit.jupiter.api.Assertions.assertEquals(1, jdbcTemplate.queryForObject(
 				"select count(*) from treasury_cash_entries where tenant_id = ? and reference = ? and purpose = 'member_payout' and direction = 'out'",
@@ -9476,6 +9482,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		String managedBranchId = objectMapper.readTree(createdBranch.getResponse().getContentAsString()).path("data").path("id").asString();
 
 		jdbcTemplate.update("UPDATE branches SET manager_user_id = ? WHERE id = ?", managerUserId, managedBranchId);
+		jdbcTemplate.update("""
+				INSERT INTO user_roles (user_id, role_id, tenant_id)
+				VALUES (?, 'role_green_treasurer', 'tenant_green')
+				ON CONFLICT DO NOTHING
+				""", managerUserId);
 		MvcResult borrower = mockMvc.perform(post("/api/v1/members")
 						.header("Authorization", "Bearer " + saccoToken)
 						.contentType("application/json")
@@ -9718,6 +9729,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andReturn();
 		String transactionId = objectMapper.readTree(createdTransaction.getResponse().getContentAsString()).path("data").path("id").asString();
 		String reference = objectMapper.readTree(createdTransaction.getResponse().getContentAsString()).path("data").path("reference").asString();
+		mockMvc.perform(patch("/api/v1/financial-transactions/" + transactionId + "/status")
+						.header("Authorization", "Bearer " + saccoToken)
+						.contentType("application/json")
+						.content("{ \"status\": \"posted\" }"))
+				.andExpect(status().isOk());
 
 		mockMvc.perform(get("/api/v1/journal-entries")
 						.header("Authorization", "Bearer " + branchManagerToken))
