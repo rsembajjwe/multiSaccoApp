@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -14,10 +15,12 @@ import com.methaltech.sacco.api.ApiErrorResponse;
 import com.methaltech.sacco.api.ApiResponse;
 import com.methaltech.sacco.member.Member;
 import com.methaltech.sacco.member.MemberRepository;
+import com.methaltech.sacco.notification.OnboardingNotificationService;
 import com.methaltech.sacco.security.PasswordHasher;
 import com.methaltech.sacco.security.TokenGenerator;
 import com.methaltech.sacco.tenant.SaccoOfficialAssignment;
 import com.methaltech.sacco.tenant.SaccoOfficialAssignmentRepository;
+import com.methaltech.sacco.tenant.TenantService;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Instant;
 import java.util.List;
@@ -44,6 +47,8 @@ class UserControllerTest {
     private final SaccoOfficialAssignmentRepository assignmentRepository = mock(SaccoOfficialAssignmentRepository.class);
     private final DefaultSaccoRoleProvisioningService roleProvisioning = mock(DefaultSaccoRoleProvisioningService.class);
     private final StaffOnboardingService staffOnboardingService = mock(StaffOnboardingService.class);
+    private final OnboardingNotificationService onboardingNotificationService = mock(OnboardingNotificationService.class);
+    private final TenantService tenantService = mock(TenantService.class);
     private final HttpServletRequest request = mock(HttpServletRequest.class);
     private final User admin = user("admin", "tenant_one", "Chairperson", "chair@example.com");
     private final User platform = user("platform", "tenant_platform", "Platform Admin", "platform@example.com");
@@ -51,7 +56,7 @@ class UserControllerTest {
     private final UserController controller = new UserController(userRepository, authService, passwordHasher,
             auditService, roleRepository, userRoleRepository, authSessionRepository, resetRepository,
             tokenGenerator, demoCredentialPolicy, securityPolicy, memberRepository, assignmentRepository,
-            roleProvisioning, staffOnboardingService);
+            roleProvisioning, staffOnboardingService, onboardingNotificationService, tenantService);
 
     @BeforeEach
     void configureDefaults() {
@@ -91,6 +96,31 @@ class UserControllerTest {
         allow("Bearer platform", platform, "users:view");
         when(userRepository.findAllByOrderByFullNameAsc()).thenReturn(List.of(active));
         assertEquals(HttpStatus.OK, controller.listUsers("Bearer platform").getStatusCode());
+    }
+
+    @Test
+    void platformAccountDirectoryOnlyReturnsPlatformUsers() {
+        stubAuthErrors();
+        allow("Bearer admin", admin, "users:view");
+        allow("Bearer platform", platform, "users:view");
+        when(userRepository.findByTenantIdOrderByFullNameAsc("tenant_platform")).thenReturn(List.of(platform));
+
+        assertEquals(HttpStatus.FORBIDDEN, controller.listPlatformAccounts("Bearer admin").getStatusCode());
+        ResponseEntity<?> response = controller.listPlatformAccounts("Bearer platform");
+
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals(List.of(UserResponse.from(platform)), ((ApiResponse<?>) response.getBody()).data());
+    }
+
+    @Test
+    void delegatedPlatformUserCannotReplaceAnotherPlatformUsersRoles() {
+        User delegated = user("delegated", "tenant_platform", "Delegated", "delegated@example.com");
+        when(authService.isPlatform(delegated)).thenReturn(true);
+        allow("Bearer delegated", delegated, "users:create");
+        when(userRepository.findById(platform.getId())).thenReturn(Optional.of(platform));
+        assertError(controller.replaceUserRoles("Bearer delegated", platform.getId(),
+                        new UserController.ReplaceUserRolesRequest(List.of("role_platform_super_admin")), request),
+                HttpStatus.FORBIDDEN, "PLATFORM_SUPER_ADMIN_REQUIRED");
     }
 
     @Test
@@ -251,15 +281,19 @@ class UserControllerTest {
         allow("Bearer admin", admin, "users:create");
         User target = user("target", "tenant_one", "Target", "target@example.com");
         when(userRepository.findById("target")).thenReturn(Optional.of(target));
-        when(tokenGenerator.createToken()).thenReturn("plain-token");
-        when(tokenGenerator.hashToken("plain-token")).thenReturn("hashed-token");
+        when(tokenGenerator.createPasswordResetCode()).thenReturn("123456");
+        when(tokenGenerator.hashToken("123456")).thenReturn("hashed-token");
         when(demoCredentialPolicy.demoLoginsEnabled()).thenReturn(false);
 
         ResponseEntity<?> response = controller.requestUserPasswordReset("Bearer admin", "target", request);
         UserController.UserPasswordResetResponse reset =
                 (UserController.UserPasswordResetResponse) ((ApiResponse<?>) response.getBody()).data();
         assertNull(reset.resetToken());
+        assertEquals("email", reset.deliveryChannel());
+        assertFalse(reset.destination().contains("target@example.com"));
         assertTrue(target.isPasswordResetRequired());
+        verify(onboardingNotificationService).sendPasswordResetCode(
+                "email", "target@example.com", "Target", "Your SACCO", "123456");
 
         PasswordResetRequest resetRequest = new PasswordResetRequest(
                 "reset_one", "tenant_one", "target", "hash", Instant.now().plusSeconds(1800));
@@ -273,6 +307,22 @@ class UserControllerTest {
         when(authSessionRepository.findById("session_one")).thenReturn(Optional.of(session));
         assertEquals(HttpStatus.OK,
                 controller.revokeUserSession("Bearer admin", "target", "session_one", request).getStatusCode());
+    }
+
+    @Test
+    void administrativePasswordResetDoesNotLockAccountWhenDeliveryFails() {
+        allow("Bearer admin", admin, "users:create");
+        User target = user("target", "tenant_one", "Target", "target@example.com");
+        when(userRepository.findById("target")).thenReturn(Optional.of(target));
+        when(tokenGenerator.createPasswordResetCode()).thenReturn("123456");
+        when(onboardingNotificationService.sendPasswordResetCode(
+                "email", "target@example.com", "Target", "Your SACCO", "123456"))
+                .thenThrow(new OnboardingNotificationService.OnboardingDeliveryException("Email delivery failed."));
+
+        assertError(controller.requestUserPasswordReset("Bearer admin", "target", request),
+                HttpStatus.BAD_GATEWAY, "RESET_DELIVERY_FAILED");
+        assertFalse(target.isPasswordResetRequired());
+        verify(resetRepository, never()).save(any());
     }
 
     @Test

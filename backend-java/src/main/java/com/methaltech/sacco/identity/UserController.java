@@ -4,11 +4,16 @@ import com.methaltech.sacco.api.ApiErrorResponse;
 import com.methaltech.sacco.api.ApiResponse;
 import com.methaltech.sacco.member.Member;
 import com.methaltech.sacco.member.MemberRepository;
+import com.methaltech.sacco.notification.OnboardingNotificationService;
+import com.methaltech.sacco.notification.OnboardingNotificationService.OnboardingDeliveryException;
 import com.methaltech.sacco.security.PasswordHasher;
+import com.methaltech.sacco.security.ContactMasker;
 import com.methaltech.sacco.security.PhoneNumberNormalizer;
 import com.methaltech.sacco.security.TokenGenerator;
 import com.methaltech.sacco.tenant.SaccoOfficialAssignment;
 import com.methaltech.sacco.tenant.SaccoOfficialAssignmentRepository;
+import com.methaltech.sacco.tenant.TenantResponse;
+import com.methaltech.sacco.tenant.TenantService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.transaction.Transactional;
 import jakarta.validation.Valid;
@@ -54,6 +59,8 @@ class UserController {
     private final SaccoOfficialAssignmentRepository officialAssignmentRepository;
     private final DefaultSaccoRoleProvisioningService defaultSaccoRoleProvisioningService;
     private final StaffOnboardingService staffOnboardingService;
+    private final OnboardingNotificationService onboardingNotificationService;
+    private final TenantService tenantService;
 
     UserController(
             UserRepository userRepository,
@@ -70,7 +77,9 @@ class UserController {
             MemberRepository memberRepository,
             SaccoOfficialAssignmentRepository officialAssignmentRepository,
             DefaultSaccoRoleProvisioningService defaultSaccoRoleProvisioningService,
-            StaffOnboardingService staffOnboardingService) {
+            StaffOnboardingService staffOnboardingService,
+            OnboardingNotificationService onboardingNotificationService,
+            TenantService tenantService) {
         this.userRepository = userRepository;
         this.authService = authService;
         this.passwordHasher = passwordHasher;
@@ -86,6 +95,8 @@ class UserController {
         this.officialAssignmentRepository = officialAssignmentRepository;
         this.defaultSaccoRoleProvisioningService = defaultSaccoRoleProvisioningService;
         this.staffOnboardingService = staffOnboardingService;
+        this.onboardingNotificationService = onboardingNotificationService;
+        this.tenantService = tenantService;
     }
 
     @GetMapping
@@ -111,6 +122,18 @@ class UserController {
                 .filter(user -> !"deleted".equalsIgnoreCase(user.getStatus()))
                 .map(user -> UserResponse.from(user, activeSessionsByUser.getOrDefault(user.getId(), 0L)))
                 .toList()));
+    }
+
+    @GetMapping("/platform-accounts")
+    ResponseEntity<?> listPlatformAccounts(@RequestHeader(name = "Authorization", required = false) String authorization) {
+        AuthService.CurrentSession session = authService.currentSession(authorization);
+        if (session == null) return authService.authRequired();
+        if (!authService.isPlatform(session.user()) || !authService.hasPermission(session.user(), "users:view")) {
+            return authService.permissionRequired("users:view");
+        }
+        return ResponseEntity.ok(ApiResponse.of(userRepository.findByTenantIdOrderByFullNameAsc("tenant_platform").stream()
+                .filter(user -> !"deleted".equalsIgnoreCase(user.getStatus()))
+                .map(UserResponse::from).toList()));
     }
 
     @PostMapping
@@ -518,6 +541,9 @@ class UserController {
         }
         if (!canAccessUser(currentSession, targetUser)) return tenantAccessDenied();
 
+        if (!canManagePlatformUser(currentSession, targetUser)) {
+            return platformSuperAdminRequired("update platform user roles");
+        }
         List<String> roleIds = sanitizedRoleIds(request.roleIds());
         if (roleIds.isEmpty()) {
             return ResponseEntity.badRequest()
@@ -659,9 +685,24 @@ class UserController {
         if (!canManagePlatformUser(currentSession, targetUser)) {
             return platformSuperAdminRequired("request platform user password reset");
         }
+        if (targetUser.getEmail() == null || targetUser.getEmail().isBlank()) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiErrorResponse.of(409, "RESET_CHANNEL_UNAVAILABLE",
+                            "This staff account has no email address configured for password-reset delivery."));
+        }
 
         String resetToken = tokenGenerator.createPasswordResetCode();
         Instant expiresAt = Instant.now().plus(Duration.ofMinutes(30));
+        String organizationName = tenantService.findById(targetUser.getTenantId())
+                .map(TenantResponse::name)
+                .orElse("Your SACCO");
+        try {
+            onboardingNotificationService.sendPasswordResetCode(
+                    "email", targetUser.getEmail(), targetUser.getFullName(), organizationName, resetToken);
+        } catch (OnboardingDeliveryException exception) {
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
+                    .body(ApiErrorResponse.of(502, "RESET_DELIVERY_FAILED", exception.getMessage()));
+        }
         PasswordResetRequest resetRequest = passwordResetRequestRepository.save(new PasswordResetRequest(
                 "reset_" + UUID.randomUUID(),
                 targetUser.getTenantId(),
@@ -680,10 +721,8 @@ class UserController {
 
         String responseToken = demoCredentialPolicy.demoLoginsEnabled() ? resetToken : null;
         return ResponseEntity.ok(ApiResponse.of(new UserPasswordResetResponse(
-                targetUser.getId(),
-                resetRequest.getId(),
-                expiresAt,
-                responseToken)));
+                targetUser.getId(), resetRequest.getId(), expiresAt, responseToken,
+                "email", ContactMasker.mask(targetUser.getEmail()))));
     }
 
     @GetMapping("/{userId}/password-resets")
@@ -939,7 +978,9 @@ class UserController {
     record SessionRevocationResponse(String userId, int revokedSessions) {
     }
 
-    record UserPasswordResetResponse(String userId, String resetRequestId, Instant expiresAt, String resetToken) {
+    record UserPasswordResetResponse(
+            String userId, String resetRequestId, Instant expiresAt, String resetToken,
+            String deliveryChannel, String destination) {
     }
 
     record PasswordResetSummaryResponse(String id, String status, Instant createdAt, Instant expiresAt, Instant usedAt) {
