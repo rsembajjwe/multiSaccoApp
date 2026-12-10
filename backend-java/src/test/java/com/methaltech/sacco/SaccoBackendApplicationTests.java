@@ -2443,7 +2443,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 							.header("Authorization", "Bearer " + treasurer)
 							.contentType("application/json")
 							.content("""
-									{ "memberId": "member_green_amina", "type": "withdrawal", "channel": "cash", "amount": 100000, "narration": "Hold test" }
+									{ "memberId": "member_green_amina", "type": "withdrawal", "channel": "cash", "amount": 100000, "authorizationReference": "SIGNED-HOLD-TEST", "narration": "Hold test" }
 									"""))
 					.andExpect(status().isConflict())
 					.andExpect(jsonPath("$.error.code", is("INSUFFICIENT_SAVINGS")));
@@ -2560,6 +2560,10 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 					+ "SELECT 'role_green_secretary', 'loans:approve-official-conflict' WHERE NOT EXISTS ("
 					+ "SELECT 1 FROM role_permissions WHERE role_id = 'role_green_secretary' "
 					+ "AND permission_id = 'loans:approve-official-conflict')");
+			jdbcTemplate.update("INSERT INTO role_permissions (role_id, permission_id) "
+					+ "SELECT 'role_green_secretary', 'loans:approve' WHERE NOT EXISTS ("
+					+ "SELECT 1 FROM role_permissions WHERE role_id = 'role_green_secretary' "
+					+ "AND permission_id = 'loans:approve')");
 			// Link the chairperson staff user to the borrower: they are the same person.
 			jdbcTemplate.update("UPDATE members SET linked_user_id = NULL WHERE linked_user_id = 'user_green_chairperson'");
 			mockMvc.perform(patch("/api/v1/members/" + borrowerId + "/staff-link")
@@ -2619,7 +2623,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 			jdbcTemplate.update("UPDATE sacco_official_assignments SET office = 'secretary' "
 					+ "WHERE tenant_id = 'tenant_green' AND office = 'vice-chairperson'");
 			jdbcTemplate.update("DELETE FROM role_permissions WHERE role_id = 'role_green_secretary' "
-					+ "AND permission_id = 'loans:approve-official-conflict'");
+					+ "AND permission_id IN ('loans:approve-official-conflict', 'loans:approve')");
 			jdbcTemplate.update("UPDATE members SET linked_user_id = NULL WHERE id = ?", borrowerId);
 			jdbcTemplate.update("UPDATE members SET linked_user_id = 'user_green_chairperson' WHERE id = 'member_green_amina'");
 		}
@@ -6677,7 +6681,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		mockMvc.perform(post("/api/v1/notifications/messages/broadcast")
 						.header("Authorization", "Bearer " + staffToken)
 						.contentType("application/json")
-						.content("{\"title\":\"Annual general meeting\",\"body\":\"The AGM is on Saturday at 10am.\"}"))
+						.content("{\"title\":\"Annual general meeting\",\"body\":\"The AGM is on Saturday at 10am.\",\"memberIds\":[],\"mode\":\"custom\",\"scheduledAtList\":[],\"sendEmail\":false}"))
 				.andExpect(status().isAccepted())
 				.andExpect(jsonPath("$.data.recipients", greaterThanOrEqualTo(1)));
 
@@ -6706,7 +6710,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		mockMvc.perform(post("/api/v1/notifications/messages/broadcast")
 						.header("Authorization", "Bearer " + staffToken)
 						.contentType("application/json")
-						.content("{\"title\":\"\",\"body\":\"\"}"))
+						.content("{\"title\":\"\",\"body\":\"\",\"memberIds\":[],\"mode\":\"custom\",\"scheduledAtList\":[],\"sendEmail\":false}"))
 				.andExpect(status().isBadRequest())
 				.andExpect(jsonPath("$.error.code", is("MESSAGE_CONTENT_REQUIRED")));
 	}
@@ -6906,6 +6910,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 			jdbcTemplate.update("UPDATE members SET savings_balance = 100000 WHERE id = 'member_green_amina'");
 			jdbcTemplate.update("UPDATE member_fund_balances SET balance = 100000 WHERE member_id = 'member_green_amina' AND fund_code = 'savings'");
 			entityManager.clear();
+			treasurerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
+			adminToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
 
 			// Treasurer (maker) initiates a savings -> shares transfer.
 			MvcResult created = mockMvc.perform(post("/api/v1/savings-transfers")
@@ -8110,7 +8116,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 						.header("Authorization", "Bearer " + staffToken))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.length()", is(1)))
-				.andExpect(jsonPath("$.data[0].reference", is("LR-TEST-001")));
+				.andExpect(jsonPath("$.data[0].reference", is(repaymentReference)));
 
 		MvcResult openLoans = mockMvc.perform(get("/api/v1/loans")
 						.header("Authorization", "Bearer " + staffToken))
@@ -8168,7 +8174,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isOk())
 				.andReturn();
 		JsonNode journalData = objectMapper.readTree(repaymentJournals.getResponse().getContentAsString()).path("data");
-		JsonNode firstRepaymentJournal = journalByReference(journalData, "LR-TEST-001", "loan_repayment");
+		JsonNode firstRepaymentJournal = journalByReference(journalData, repaymentReference, "loan_repayment");
 		JsonNode secondRepaymentJournal = journalByReference(journalData, "LR-TEST-002", "loan_repayment");
 		org.junit.jupiter.api.Assertions.assertTrue(firstRepaymentJournal.path("isBalanced").asBoolean());
 		org.junit.jupiter.api.Assertions.assertTrue(secondRepaymentJournal.path("isBalanced").asBoolean());
@@ -9311,6 +9317,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isCreated())
 				.andReturn();
 		String managedBranchId = objectMapper.readTree(createdBranch.getResponse().getContentAsString()).path("data").path("id").asString();
+		jdbcTemplate.update("UPDATE branches SET manager_user_id = ? WHERE id = ?", managerUserId, managedBranchId);
 		jdbcTemplate.update("""
 				INSERT INTO user_roles (user_id, role_id, tenant_id)
 				VALUES (?, 'role_green_treasurer', 'tenant_green')
@@ -9475,6 +9482,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andReturn();
 		String managedBranchId = objectMapper.readTree(createdBranch.getResponse().getContentAsString()).path("data").path("id").asString();
 
+		jdbcTemplate.update("UPDATE branches SET manager_user_id = ? WHERE id = ?", managerUserId, managedBranchId);
 		MvcResult borrower = mockMvc.perform(post("/api/v1/members")
 						.header("Authorization", "Bearer " + saccoToken)
 						.contentType("application/json")
@@ -9520,6 +9528,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 						.content("{ \"status\": \"active\" }"))
 				.andExpect(status().isOk());
 		jdbcTemplate.update("update members set savings_balance = 250000 where id in (?, ?)", borrowerId, guarantorId);
+		jdbcTemplate.update("update member_fund_balances set balance = 250000 where member_id in (?, ?) and fund_code = 'savings'", borrowerId, guarantorId);
+		entityManager.clear();
 
 		String branchManagerToken = loginAndReturnToken(managerEmail, "Plain@12345");
 
@@ -9660,6 +9670,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isCreated())
 				.andReturn();
 		String managedBranchId = objectMapper.readTree(createdBranch.getResponse().getContentAsString()).path("data").path("id").asString();
+		jdbcTemplate.update("UPDATE branches SET manager_user_id = ? WHERE id = ?", managerUserId, managedBranchId);
 
 		jdbcTemplate.update("""
 				INSERT INTO user_roles (user_id, role_id, tenant_id)
@@ -9685,6 +9696,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		jdbcTemplate.update("update members set savings_balance = 30000 where id = ?", memberId);
 		jdbcTemplate.update("update member_fund_balances set balance = 30000 where member_id = ? and fund_code = 'savings'", memberId);
 		entityManager.clear();
+		saccoToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
 
 		mockMvc.perform(patch("/api/v1/members/" + memberId + "/status")
 						.header("Authorization", "Bearer " + saccoToken)
