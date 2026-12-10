@@ -75,6 +75,17 @@ jobs:
         working-directory: backend-java
         run: |
           chmod +x mvnw
+          for attempt in 1 2 3; do
+            if ./mvnw -v; then
+              break
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Maven Wrapper bootstrap failed on attempt $attempt; retrying in 5 seconds."
+              sleep 5
+            else
+              exit 1
+            fi
+          done
           ./mvnw -B -ntp test
 
       - name: Require PostgreSQL integration tests to execute
