@@ -1009,12 +1009,13 @@ sandbox.state.selectedLoanSchedule = [
 ];
 sandbox.state.moduleTabs.loans = "application";
 const loanApplicationHtml = sandbox.loansView();
-assert.match(loanApplicationHtml, /Loan application form/);
+assert.match(loanApplicationHtml, /Record signed paid loan/);
 assert.match(loanApplicationHtml, /id="loanApplicationForm"/);
-assert.match(loanApplicationHtml, /Create a SACCO loan application with member eligibility checks and approval routing/);
+assert.match(loanApplicationHtml, /Enter a signed form that confirms the borrower was paid/);
 assert.match(loanApplicationHtml, /Development Loan/);
 assert.match(loanApplicationHtml, /Emergency Loan/);
-assert.match(loanApplicationHtml, /Submit loan application/);
+assert.match(loanApplicationHtml, /Signature and payment date/);
+assert.match(loanApplicationHtml, /View only/);
 
 sandbox.state.moduleTabs.loans = "list";
 const loanListHtml = sandbox.loansView();

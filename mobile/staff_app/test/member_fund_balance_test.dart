@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import '../lib/domain/models.dart';
+import 'package:sacco_staff_app/domain/models.dart';
 
 void main() {
   test('member totals take precedence over fund allocations', () {

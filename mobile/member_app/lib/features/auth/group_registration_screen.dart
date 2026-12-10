@@ -108,11 +108,9 @@ class _GroupRegistrationScreenState
         builder: (context) => AlertDialog(
           title: const Text('Registration submitted'),
           content: Text(
-            (registration.status == 'active'
-                    ? 'Your organization is active. Officials should check their SMS or email for temporary passwords. Mobile money requires proprietor approval. '
-                    : 'Your group is awaiting platform approval. ') +
+            '${registration.status == 'active' ? 'Your organization is active. Officials should check their SMS or email for temporary passwords. Mobile money requires proprietor approval. ' : 'Your group is awaiting platform approval. '}'
                 'Your organization code is ${registration.organizationCode}. '
-                    'Keep this code for signing in. Reference: ${registration.reference}',
+                'Keep this code for signing in. Reference: ${registration.reference}',
           ),
           actions: [
             FilledButton(
