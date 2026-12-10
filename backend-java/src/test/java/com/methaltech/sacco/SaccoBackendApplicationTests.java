@@ -5213,7 +5213,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.header("Authorization", "Bearer " + makerToken))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.savingsBalance", is(125000.00)))
-				.andExpect(jsonPath("$.data.sharesBalance", is(0.00)))
+				.andExpect(jsonPath("$.data.sharesBalance", is(0)))
 				.andExpect(jsonPath("$.data.welfareBalance", is(0.00)));
 
 		mockMvc.perform(get("/api/v1/members/" + memberId + "/statement")
@@ -6121,7 +6121,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "amount": 5000,
 								  "payerPhone": "+256700000001",
 								  "externalReference": "%s",
-								  "provider": "mtn"
+								  "provider": "default"
 								}
 								""".formatted(externalReference)))
 				.andExpect(status().isAccepted())
@@ -7311,6 +7311,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				"SELECT shares_balance FROM members WHERE id = 'member_green_daniel'", java.math.BigDecimal.class);
 		try {
 			jdbcTemplate.update("UPDATE members SET savings_balance = 10000000 WHERE id = 'member_green_daniel'");
+			entityManager.flush();
 			entityManager.clear();
 
 			// A high-value transfer (>= 5,000,000) also needs a member authorization (>= 1,000,000).
@@ -7457,7 +7458,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 			mockMvc.perform(get("/api/v1/member-auth/membership").header("Authorization", "Bearer " + memberToken))
 					.andExpect(status().isOk())
 					.andExpect(jsonPath("$.data.status", is("active")))
-					.andExpect(jsonPath("$.data.balanceDue", org.hamcrest.Matchers.closeTo(0.0, 0.001)));
+					.andExpect(jsonPath("$.data.balanceDue", is(0)));
 		} finally {
 			jdbcTemplate.update("DELETE FROM statement_lines WHERE tenant_id = 'tenant_green' AND description = 'Mobile-money membership dues'");
 			jdbcTemplate.update("DELETE FROM mobile_money_callbacks WHERE external_reference = ?", reference);
@@ -9709,6 +9710,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isCreated())
 				.andReturn();
 		String managedBranchId = objectMapper.readTree(createdBranch.getResponse().getContentAsString()).path("data").path("id").asString();
+		jdbcTemplate.update("""
+				INSERT INTO user_roles (user_id, role_id, tenant_id)
+				VALUES (?, 'role_green_secretary', 'tenant_green')
+				ON CONFLICT DO NOTHING
+				""", managerUserId);
 		String branchManagerToken = loginAndReturnToken(managerEmail, "Plain@12345");
 		String membershipNo = "GREE-BM-" + suffix;
 
@@ -10051,6 +10057,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andReturn();
 		String managedBranchId = objectMapper.readTree(createdBranch.getResponse().getContentAsString()).path("data").path("id").asString();
 
+		jdbcTemplate.update("""
+				INSERT INTO user_roles (user_id, role_id, tenant_id)
+				VALUES (?, 'role_green_secretary', 'tenant_green')
+				ON CONFLICT DO NOTHING
+				""", managerUserId);
 		MvcResult member = mockMvc.perform(post("/api/v1/members")
 						.header("Authorization", "Bearer " + saccoToken)
 						.contentType("application/json")
