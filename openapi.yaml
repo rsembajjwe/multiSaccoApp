@@ -1853,6 +1853,43 @@ paths:
                     items: { $ref: "#/components/schemas/MobileMoneyCallback" }
         "403": { $ref: "#/components/responses/Error" }
 
+  /member-kyc-policy:
+    get:
+      summary: Read the signed-in staff account's SACCO member KYC policy
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: KYC and NIN requirements and whether the caller can manage them.
+        '401':
+          description: Staff authentication is required.
+        '403':
+          description: A SACCO staff account is required.
+    patch:
+      summary: Update the chairperson's SACCO member KYC policy
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kycRequired, ninRequired]
+              properties:
+                kycRequired:
+                  type: boolean
+                ninRequired:
+                  type: boolean
+      responses:
+        '200':
+          description: Updated policy. Telephone remains required regardless of these settings.
+        '400':
+          description: Both policy options are required.
+        '401':
+          description: Staff authentication is required.
+        '403':
+          description: Only the SACCO chairperson can update these settings.
   /members:
     get:
       tags: [Members]

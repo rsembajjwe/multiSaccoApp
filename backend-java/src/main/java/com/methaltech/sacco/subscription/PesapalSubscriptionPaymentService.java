@@ -102,7 +102,7 @@ class PesapalSubscriptionPaymentService {
         if (email.isBlank() && phone.isBlank()) {
             throw new IllegalArgumentException("A payer email address or telephone number is required by Pesapal.");
         }
-        String merchantReference = "TPS-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
+        String merchantReference = PesapalPaymentNarration.reference("TPS", tenant.abbreviation(), null);
         PesapalPaymentOrder order = orderRepository.save(new PesapalPaymentOrder(
                 "pesapal_order_" + UUID.randomUUID(),
                 idempotencyKey,
@@ -118,7 +118,7 @@ class PesapalSubscriptionPaymentService {
                     merchantReference,
                     amount,
                     "UGX",
-                    description(tenant.name(), subscription.getInvoice()),
+                    PesapalPaymentNarration.description(tenant.abbreviation(), null, "SACCO sub"),
                     email,
                     phone,
                     countryCode(tenant.country()),
@@ -312,11 +312,6 @@ class PesapalSubscriptionPaymentService {
             return "UG";
         }
         throw new IllegalArgumentException("Pesapal checkout currently supports Ugandan billing addresses only.");
-    }
-
-    private String description(String tenantName, String invoice) {
-        String value = "Tereka subscription " + invoice + " - " + tenantName;
-        return value.length() <= 100 ? value : value.substring(0, 100);
     }
 
     record CheckoutRequest(BigDecimal amount, Integer memberSlots, String email, String phone) {

@@ -2411,6 +2411,36 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andReturn();
 		String memberWithoutUploadId = objectMapper.readTree(memberWithoutUpload.getResponse().getContentAsString()).path("data").path("id").asString();
 
+		jdbcTemplate.update("UPDATE tenants SET member_kyc_required = TRUE WHERE id = 'tenant_green'");
+		try {
+			mockMvc.perform(patch("/api/v1/members/" + memberWithoutUploadId + "/status")
+							.header("Authorization", "Bearer " + checkerToken)
+							.contentType("application/json")
+							.content("{\"status\":\"active\"}"))
+					.andExpect(status().isConflict())
+					.andExpect(jsonPath("$.error.code", is("MEMBER_KYC_REQUIRED")));
+		} finally {
+			jdbcTemplate.update("UPDATE tenants SET member_kyc_required = FALSE WHERE id = 'tenant_green'");
+		}
+		mockMvc.perform(patch("/api/v1/members/" + memberWithoutUploadId + "/status")
+						.header("Authorization", "Bearer " + checkerToken)
+						.contentType("application/json")
+						.content("{\"status\":\"active\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.kycStatus", is("pending_verification")));
+
+		jdbcTemplate.update("UPDATE tenants SET member_nin_required = TRUE WHERE id = 'tenant_green'");
+		try {
+			mockMvc.perform(patch("/api/v1/members/" + memberWithoutUploadId + "/kyc-status")
+							.header("Authorization", "Bearer " + checkerToken)
+							.contentType("application/json")
+							.content("{\"status\":\"verified\",\"independentReviewConfirmed\":true,\"verificationMethod\":\"manual\",\"presenceMethod\":\"in_person\",\"consentConfirmed\":true,\"originalDocumentSeen\":true,\"identityDetailsMatch\":true,\"photoMatch\":true}"))
+					.andExpect(status().isConflict())
+					.andExpect(jsonPath("$.error.code", is("KYC_NIN_REQUIRED")));
+		} finally {
+			jdbcTemplate.update("UPDATE tenants SET member_nin_required = FALSE WHERE id = 'tenant_green'");
+		}
+
 		mockMvc.perform(patch("/api/v1/members/" + memberWithoutUploadId + "/kyc-status")
 						.header("Authorization", "Bearer " + checkerToken)
 						.contentType("application/json")

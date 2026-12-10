@@ -55,3 +55,9 @@ Pesapal also supports three prepaid purchase types:
 The proprietor app continues to support audited cash sales of SACCO and member SMS credits. Online purchases use Pesapal and are credited only after server-side verification.
 
 The legacy SACCO self-payment and platform-fee mobile-money routes are no longer exposed. Platform subscription payments use Pesapal checkout only. Platform administrators retain the existing reconciliation endpoint for exceptional support cases; it is not available in the SACCO staff app.
+
+## Payment descriptions
+
+New orders use short ASCII descriptions with the SACCO ID and, for member purchases, the beneficiary's membership number. For example, `Tereka HOIM HOIM-0002 SMS 10` identifies the member receiving the credits. SACCO-level orders use the SACCO ID alone.
+
+Merchant references include the SACCO ID and include the membership number when it fits Pesapal's 50-character limit. The full membership number remains in the order description. Pesapal and the bank decide what appears in their SMS messages and statement narrations, including which fields they show or truncate.
