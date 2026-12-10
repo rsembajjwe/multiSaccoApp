@@ -5211,7 +5211,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.lines[1].originalTransactionId", is(transactionId)));
 
 		MvcResult reversalJournals = mockMvc.perform(get("/api/v1/journal-entries")
-						.header("Authorization", "Bearer " + makerToken))
+						.header("Authorization", "Bearer " + checkerToken))
 				.andExpect(status().isOk())
 				.andReturn();
 		JsonNode reversalJournal = journalByReference(
@@ -8025,15 +8025,16 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.approvedAt", notNullValue()));
 
 		// Maker initiates disbursement (money does not move yet).
+		String disbursementMakerToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
 		mockMvc.perform(post("/api/v1/loans/loan_green_0002/disburse")
-						.header("Authorization", "Bearer " + token))
+						.header("Authorization", "Bearer " + disbursementMakerToken))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.status", is("approved")))
 				.andExpect(jsonPath("$.data.stage", is("Awaiting Disbursement Approval")));
 
 		// The same officer cannot confirm the payout.
 		mockMvc.perform(post("/api/v1/loans/loan_green_0002/disburse")
-						.header("Authorization", "Bearer " + token))
+						.header("Authorization", "Bearer " + disbursementMakerToken))
 				.andExpect(status().isConflict())
 				.andExpect(jsonPath("$.error.code", is("DISBURSEMENT_CHECKER_REQUIRED")));
 
@@ -8053,7 +8054,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.disbursedAt", notNullValue()));
 
 		mockMvc.perform(get("/api/v1/loans/loan_green_0002/schedule")
-				.header("Authorization", "Bearer " + token))
+				.header("Authorization", "Bearer " + disbursementMakerToken))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data", hasSize(6)))
 				.andExpect(jsonPath("$.data[0].principalDue", is(133333.33)))
@@ -8181,6 +8182,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.receivedByUserId", is("user_green_admin")))
 				.andExpect(jsonPath("$.data.receivedAt", notNullValue()));
 
+		entityManager.flush();
 		org.junit.jupiter.api.Assertions.assertEquals(1, jdbcTemplate.queryForObject(
 				"select count(*) from treasury_cash_entries where tenant_id = ? and reference = ? and purpose = 'collection'",
 				Integer.class,
