@@ -10709,6 +10709,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		// member-app payment is independent from staff-side financial posting, while the loan flow
 		// reads the savings/shares balance columns for its
 		// debt-service-ratio and cover gates. 900,000 savings mirrors the standing seed member's profile.
+		entityManager.flush();
 		jdbcTemplate.update(
 				"UPDATE members SET savings_balance = 900000, shares_balance = 150000 WHERE id = ?", memberId);
 		entityManager.clear();
