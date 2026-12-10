@@ -123,7 +123,7 @@ public class SmsWalletService {
             Instant createdAt) {
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = InsufficientSmsBalanceException.class)
     public void debit(String tenantId, int quantity, String reference, String description) {
         if (quantity <= 0) return;
         ensureWallet(tenantId);
@@ -133,7 +133,7 @@ public class SmsWalletService {
                 tenantId,
                 quantity);
         if (updated == 0) {
-            throw new IllegalStateException("Insufficient SMS balance. Buy SMS credits before sending.");
+            throw new InsufficientSmsBalanceException("Insufficient SMS balance. Buy SMS credits before sending.");
         }
         BigDecimal rate = smsRate();
         ledger(tenantId, "debit", quantity, rate, amountFor(quantity), reference, description);
