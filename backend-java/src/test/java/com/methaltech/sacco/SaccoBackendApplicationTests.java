@@ -6,6 +6,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import io.micrometer.core.instrument.MeterRegistry;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -71,6 +72,15 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Autowired
 	private com.methaltech.sacco.member.MemberSubscriptionService memberSubscriptionService;
+
+	@BeforeEach
+	void grantLegacyAdministratorTreasurerFixture() {
+		jdbcTemplate.update("""
+				INSERT INTO user_roles (user_id, role_id, tenant_id)
+				VALUES ('user_green_admin', 'role_green_treasurer', 'tenant_green')
+				ON CONFLICT DO NOTHING
+				""");
+	}
 
 	@Test
 	void contextLoads() {
