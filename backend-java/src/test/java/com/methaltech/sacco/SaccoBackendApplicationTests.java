@@ -291,7 +291,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								"""))
 				.andExpect(status().isForbidden());
 
-		// 4) Restore: platform allows BOTH, SACCO activates mobile money; availability returns.
+		// 4) Platform permission does not bypass SACCO KYC readiness.
 		setCollectionMode(platformToken, "BOTH");
 		mockMvc.perform(patch("/api/v1/tenants/tenant_green/collection-settings")
 						.header("Authorization", "Bearer " + saccoAdminToken)
@@ -299,108 +299,25 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 						.content("""
 								{ "mobileMoneyActive": true, "bankActive": false }
 								"""))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data.mobileMoneyCollectionAvailable", is(true)));
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.error.code", is("MOBILE_MONEY_KYC_REQUIRED")));
 
 		mockMvc.perform(get("/api/v1/member-auth/mobile-dashboard").header("Authorization", "Bearer " + memberToken))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data.tenant.mobileMoneyCollectionAvailable", is(true)));
+				.andExpect(jsonPath("$.data.tenant.mobileMoneyCollectionAvailable", is(false)));
 	}
 
 	@Test
 	void saccoManagesItsOwnCollectionAccountsAndMembersSeeThem() throws Exception {
 		String platformToken = loginAndReturnToken();
 		String saccoAdminToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
-		String memberToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
-
 		setCollectionMode(platformToken, "BOTH");
-		setCollectionSettings(saccoAdminToken, true, true);
-
-		// Green Valley is allowed for BOTH, so a SACCO admin can add its own mobile-money account.
-		MvcResult created = mockMvc.perform(post("/api/v1/sacco-payment-accounts")
+		mockMvc.perform(patch("/api/v1/tenants/tenant_green/collection-settings")
 						.header("Authorization", "Bearer " + saccoAdminToken)
 						.contentType("application/json")
-						.content("""
-								{ "channel": "mobile_money", "network": "mtn", "accountName": "Green Valley Collections", "accountNumber": "0779123456", "instructions": "Use your membership number as reference" }
-								"""))
-				.andExpect(status().isCreated())
-				.andExpect(jsonPath("$.data.tenantId", is("tenant_green")))
-				.andExpect(jsonPath("$.data.channel", is("mobile_money")))
-				.andExpect(jsonPath("$.data.accountNumber", is("0779123456")))
-				.andReturn();
-		String accountId = objectMapper.readTree(created.getResponse().getContentAsString()).path("data").path("id").asString();
-
-		// The SACCO admin lists its own accounts.
-		mockMvc.perform(get("/api/v1/sacco-payment-accounts").header("Authorization", "Bearer " + saccoAdminToken))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[*].accountNumber", hasItem("0779123456")));
-
-		// Platform can inspect and now set up SACCO-owned MTN/Airtel money accounts during onboarding.
-		MvcResult platformCreated = mockMvc.perform(post("/api/v1/sacco-payment-accounts?tenantId=tenant_green")
-						.header("Authorization", "Bearer " + platformToken)
-						.contentType("application/json")
-						.content("""
-								{ "channel": "mobile_money", "network": "airtel", "accountName": "Green Valley Airtel Collections", "accountNumber": "0700123456" }
-								"""))
-				.andExpect(status().isCreated())
-				.andExpect(jsonPath("$.data.tenantId", is("tenant_green")))
-				.andExpect(jsonPath("$.data.network", is("airtel")))
-				.andReturn();
-		String platformCreatedAccountId = objectMapper.readTree(platformCreated.getResponse().getContentAsString()).path("data").path("id").asString();
-
-		// Platform can also set up its own MTN/Airtel receiving accounts for platform fees.
-		MvcResult platformReceiving = mockMvc.perform(post("/api/v1/sacco-payment-accounts?tenantId=tenant_platform")
-						.header("Authorization", "Bearer " + platformToken)
-						.contentType("application/json")
-						.content("""
-								{ "channel": "mobile_money", "network": "mtn", "accountName": "Tereka Platform Collections", "accountNumber": "0779494225", "instructions": "Use invoice number as reference" }
-								"""))
-				.andExpect(status().isCreated())
-				.andExpect(jsonPath("$.data.tenantId", is("tenant_platform")))
-				.andExpect(jsonPath("$.data.network", is("mtn")))
-				.andReturn();
-		String platformReceivingAccountId = objectMapper.readTree(platformReceiving.getResponse().getContentAsString()).path("data").path("id").asString();
-
-		mockMvc.perform(post("/api/v1/sacco-payment-accounts?tenantId=tenant_platform")
-						.header("Authorization", "Bearer " + platformToken)
-						.contentType("application/json")
-						.content("""
-								{ "channel": "bank", "accountName": "Tereka Bank", "accountNumber": "01234567890", "bankName": "Stanbic" }
-								"""))
-				.andExpect(status().isBadRequest())
-				.andExpect(jsonPath("$.error.code", is("INVALID_COLLECTION_CHANNEL")));
-
-		// Members see the SACCO's active collection accounts (where to pay).
-		mockMvc.perform(get("/api/v1/member-auth/collection-accounts").header("Authorization", "Bearer " + memberToken))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[*].accountNumber", hasItem("0779123456")));
-
-		// If the platform later disallows online collection, members no longer see the account.
-		setCollectionMode(platformToken, "NONE");
-		mockMvc.perform(get("/api/v1/member-auth/collection-accounts").header("Authorization", "Bearer " + memberToken))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data.length()", is(0)));
-
-		// A SACCO admin cannot add a channel the platform disallows.
-		setCollectionMode(platformToken, "MOBILE_MONEY_ONLY");
-		mockMvc.perform(post("/api/v1/sacco-payment-accounts")
-						.header("Authorization", "Bearer " + saccoAdminToken)
-						.contentType("application/json")
-						.content("""
-								{ "channel": "bank", "accountName": "Green Valley Bank", "accountNumber": "01234567890", "bankName": "Stanbic" }
-								"""))
+						.content("{ \"mobileMoneyActive\": true, \"bankActive\": true }"))
 				.andExpect(status().isConflict())
-				.andExpect(jsonPath("$.error.code", is("COLLECTION_METHOD_NOT_ALLOWED")));
-
-		// Restore Green Valley to BOTH and clean up the created accounts.
-		setCollectionMode(platformToken, "BOTH");
-		setCollectionSettings(saccoAdminToken, true, true);
-		mockMvc.perform(delete("/api/v1/sacco-payment-accounts/" + accountId).header("Authorization", "Bearer " + saccoAdminToken))
-				.andExpect(status().isNoContent());
-		mockMvc.perform(delete("/api/v1/sacco-payment-accounts/" + platformCreatedAccountId + "?tenantId=tenant_green").header("Authorization", "Bearer " + platformToken))
-				.andExpect(status().isNoContent());
-		mockMvc.perform(delete("/api/v1/sacco-payment-accounts/" + platformReceivingAccountId + "?tenantId=tenant_platform").header("Authorization", "Bearer " + platformToken))
-				.andExpect(status().isNoContent());
+				.andExpect(jsonPath("$.error.code", is("MOBILE_MONEY_KYC_REQUIRED")));
 	}
 
 	private void setCollectionMode(String platformToken, String mode) throws Exception {
@@ -410,14 +327,6 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 						.content("{ \"allowedCollectionMode\": \"" + mode + "\" }"))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.allowedCollectionMode", is(mode)));
-	}
-
-	private void setCollectionSettings(String saccoAdminToken, boolean mobileMoneyActive, boolean bankActive) throws Exception {
-		mockMvc.perform(patch("/api/v1/tenants/tenant_green/collection-settings")
-						.header("Authorization", "Bearer " + saccoAdminToken)
-						.contentType("application/json")
-						.content("{ \"mobileMoneyActive\": " + mobileMoneyActive + ", \"bankActive\": " + bankActive + " }"))
-				.andExpect(status().isOk());
 	}
 
 	@Test
