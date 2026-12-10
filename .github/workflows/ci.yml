@@ -203,6 +203,9 @@ jobs:
         working-directory: mobile/staff_app
         run: flutter pub get
 
+      - name: Remove checkout credentials before resolving public iOS packages
+        run: git config --local --unset-all http.https://github.com/.extraheader || true
+
       - name: Compile iOS without signing
         working-directory: mobile/staff_app
         run: flutter build ios --release --no-codesign

@@ -616,7 +616,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.length()", is(1)))
 				.andExpect(jsonPath("$.data[0].smsBalance", is(0)))
-				.andExpect(jsonPath("$.data[0].onboarding", is(89)))
+				.andExpect(jsonPath("$.data[0].onboarding", is(78)))
 				.andExpect(jsonPath("$.data[0].setupMissing", hasItem("SACCO contact phone or email")));
 	}
 
@@ -793,10 +793,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								}
 								""".formatted(paidCode, unique)))
 				.andExpect(status().isCreated())
-				.andExpect(jsonPath("$.data.status", is("active")))
+				.andExpect(jsonPath("$.data.status", is("pending_review")))
 				.andExpect(jsonPath("$.data.abbreviation", is("PAID")))
 				.andReturn();
 		String paidTenantId = objectMapper.readTree(paidTenantResult.getResponse().getContentAsString()).path("data").path("id").asString();
+		approveTenantRegistration(token, paidTenantId);
 
 		mockMvc.perform(get("/api/v1/subscriptions?tenantId=" + paidTenantId)
 						.header("Authorization", "Bearer " + token))
@@ -821,10 +822,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								}
 				""".formatted(unpaidCode, unique)))
 				.andExpect(status().isCreated())
-				.andExpect(jsonPath("$.data.status", is("active")))
+				.andExpect(jsonPath("$.data.status", is("pending_review")))
 				.andExpect(jsonPath("$.data.abbreviation", is("UNPA")))
 				.andReturn();
 		String unpaidTenantId = objectMapper.readTree(unpaidTenantResult.getResponse().getContentAsString()).path("data").path("id").asString();
+		approveTenantRegistration(token, unpaidTenantId);
 
 		mockMvc.perform(get("/api/v1/subscriptions?tenantId=" + unpaidTenantId)
 						.header("Authorization", "Bearer " + token))
@@ -892,10 +894,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								}
 								""".formatted(unique)))
 				.andExpect(status().isCreated())
-				.andExpect(jsonPath("$.data.status", is("active")))
+				.andExpect(jsonPath("$.data.status", is("pending_review")))
 				.andExpect(jsonPath("$.data.abbreviation", is("TRIA")))
 				.andReturn();
 		String tenantId = objectMapper.readTree(tenantResult.getResponse().getContentAsString()).path("data").path("id").asString();
+		approveTenantRegistration(platformToken, tenantId);
 
 		String email = "trial-expired-" + unique + "@example.local";
 		mockMvc.perform(post("/api/v1/users")
@@ -1379,9 +1382,9 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.permissionIds", hasItem("fund-types:manage")))
 				.andExpect(jsonPath("$.data.permissionIds", hasItem("members:create")))
 				.andExpect(jsonPath("$.data.permissionIds", hasItem("members:approve")))
-				.andExpect(jsonPath("$.data.permissionIds", hasItem("transactions:create")))
-				.andExpect(jsonPath("$.data.permissionIds", hasItem("transactions:approve")))
-				.andExpect(jsonPath("$.data.permissionIds", hasItem("accounting:post")));
+				.andExpect(jsonPath("$.data.permissionIds", not(hasItem("transactions:create"))))
+				.andExpect(jsonPath("$.data.permissionIds", not(hasItem("transactions:approve"))))
+				.andExpect(jsonPath("$.data.permissionIds", not(hasItem("accounting:post"))));
 
 		mockMvc.perform(post("/api/v1/auth/login")
 						.contentType("application/json")
@@ -1520,12 +1523,12 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_treasurer')].permissionIds[*]", hasItem("transactions:approve")))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_treasurer')].permissionIds[*]", hasItem("members:view")))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_treasurer')].permissionIds[*]", hasItem("loan-recovery:create")))
-				.andExpect(jsonPath("$.data[?(@.id == 'role_green_admin')].permissionIds[*]", hasItem("loan-recovery:create")))
+				.andExpect(jsonPath("$.data[?(@.id == 'role_green_chairperson')].permissionIds[*]", hasItem("loan-recovery:create")))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_secretary')].permissionIds[*]", hasItem("members:approve")))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_chairperson')].permissionIds[*]", hasItem("approvals:decide")))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_chairperson')].permissionIds[*]", hasItem("members:view")))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_chairperson')].permissionIds[*]", hasItem("fund-types:manage")))
-				.andExpect(jsonPath("$.data[?(@.id == 'role_green_chairperson')].permissionIds[*]", not(hasItem("members:create"))))
+				.andExpect(jsonPath("$.data[?(@.id == 'role_green_chairperson')].permissionIds[*]", hasItem("members:create")))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_chairperson')].permissionIds[*]", not(hasItem("accounting:post"))))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_accountant')].permissionIds[*]", hasItem("accounting:post")))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_teller')].permissionIds[*]", hasItem("transactions:create")))
@@ -7685,7 +7688,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 			mockMvc.perform(get("/api/v1/subscriptions?tenantId=tenant_green")
 							.header("Authorization", "Bearer " + loginAndReturnToken()))
 					.andExpect(status().isOk())
-					.andExpect(jsonPath("$.data[0].paidMemberCapacity", is(20)))
+					.andExpect(jsonPath("$.data[0].paidMemberCapacity", is(2)))
 					// Overflow is the live member count beyond the paid capacity; other tests may register
 					// additional tenant_green members, so assert that an overflow exists rather than an
 					// order-dependent exact figure. The per-member deposit checks below verify the behaviour.
@@ -10408,7 +10411,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								}
 								"""))
 				.andExpect(status().isForbidden())
-				.andExpect(jsonPath("$.error.code", is("PERMISSION_REQUIRED")));
+				.andExpect(jsonPath("$.error.code", is("FUND_POSTING_OFFICIAL_REQUIRED")));
 
 		mockMvc.perform(get("/api/v1/accounting-periods")
 						.header("Authorization", "Bearer " + loansOnlyToken))
@@ -10586,6 +10589,17 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								""".formatted(loanId)))
 				.andExpect(status().isForbidden())
 				.andExpect(jsonPath("$.error.code", is("PERMISSION_REQUIRED")));
+	}
+
+	private void approveTenantRegistration(String platformToken, String tenantId) throws Exception {
+		mockMvc.perform(patch("/api/v1/tenants/" + tenantId + "/status")
+						.header("Authorization", "Bearer " + platformToken)
+						.contentType("application/json")
+						.content("""
+								{ "status": "active" }
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.status", is("active")));
 	}
 
 	private String loginAndReturnToken() throws Exception {
