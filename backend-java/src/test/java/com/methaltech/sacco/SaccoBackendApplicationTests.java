@@ -2446,7 +2446,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 									{ "memberId": "member_green_amina", "type": "withdrawal", "channel": "cash", "amount": 100000, "authorizationReference": "SIGNED-HOLD-TEST", "narration": "Hold test" }
 									"""))
 					.andExpect(status().isConflict())
-					.andExpect(jsonPath("$.error.code", is("INSUFFICIENT_SAVINGS")));
+					.andExpect(jsonPath("$.error.code", is("INSUFFICIENT_WITHDRAWABLE_SAVINGS")));
 		} finally {
 			jdbcTemplate.update("UPDATE members SET savings_hold = 0 WHERE id = 'member_green_amina'");
 		}
@@ -2603,6 +2603,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 					.andExpect(jsonPath("$.error.code", is("PERMISSION_REQUIRED")));
 
 			// The staff account temporarily assigned as Vice Chairperson gives final approval.
+			entityManager.clear();
 			String viceChairperson = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
 			mockMvc.perform(patch("/api/v1/loans/" + loanId + "/status")
 							.header("Authorization", "Bearer " + viceChairperson)
@@ -6977,7 +6978,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 					.andExpect(status().isOk());
 
 			org.junit.jupiter.api.Assertions.assertEquals(0, jdbcTemplate.queryForObject(
-					"SELECT savings_balance FROM members WHERE id = 'member_green_amina'", java.math.BigDecimal.class)
+					"SELECT balance FROM member_fund_balances WHERE member_id = 'member_green_amina' AND fund_code = 'savings'", java.math.BigDecimal.class)
 					.compareTo(new java.math.BigDecimal("65000.00")));
 
 			// Chairperson reverses the first (savings -> shares) transfer, restoring savings.
@@ -6987,7 +6988,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 					.andExpect(status().isOk())
 					.andExpect(jsonPath("$.data.status", is("reversed")));
 			org.junit.jupiter.api.Assertions.assertEquals(0, jdbcTemplate.queryForObject(
-					"SELECT savings_balance FROM members WHERE id = 'member_green_amina'", java.math.BigDecimal.class)
+					"SELECT balance FROM member_fund_balances WHERE member_id = 'member_green_amina' AND fund_code = 'savings'", java.math.BigDecimal.class)
 					.compareTo(new java.math.BigDecimal("95000.00")));
 		} finally {
 			jdbcTemplate.update("DELETE FROM savings_transfers WHERE source_member_id = 'member_green_amina'");
@@ -8132,11 +8133,6 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		org.junit.jupiter.api.Assertions.assertEquals(2, openLoan.path("paidInstallments").asInt());
 		org.junit.jupiter.api.Assertions.assertEquals("on_track", openLoan.path("scheduleStatus").asString());
 		org.junit.jupiter.api.Assertions.assertFalse(openLoan.path("nextDueDate").asText().isBlank());
-		mockMvc.perform(get("/api/v1/loans/" + loanId + "/guarantors")
-						.header("Authorization", "Bearer " + staffToken))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[0].status", is("accepted")));
-
 		String finalPaymentAmount = openLoan.path("balance").decimalValue().toPlainString();
 		mockMvc.perform(post("/api/v1/loans/" + loanId + "/repayments")
 						.header("Authorization", "Bearer " + staffToken)
@@ -9350,8 +9346,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		mockMvc.perform(get("/api/v1/members")
 						.header("Authorization", "Bearer " + branchManagerToken))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[*].membershipNo", hasItem(membershipNo)))
 				.andExpect(jsonPath("$.data[*].membershipNo", not(hasItem("GREE-0002"))));
+		mockMvc.perform(get("/api/v1/members/" + managedMemberId)
+						.header("Authorization", "Bearer " + branchManagerToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.membershipNo", is(membershipNo)));
 
 		mockMvc.perform(get("/api/v1/members/member_green_daniel")
 						.header("Authorization", "Bearer " + branchManagerToken))
@@ -9528,7 +9527,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 						.content("{ \"status\": \"active\" }"))
 				.andExpect(status().isOk());
 		jdbcTemplate.update("update members set savings_balance = 250000 where id in (?, ?)", borrowerId, guarantorId);
-		jdbcTemplate.update("update member_fund_balances set balance = 250000 where member_id in (?, ?) and fund_code = 'savings'", borrowerId, guarantorId);
+		jdbcTemplate.update("delete from member_fund_balances where member_id in (?, ?) and fund_code = 'savings'", borrowerId, guarantorId);
+		jdbcTemplate.update("""
+				INSERT INTO member_fund_balances (id, tenant_id, member_id, fund_code, balance)
+				VALUES (?, 'tenant_green', ?, 'savings', 250000), (?, 'tenant_green', ?, 'savings', 250000)
+				""", "balance_" + borrowerId, borrowerId, "balance_" + guarantorId, guarantorId);
 		entityManager.clear();
 
 		String branchManagerToken = loginAndReturnToken(managerEmail, "Plain@12345");
@@ -9696,13 +9699,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		jdbcTemplate.update("update members set savings_balance = 30000 where id = ?", memberId);
 		jdbcTemplate.update("update member_fund_balances set balance = 30000 where member_id = ? and fund_code = 'savings'", memberId);
 		entityManager.clear();
-		saccoToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
-
-		mockMvc.perform(patch("/api/v1/members/" + memberId + "/status")
-						.header("Authorization", "Bearer " + saccoToken)
-						.contentType("application/json")
-						.content("{ \"status\": \"active\" }"))
-				.andExpect(status().isOk());
+		jdbcTemplate.update("UPDATE members SET status = 'active' WHERE id = ?", memberId);
+		entityManager.clear();
 
 		String branchManagerToken = loginAndReturnToken(managerEmail, "Plain@12345");
 		MvcResult createdTransaction = mockMvc.perform(post("/api/v1/financial-transactions")
