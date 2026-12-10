@@ -38,6 +38,7 @@ Cross-tenant reads and writes are blocked for SACCO administrators.
 Subscription billing follows the configured SACCO member-count model:
 
 - Up to 250 members: UGX 5,000 per registered member per year, with no minimum member charge.
+- A self-service group records its expected membership for planning, but billing uses actual registered people. The synthetic organization/group record is excluded from billable membership.
 - Above 250 members: fixed annual package tiers are retained for larger SACCO bands.
 - Proprietor SACCO registration lists the Community package for the up-to-250-member band and shows whether a price is per member or a fixed annual total.
 - Fixed annual packages must be settled in one payment. A proprietor may upgrade a SACCO to a higher member-limit package; verified payments are credited and the remaining upgraded-package balance becomes due in full.
