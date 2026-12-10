@@ -535,8 +535,10 @@ void main() {
     await tester.tap(find.text('SACCO setup'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Funds & products'), findsOneWidget);
     expect(find.text('Loan interest rate'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Funds & products'), 250);
+    await tester.pumpAndSettle();
+    expect(find.text('Funds & products'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('Subscriptions'), 250);
     await tester.pumpAndSettle();
     expect(find.text('Subscriptions'), findsOneWidget);
