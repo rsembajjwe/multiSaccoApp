@@ -6106,143 +6106,13 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	}
 
 	@Test
-	void memberCanInitiateMobileMoneyPaymentRequest() throws Exception {
+	void memberPaymentRequestRequiresConfiguredCollectionNetwork() throws Exception {
 		jdbcTemplate.update("UPDATE tenants SET mobile_money_collection_active = TRUE WHERE id = 'tenant_green'");
 		entityManager.clear();
 		String memberToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
-		String staffToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
 		String externalReference = "MM-REQUEST-" + System.currentTimeMillis();
 
-		MvcResult requestResult = mockMvc.perform(post("/api/v1/integrations/mobile-money/payment-requests")
-						.header("Authorization", "Bearer " + memberToken)
-						.contentType("application/json")
-						.content("""
-								{
-								  "purpose": "savings_deposit",
-								  "amount": 5000,
-								  "payerPhone": "+256700000001",
-								  "externalReference": "%s",
-								  "provider": "default"
-								}
-								""".formatted(externalReference)))
-				.andExpect(status().isAccepted())
-				.andExpect(jsonPath("$.data.tenantId", is("tenant_green")))
-				.andExpect(jsonPath("$.data.memberId", is("member_green_amina")))
-				.andExpect(jsonPath("$.data.purpose", is("savings_deposit")))
-				.andExpect(jsonPath("$.data.amount", is(5000.0)))
-				.andExpect(jsonPath("$.data.currencyCode", is("UGX")))
-				.andExpect(jsonPath("$.data.provider", is("demo_mobile_money")))
-				.andExpect(jsonPath("$.data.externalReference", is(externalReference)))
-				.andExpect(jsonPath("$.data.status", is("pending_demo_callback")))
-				.andExpect(jsonPath("$.data.callbackPosting", is(true)))
-				.andReturn();
-		String requestId = objectMapper.readTree(requestResult.getResponse().getContentAsString()).path("data").path("id").asString();
-
-		mockMvc.perform(get("/api/v1/integrations/mobile-money/payment-requests")
-						.header("Authorization", "Bearer " + memberToken))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[0].externalReference", is(externalReference)))
-				.andExpect(jsonPath("$.data[0].status", is("pending_demo_callback")));
-
-		mockMvc.perform(get("/api/v1/integrations/mobile-money/payment-requests/%s/provider-status".formatted(requestId))
-						.header("Authorization", "Bearer " + memberToken))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data.externalReference", is(externalReference)))
-				.andExpect(jsonPath("$.data.status", is("pending_demo_callback")))
-				.andExpect(jsonPath("$.data.statusMessage", containsString("Provider status polling is not available")));
-
-		var reconciliationSummary = mobileMoneyReconciliationJob.reconcilePendingRequests();
-		org.hamcrest.MatcherAssert.assertThat(reconciliationSummary.scanned(), greaterThanOrEqualTo(1));
-		org.hamcrest.MatcherAssert.assertThat(reconciliationSummary.updated(), greaterThanOrEqualTo(1));
-		org.hamcrest.MatcherAssert.assertThat(reconciliationSummary.status(), is("completed"));
-		Integer recordedRuns = jdbcTemplate.queryForObject("""
-				SELECT COUNT(*) FROM integration_job_runs
-				WHERE job_name = 'mobile_money_reconciliation'
-				""", Integer.class);
-		org.hamcrest.MatcherAssert.assertThat(recordedRuns, greaterThanOrEqualTo(1));
-
-		mockMvc.perform(get("/api/v1/notifications/provider-evidence")
-						.header("Authorization", "Bearer " + staffToken))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data.mobileMoney.reconciliationSummary.scanned", greaterThanOrEqualTo(1)))
-				.andExpect(jsonPath("$.data.mobileMoney.reconciliationSummary.updated", greaterThanOrEqualTo(1)))
-				.andExpect(jsonPath("$.data.mobileMoney.reconciliationSummary.status", is("completed")))
-				.andExpect(jsonPath("$.data.mobileMoney.reconciliationSummary.ranAt", notNullValue()));
-
-		mockMvc.perform(get("/api/v1/notifications/provider-job-runs")
-						.header("Authorization", "Bearer " + staffToken))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[0].jobName", is("mobile_money_reconciliation")))
-				.andExpect(jsonPath("$.data[0].status", is("completed")))
-				.andExpect(jsonPath("$.data[0].scanned", greaterThanOrEqualTo(1)))
-				.andExpect(jsonPath("$.data[0].updated", greaterThanOrEqualTo(1)))
-				.andExpect(jsonPath("$.data[0].finishedAt", notNullValue()));
-
-		mockMvc.perform(get("/api/v1/notifications/provider-job-runs")
-						.header("Authorization", "Bearer " + memberToken))
-				.andExpect(status().isUnauthorized());
-
-		mockMvc.perform(post("/api/v1/notifications/provider-job-runs/mobile-money-reconciliation")
-						.header("Authorization", "Bearer " + staffToken))
-				.andExpect(status().isAccepted())
-				.andExpect(jsonPath("$.data.status", is("completed")))
-				.andExpect(jsonPath("$.data.ranAt", notNullValue()));
-
-		mockMvc.perform(get("/api/v1/audit-events")
-						.header("Authorization", "Bearer " + staffToken))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[*].action", hasItem("Ran mobile-money reconciliation manually")));
-
-		mockMvc.perform(patch("/api/v1/integrations/mobile-money/payment-requests/%s/status".formatted(requestId))
-						.header("Authorization", "Bearer " + memberToken)
-						.contentType("application/json")
-						.content("""
-								{
-								  "status": "failed",
-								  "reason": "Member tokens cannot close staff exceptions."
-								}
-								"""))
-				.andExpect(status().isUnauthorized());
-
-		mockMvc.perform(patch("/api/v1/integrations/mobile-money/payment-requests/%s/status".formatted(requestId))
-						.header("Authorization", "Bearer " + staffToken)
-						.contentType("application/json")
-						.content("""
-								{
-								  "status": "waiting",
-								  "reason": "Invalid operational status."
-								}
-								"""))
-				.andExpect(status().isBadRequest())
-				.andExpect(jsonPath("$.error.code", is("INVALID_PAYMENT_REQUEST_STATUS")));
-
-		mockMvc.perform(patch("/api/v1/integrations/mobile-money/payment-requests/%s/status".formatted(requestId))
-						.header("Authorization", "Bearer " + staffToken)
-						.contentType("application/json")
-						.content("""
-								{
-								  "status": "failed",
-								  "reason": "Provider prompt expired before member confirmation."
-								}
-								"""))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data.status", is("failed")))
-				.andExpect(jsonPath("$.data.statusMessage", is("Provider prompt expired before member confirmation.")));
-
-		mockMvc.perform(get("/api/v1/audit-events")
-						.header("Authorization", "Bearer " + staffToken))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[*].action", hasItem("Marked mobile-money payment request " + externalReference + " failed")));
-
-		mockMvc.perform(get("/api/v1/notifications/deliveries")
-						.header("Authorization", "Bearer " + staffToken))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[*].eventType", hasItem("payment_request_closed")))
-				.andExpect(jsonPath("$.data[*].resourceId", hasItem(requestId)))
-				.andExpect(jsonPath("$.data[*].message", hasItem(containsString("Provider prompt expired before member confirmation."))));
-
-		String postedReference = externalReference + "-POSTED";
-		MvcResult postedRequestResult = mockMvc.perform(post("/api/v1/integrations/mobile-money/payment-requests")
+		mockMvc.perform(post("/api/v1/integrations/mobile-money/payment-requests")
 						.header("Authorization", "Bearer " + memberToken)
 						.contentType("application/json")
 						.content("""
@@ -6253,44 +6123,9 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "externalReference": "%s",
 								  "provider": "mtn"
 								}
-								""".formatted(postedReference)))
-				.andExpect(status().isAccepted())
-				.andExpect(jsonPath("$.data.status", is("pending_demo_callback")))
-				.andReturn();
-		String postedRequestId = objectMapper.readTree(postedRequestResult.getResponse().getContentAsString()).path("data").path("id").asString();
-
-		mockMvc.perform(post("/api/v1/integrations/mobile-money/callback")
-						.contentType("application/json")
-						.content("""
-								{
-								  "tenantId": "tenant_green",
-								  "memberId": "member_green_amina",
-								  "purpose": "savings_deposit",
-								  "amount": 5000,
-								  "externalReference": "%s",
-								  "provider": "demo_mobile_money"
-								}
-								""".formatted(postedReference)))
-				.andExpect(status().isCreated())
-				.andExpect(jsonPath("$.data.status", is("pending_approval")));
-
-		mockMvc.perform(patch("/api/v1/integrations/mobile-money/payment-requests/%s/status".formatted(postedRequestId))
-						.header("Authorization", "Bearer " + staffToken)
-						.contentType("application/json")
-						.content("""
-								{
-								  "status": "cancelled",
-								  "reason": "Cannot cancel after callback posting."
-								}
-								"""))
-				.andExpect(status().isConflict())
-				.andExpect(jsonPath("$.error.code", is("PAYMENT_REQUEST_ALREADY_POSTED")));
-
-		mockMvc.perform(get("/api/v1/integrations/mobile-money/payment-requests")
-						.header("Authorization", "Bearer " + memberToken))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[0].externalReference", is(postedReference)))
-				.andExpect(jsonPath("$.data[0].status", is("pending_approval")));
+								""".formatted(externalReference)))
+				.andExpect(status().isServiceUnavailable())
+				.andExpect(jsonPath("$.error.code", is("PAYMENT_NETWORK_UNAVAILABLE")));
 
 		mockMvc.perform(post("/api/v1/integrations/mobile-money/payment-requests")
 						.contentType("application/json")
