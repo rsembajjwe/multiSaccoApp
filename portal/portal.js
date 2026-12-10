@@ -4,6 +4,9 @@
   const API = "/api/v1";
   const TOKEN_KEY = "tereka-portal-token";
   const SESSION_KIND_KEY = "tereka-portal-kind";
+  const SETUP_STEPS = ["fund-sources", "fund-products", "loan-products", "withdrawal-fees",
+    "withdrawal-window", "loan-charge", "confirm"];
+  const adminPortal = /^\/AdminPortal\/?$/.test(location.pathname);
   const state = {
     accountType: "staff",
     token: sessionStorage.getItem(TOKEN_KEY) || "",
@@ -11,10 +14,21 @@
     session: null,
     subscriptions: [],
     packages: [],
-    tenants: [],
+    subscriptionFleet: { search: "", page: 0, size: 20, renewal: "" },
+    adminSacco: null,
+    adminSaccoSection: "profile",
+    adminRelworxSacco: null,
     membership: null,
     smsWallet: null,
+    smsWalletRestriction: "",
     currentView: "overview",
+    memberOverviewTab: "savings",
+    setupRequired: false,
+    setupStep: 0,
+    chairSettingTab: 3,
+    register: null,
+    auditMemberId: null,
+    staffMemberSelection: null,
     purchase: null,
     challengeId: ""
   };
@@ -22,14 +36,49 @@
   const byId = (id) => document.getElementById(id);
   const money = new Intl.NumberFormat("en-UG", { style: "currency", currency: "UGX", maximumFractionDigits: 0 });
   const integer = new Intl.NumberFormat("en-UG", { maximumFractionDigits: 0 });
+  const platformCan = (permission) => (state.session?.permissionIds || []).includes(permission);
+  const adminWorkspace = window.createTerekaAdminWorkspace({
+    api, can: platformCan, escapeHtml, number, integer, money, date, label, empty, showMessage, bindSettingsForm,
+    sessionUserId: () => state.session?.user?.id,
+    canEditPlatformRoles: () => platformCan("users:create") && (state.session?.roleNames ?? [])
+      .some((role) => ["platform admin", "platform super admin"].includes(role.trim().toLowerCase())),
+    downloadEvidence: async (path, filename) => {
+      const response = await fetch(API + path, { headers: { Authorization: `Bearer ${state.token}` } });
+      if (!response.ok) throw new Error("Unable to download this document.");
+      const link = document.createElement("a");
+      link.download = filename || "sacco-evidence";
+      link.href = URL.createObjectURL(await response.blob());
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    }
+  });
 
   document.addEventListener("DOMContentLoaded", init);
 
   async function init() {
+    configurePortalInstall();
     bindEvents();
+    if (adminPortal) {
+      byId("loginTitle").textContent = "Platform admin sign in";
+      document.querySelector(".login-copy h1").textContent = "Manage the Tereka platform.";
+      document.querySelector(".login-kicker").textContent = "Administration";
+      document.querySelector(".login-provider").hidden = true;
+      byId("identifierLabel").textContent = "Username";
+      byId("saccoCodeField").hidden = true;
+      byId("saccoCode").disabled = true;
+      byId("publicAccountActions").hidden = true;
+      document.querySelector(".account-switch").hidden = true;
+      document.title = "Tereka Online Admin Portal";
+    }
     if (!state.token || !state.kind) return showLogin();
     try {
       state.session = await api(state.kind === "member" ? "/member-auth/me" : "/auth/me");
+      if (adminPortal !== isPlatform()) {
+        location.replace(isPlatform() ? "/AdminPortal/" : "/portal/");
+        return;
+      }
       await loadPortalData();
       showApp();
     } catch {
@@ -38,13 +87,47 @@
     }
   }
 
+  function configurePortalInstall() {
+    const app = adminPortal ? "admin" : "sacco";
+    byId("portalInstallManifest").href = `/portal/${app}.webmanifest`;
+    byId("portalTouchIcon").href = `/portal/${app}-192.png`;
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/portal-worker.js", {
+        scope: adminPortal ? "/AdminPortal" : "/portal"
+      }).catch(() => { /* Browser installation still uses the manifest where supported. */ });
+    }
+  }
+
   function bindEvents() {
+    const phoneLayout = matchMedia("(max-width: 767px), (max-width: 900px) and (max-height: 600px) and (pointer: coarse)");
+    const app = byId("appView");
+    const sidebar = app.querySelector(".side-card");
+    const menu = app.querySelector(".portal-nav");
+    const assistance = app.querySelector(".support-note");
+    const placeNavigation = () => {
+      if (phoneLayout.matches) {
+        app.prepend(menu);
+        app.append(assistance);
+        revealSelectedPhoneMenuItem();
+      } else {
+        sidebar.append(menu, assistance);
+      }
+    };
+    phoneLayout.addEventListener("change", placeNavigation);
+    placeNavigation();
     document.querySelectorAll("[data-account-type]").forEach((button) => button.addEventListener("click", () => setAccountType(button.dataset.accountType)));
     document.querySelectorAll("[data-view]").forEach((button) => button.addEventListener("click", () => setView(button.dataset.view)));
     byId("loginForm").addEventListener("submit", login);
+    byId("openPasswordReset").addEventListener("click", openPasswordReset);
+    byId("openGroupRegistration").addEventListener("click", openGroupRegistration);
+    byId("passwordToggle").addEventListener("click", () => setPasswordVisible(byId("password").type === "password"));
     byId("logoutButton").addEventListener("click", logout);
     byId("refreshButton").addEventListener("click", refresh);
     byId("purchaseForm").addEventListener("submit", submitPurchase);
+    const purchaseDialog = byId("purchaseDialog");
+    purchaseDialog.querySelectorAll("[data-close-purchase]").forEach((button) => {
+      button.addEventListener("click", () => purchaseDialog.close());
+    });
     byId("mfaForm").addEventListener("submit", verifyMfa);
     byId("mfaCancel").addEventListener("click", () => byId("mfaDialog").close());
     byId("workspaceContent").addEventListener("click", handleWorkspaceAction);
@@ -52,36 +135,206 @@
 
   function setAccountType(type) {
     state.accountType = type === "member" ? "member" : "staff";
-    document.querySelectorAll("[data-account-type]").forEach((button) => button.classList.toggle("active", button.dataset.accountType === state.accountType));
-    byId("identifierLabel").textContent = state.accountType === "member" ? "Membership number, phone or email" : "Email, phone or username";
+    const member = state.accountType === "member";
+    document.querySelectorAll("[data-account-type]").forEach((button) => {
+      const selected = button.dataset.accountType === state.accountType;
+      button.classList.toggle("active", selected);
+      button.setAttribute("aria-pressed", String(selected));
+    });
+    byId("identifierLabel").textContent = member ? "Member username" : "Email, phone or username";
+    byId("identifier").placeholder = member ? "e.g. HOIM-0001" : "";
+  }
+
+  function setPasswordVisible(visible) {
+    byId("password").type = visible ? "text" : "password";
+    byId("passwordToggle").setAttribute("aria-pressed", String(visible));
+  }
+
+  function showAccountDialog(title, fields, submitLabel, submit) {
+    const dialog = byId("accountDialog");
+    dialog.innerHTML = `<form class="form-stack">
+      <div class="dialog-heading"><h2 id="accountDialogTitle">${title}</h2>
+        <button type="button" class="icon-button" aria-label="Close">&times;</button></div>
+      ${fields}
+      <p class="message" role="status" hidden></p>
+      <button class="button primary" type="submit">${submitLabel}</button>
+    </form>`;
+    const form = dialog.querySelector("form");
+    const status = form.querySelector('[role="status"]');
+    form.querySelector(".icon-button").addEventListener("click", () => dialog.close());
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = event.submitter;
+      button.disabled = true;
+      showMessage(status, "");
+      try {
+        await submit(new FormData(form), () => dialog.open && form.isConnected, status);
+      } catch (error) {
+        if (dialog.open && form.isConnected) showMessage(status, error.message, "error");
+      } finally {
+        button.disabled = false;
+      }
+    });
+    if (!dialog.open) dialog.showModal();
+    form.querySelector("input")?.focus();
+  }
+
+  function openPasswordReset() {
+    const member = state.accountType === "member";
+    const endpoint = member ? "/member-auth/password-reset" : "/auth/password-reset";
+    showAccountDialog("Forgot password?", `
+      <label><span>SACCO ID</span><input name="saccoCode" value="${escapeHtml(byId("saccoCode").value.trim())}" autocomplete="organization" required></label>
+      <label><span>${member ? "Member username" : "Email, phone or username"}</span><input name="identifier" value="${escapeHtml(byId("identifier").value.trim())}" autocomplete="username" required></label>
+      <label><span>Send reset code by</span><select name="channel"><option value="email">Email</option><option value="sms">SMS</option></select></label>
+      <p class="muted">SMS delivery uses available SMS credits.</p>`, "Send reset code", async (data, current) => {
+      const saccoCode = data.get("saccoCode").trim();
+      const identifier = data.get("identifier").trim();
+      if (!saccoCode || !identifier) throw new Error("Enter your SACCO ID and username.");
+      if (saccoCode.toUpperCase() === "PLATFORM") throw new Error("Use your platform account recovery process.");
+      await api(`${endpoint}/request`, { method: "POST", body: { saccoCode, identifier, channel: data.get("channel") } }, "");
+      if (current()) openResetConfirmation(endpoint, member);
+    });
+  }
+
+  function openResetConfirmation(endpoint, member) {
+    const minimum = member ? 8 : 12;
+    showAccountDialog("Set a new password", `
+      <p class="muted">If the account is eligible, a reset code will be sent to the selected contact.</p>
+      <label><span>Reset code</span><input name="token" autocomplete="one-time-code" required></label>
+      <label><span>New password</span><input name="password" type="password" autocomplete="new-password" minlength="${minimum}" required></label>
+      <label><span>Confirm new password</span><input name="confirm" type="password" autocomplete="new-password" minlength="${minimum}" required></label>`,
+    "Reset password", async (data, current) => {
+      const newPassword = data.get("password");
+      if (newPassword !== data.get("confirm")) throw new Error("The passwords do not match.");
+      await api(`${endpoint}/confirm`, { method: "POST", body: { token: data.get("token").trim(), newPassword } }, "");
+      if (!current()) return;
+      byId("accountDialog").close();
+      byId("password").value = "";
+      showMessage(byId("loginMessage"), "Password reset. Sign in with your new password.", "success");
+    });
+  }
+
+  function openFirstLoginPassword(saccoCode, username, temporaryPassword, verificationChannel) {
+    showAccountDialog("Choose a permanent password", `
+      <p class="muted">Your temporary password verified access to your ${escapeHtml(verificationChannel || "registered contact")}. Choose a permanent password to continue.</p>
+      <label><span>New password</span><input name="password" type="password" autocomplete="new-password" minlength="12" required></label>
+      <label><span>Confirm new password</span><input name="confirm" type="password" autocomplete="new-password" minlength="12" required></label>`,
+    "Change password", async (data, current) => {
+      const newPassword = data.get("password");
+      if (newPassword !== data.get("confirm")) throw new Error("The passwords do not match.");
+      await api("/auth/first-login-password", {
+        method: "POST",
+        body: { saccoCode, username, temporaryPassword, newPassword }
+      }, "");
+      if (!current()) return;
+      byId("accountDialog").close();
+      byId("password").value = "";
+      showMessage(byId("loginMessage"), "Password changed. Sign in with your new password.", "success");
+      byId("password").focus();
+    });
+  }
+
+  function openGroupRegistration() {
+    const officials = [["chairman", "Chairperson"], ["viceChairPerson", "Vice Chairperson"], ["secretary", "Secretary"], ["treasurer", "Treasurer"]];
+    const endpoint = "/public/group-registrations";
+    showAccountDialog("Register group", `
+      <label><span>Group name</span><input name="groupName" maxlength="160" required></label>
+      <label><span>Address</span><input name="address" maxlength="240" required></label>
+      ${officials.map(([name, title]) => `<fieldset class="registration-official"><legend>${title}</legend>
+        <label><span>Full name</span><input name="${name}.fullName" maxlength="160" required></label>
+        <label><span>Telephone</span><input name="${name}.phone" type="tel" maxlength="40" placeholder="e.g. 0772123456" required></label>
+        <label><span>Email (optional)</span><input name="${name}.email" type="email" maxlength="160"></label>
+    </fieldset>`).join("")}`, "Register group", async (data, current) => {
+      const groupName = data.get("groupName").trim();
+      const address = data.get("address").trim();
+      if (!groupName || !address) throw new Error("Enter the group name and address.");
+      const body = { groupName, address };
+      const phones = new Set();
+      const emails = new Set();
+      for (const [key, title] of officials) {
+        const fullName = data.get(`${key}.fullName`).trim();
+        const phone = data.get(`${key}.phone`).trim();
+        const email = data.get(`${key}.email`).trim();
+        if (!fullName || !phone) throw new Error(`Enter a name and telephone number for the ${title}.`);
+        const normalizedPhone = phone.replace(/[^\d+]/g, "").replace(/^\+256/, "0").replace(/^256/, "0");
+        if (phones.has(normalizedPhone)) throw new Error("Each group official must have a different telephone number.");
+        phones.add(normalizedPhone);
+        const normalizedEmail = email.toLowerCase();
+        if (normalizedEmail && emails.has(normalizedEmail)) throw new Error("Each group official must have a different email address.");
+        if (normalizedEmail) emails.add(normalizedEmail);
+        body[key] = { fullName, phone, ...(email ? { email } : {}) };
+      }
+      const match = await api(`${endpoint}/name-availability?name=${encodeURIComponent(groupName)}`, {}, "");
+      if (!current()) return;
+      if (!match.available) throw new Error("A group with the same or a similar name already exists.");
+      const result = await api(endpoint, { method: "POST", body }, "");
+      if (!current()) return;
+      setAccountType("staff");
+      byId("saccoCode").value = result.organizationCode || "";
+      showGroupRegistrationSuccess(result.organizationCode);
+    });
+  }
+
+  function showGroupRegistrationSuccess(organizationCode) {
+    const dialog = byId("accountDialog");
+    const code = organizationCode || "Check your registration notice";
+    dialog.innerHTML = `<section class="registration-success" aria-labelledby="registrationSuccessTitle">
+      <div class="dialog-heading"><h2 id="registrationSuccessTitle">Group registered</h2>
+        <button type="button" class="icon-button" aria-label="Close">&times;</button></div>
+      <p>Your SACCO ID is:</p>
+      <strong class="registration-code">${escapeHtml(code)}</strong>
+      <ol>
+        <li>Share this SACCO ID with the Chairperson, Vice Chairperson, Secretary, and Treasurer.</li>
+        <li>Each official should check their registered telephone or email for a temporary password.</li>
+        <li>Sign in as Staff and choose a permanent password when prompted.</li>
+      </ol>
+      <p class="muted">Each official uses their own contact and password. Do not share temporary passwords.</p>
+      <button class="button primary" type="button" data-continue-login>Continue to sign in</button>
+    </section>`;
+    const close = () => {
+      dialog.close();
+      showMessage(byId("loginMessage"), `Group registered. SACCO ID: ${code}.`, "success");
+      byId("identifier").focus();
+    };
+    dialog.querySelector(".icon-button").addEventListener("click", close);
+    dialog.querySelector("[data-continue-login]").addEventListener("click", close);
   }
 
   async function login(event) {
     event.preventDefault();
     setBusy(byId("loginButton"), true, "Signing in...");
     showMessage(byId("loginMessage"), "");
-    const saccoCode = byId("saccoCode").value.trim();
     const identifier = byId("identifier").value.trim();
     const password = byId("password").value;
+    const accountType = state.accountType;
+    const saccoCode = adminPortal ? "PLATFORM" : byId("saccoCode").value.trim();
+    setPasswordVisible(false);
     try {
-      const result = await api(state.accountType === "member" ? "/member-auth/login" : "/auth/login", {
+      if (!adminPortal && saccoCode.toUpperCase() === "PLATFORM") {
+        throw new Error("Platform accounts sign in at /AdminPortal/.");
+      }
+      const result = await api(accountType === "member" ? "/member-auth/login" : "/auth/login", {
         method: "POST",
-        body: state.accountType === "member"
-          ? { saccoCode, identifier, password }
-          : { code: saccoCode, saccoCode, username: identifier, password }
+        body: accountType === "member"
+          ? { saccoCode, identifier, password, deviceLabel: webDeviceLabel(), platform: "web" }
+          : { code: saccoCode, saccoCode, username: identifier, password, deviceLabel: webDeviceLabel(), platform: "web" }
       }, "");
-      if (result.passwordChangeRequired) throw new Error("Complete your first-login password change in the Staff app before using this portal.");
+      if (result.passwordChangeRequired) {
+        openFirstLoginPassword(saccoCode, identifier, password, result.verificationChannel);
+        return;
+      }
+      byId("password").value = "";
       if (result.mfaRequired) {
         state.challengeId = result.challengeId;
         byId("mfaDialog").showModal();
         byId("mfaCode").focus();
         return;
       }
-      await completeLogin(result, state.accountType === "member" ? "member" : "staff");
+      await completeLogin(result, accountType);
     } catch (error) {
       showMessage(byId("loginMessage"), error.message, "error");
     } finally {
-      setBusy(byId("loginButton"), false, "Sign in securely");
+      setBusy(byId("loginButton"), false, "Sign in");
     }
   }
 
@@ -98,6 +351,13 @@
   }
 
   async function completeLogin(result, kind) {
+    const platform = kind === "staff" && (result.user?.tenantId === "tenant_platform" || result.tenant?.id === "tenant_platform");
+    if (adminPortal !== platform) {
+      if (result.token) {
+        try { await api(kind === "member" ? "/member-auth/logout" : "/auth/logout", { method: "POST" }, result.token); } catch { /* do not retain a token for another portal */ }
+      }
+      throw new Error(adminPortal ? "A platform account is required." : "Platform accounts sign in at /AdminPortal/.");
+    }
     state.token = result.token;
     state.kind = kind;
     state.session = result;
@@ -114,34 +374,106 @@
   }
 
   function clearSession() {
+    state.setupRequired = false;
+    state.setupStep = 0;
+    state.chairSettingTab = 3;
+    state.register = null;
     state.token = "";
     state.kind = "";
     state.session = null;
     state.subscriptions = [];
+    state.subscriptionFleet = { search: "", page: 0, size: 20, renewal: "" };
+    state.adminSacco = null;
+    state.adminSaccoSection = "profile";
+    state.adminRelworxSacco = null;
     state.membership = null;
     state.smsWallet = null;
+    state.smsWalletRestriction = "";
+    state.currentView = "overview";
+    state.memberOverviewTab = "savings";
+    state.auditMemberId = null;
+    state.staffMemberSelection = null;
     sessionStorage.removeItem(TOKEN_KEY);
     sessionStorage.removeItem(SESSION_KIND_KEY);
   }
 
   async function loadPortalData() {
     if (state.kind === "member") {
-      [state.membership, state.smsWallet] = await Promise.all([
+      const [membership, wallet] = await Promise.all([
         optionalApi("/member-auth/membership", null),
         optionalApi("/member-auth/sms/wallet", null)
+          .then((data) => ({ data, restriction: "" }))
+          .catch((error) => {
+            if (error.status !== 402 || !["MEMBER_APP_SUBSCRIPTION_REQUIRED", "SACCO_SUBSCRIPTION_REQUIRED"].includes(error.code)) throw error;
+            return { data: null, restriction: error.code };
+          })
       ]);
+      state.membership = membership;
+      state.smsWallet = wallet.data;
+      state.smsWalletRestriction = wallet.restriction;
       return;
     }
-    [state.subscriptions, state.packages, state.tenants] = await Promise.all([
+    if (isPlatform()) return;
+    const [subscriptions, packages, setup] = await Promise.all([
       optionalApi("/subscriptions", []),
       optionalApi("/subscription-packages", []),
-      isPlatform() ? optionalApi("/tenants/fleet?page=0&size=500", []) : Promise.resolve([])
+      cashRole("chairperson") ? api("/financial-products/confirm-setup") : null
     ]);
+    const nextStep = setup?.missingSteps?.[0] || "confirm";
+    Object.assign(state, {
+      subscriptions, packages,
+      setupRequired: setup?.confirmed === false,
+      setupStep: setup?.confirmed === false ? Math.max(0, SETUP_STEPS.indexOf(nextStep)) : 0
+    });
   }
 
   async function refresh() {
     setBusy(byId("refreshButton"), true, "Refreshing...");
     try {
+      if (state.currentView === "guarantees") {
+        await renderMemberGuarantees();
+        return;
+      }
+      if (state.currentView === "profile") {
+        await renderMemberProfile();
+        return;
+      }
+      if (state.currentView === "sessions") {
+        await renderSessions();
+        return;
+      }
+      if (state.currentView === "support") {
+        await renderMemberSupport();
+        return;
+      }
+      if (state.currentView === "meetings") {
+        await renderMeetings();
+        return;
+      }
+      if (state.currentView === "cash-closing") {
+        await renderCashClosing();
+        return;
+      }
+      if (state.currentView === "bulk-withdrawals") {
+        await renderBulkWithdrawals();
+        return;
+      }
+      if (state.currentView === "loan-follow-up") {
+        await renderLoanFollowUp();
+        return;
+      }
+      if (state.currentView === "statement") {
+        await renderMemberStatement();
+        return;
+      }
+      if (state.currentView === "inbox") {
+        await renderMemberInbox();
+        return;
+      }
+      if (["balances", "loans"].includes(state.currentView)) {
+        await renderOperations();
+        return;
+      }
       await loadPortalData();
       render();
       showMessage(byId("statusMessage"), "Account information refreshed.", "success");
@@ -153,6 +485,8 @@
   }
 
   function showLogin(message = "") {
+    document.body.classList.add("portal-sign-in");
+    document.body.classList.remove("member-workspace", "staff-workspace", "light-staff-workspace");
     byId("loginView").hidden = false;
     byId("appView").hidden = true;
     byId("sessionActions").hidden = true;
@@ -160,15 +494,75 @@
   }
 
   function showApp() {
+    document.body.classList.remove("portal-sign-in");
+    const isMember = state.kind === "member";
+    const isStaff = state.kind === "staff" && !isPlatform();
+    document.body.classList.toggle("member-workspace", isMember);
+    document.body.classList.toggle("staff-workspace", isStaff);
+    document.body.classList.toggle("light-staff-workspace", !isMember && (isPlatform()
+      || (isStaff && ["secretary", "treasurer", "chairperson"].some(cashRole))));
     byId("loginView").hidden = true;
     byId("appView").hidden = false;
     byId("sessionActions").hidden = false;
     const identity = identityDetails();
     byId("sessionIdentity").textContent = identity.context;
+    byId("memberTopIdentity").hidden = !isMember;
+    document.querySelector(".member-sidebar-brand").hidden = !isMember;
+    byId("memberTopName").textContent = identity.name;
+    byId("memberTopInitial").textContent = identity.name.slice(0, 1).toUpperCase();
+    if (isMember || isStaff) addPortalNavigationIcons();
     byId("profileName").textContent = identity.name;
     byId("profileContext").textContent = identity.context;
+    const workspaceLabel = byId("profileWorkspace");
+    workspaceLabel.hidden = !isStaff;
+    workspaceLabel.textContent = isStaff ? staffWorkspaceLabel() : "";
     byId("profileInitial").textContent = identity.name.slice(0, 1).toUpperCase();
-    render();
+    document.querySelector('[data-view="members"]').hidden = !isStaff
+      || !state.session?.permissionIds?.some((permission) => ["members:view", "members:create", "members:approve"].includes(permission));
+    document.querySelector('[data-view="staff-access"]').hidden = !isStaff
+      || !state.session?.permissionIds?.includes("users:view");
+    document.querySelector('[data-view="member-dues"]').hidden =
+      !isStaff || !(cashRole("chairperson") || cashRole("secretary"));
+    document.querySelector('[data-view="chairperson-settings"]').hidden =
+      !isStaff || !cashRole("chairperson") || (!state.setupRequired && !state.session?.permissionIds?.includes("sacco-profile:manage"));
+    document.querySelector('[data-view="platform-relworx"]').hidden = !adminPortal || !isPlatform() || !(platformCan("tenants:view") && platformCan("tenants:manage"));
+    document.querySelector('[data-view="platform-saccos"]').hidden = !isPlatform() || !platformCan("tenants:view");
+    document.querySelector('[data-view="platform-security"]').hidden = !isPlatform()
+      || !(platformCan("audit:view") || platformCan("roles:view") || platformCan("users:view"));
+    document.querySelector('[data-view="platform-payment-methods"]').hidden = !isPlatform() || !platformCan("subscriptions:view");
+    document.querySelector('[data-view="platform-deposit-channels"]').hidden = !isPlatform() || !platformCan("reports:view");
+    document.querySelector('[data-view="subscriptions"]').hidden = isPlatform() && !platformCan("subscriptions:view");
+    document.querySelector('[data-view="sms"]').hidden = isPlatform() && !platformCan("subscriptions:view");
+    document.querySelector('[data-view="balances"]').hidden = state.kind !== "member";
+    document.querySelector('[data-view="statement"]').hidden = state.kind !== "member";
+    document.querySelector('[data-view="inbox"]').hidden = state.kind !== "member";
+    document.querySelector('[data-view="meetings"]').hidden =
+      state.kind !== "member" && (isPlatform() || !state.session?.permissionIds?.includes("governance:view"));
+    document.querySelector('[data-view="support"]').hidden = state.kind !== "member";
+    document.querySelector('[data-view="profile"]').hidden = state.kind !== "member";
+    document.querySelector('[data-view="sessions"]').hidden = false;
+    document.querySelector('[data-view="guarantees"]').hidden = state.kind !== "member";
+    document.querySelector('[data-view="loans"]').hidden = isPlatform()
+      || (isStaff && !state.session?.permissionIds?.includes("loans:view"));
+    document.querySelector('[data-view="payments"]').hidden = !isMember;
+    document.querySelector('[data-view="loan-follow-up"]').hidden =
+      state.kind !== "staff" || isPlatform() || !state.session?.permissionIds?.includes("loans:view");
+    document.querySelector('[data-view="cash-closing"]').hidden =
+      state.kind !== "staff" || isPlatform() || (!cashRole("treasurer") && !cashRole("chairperson"));
+    document.querySelector('[data-view="collections"]').hidden =
+      !isStaff || !cashRole("treasurer") || !state.session?.permissionIds?.includes("transactions:create");
+    document.querySelector('[data-view="accounting"]').hidden =
+      !isStaff || !state.session?.permissionIds?.includes("accounting:view");
+    document.querySelector('[data-view="registers"]').hidden = !isStaff
+      || !state.session?.permissionIds?.some((permission) => ["accounting:view", "transactions:view"].includes(permission));
+    document.querySelector('[data-view="member-audit"]').hidden =
+      !isStaff || !state.session?.permissionIds?.includes("transactions:view");
+    document.querySelector('[data-view="bulk-withdrawals"]').hidden =
+      state.kind !== "staff" || isPlatform() || !cashRole("treasurer")
+      || !state.session?.permissionIds?.includes("transactions:create");
+    const requestedView = new URLSearchParams(location.search).get("view");
+    setView(state.setupRequired ? "chairperson-settings"
+      : state.smsWalletRestriction === "MEMBER_APP_SUBSCRIPTION_REQUIRED" ? "subscriptions" : requestedView || state.currentView);
   }
 
   function identityDetails() {
@@ -186,54 +580,4286 @@
     return state.kind === "staff" && (state.session?.user?.tenantId === "tenant_platform" || state.session?.tenant?.id === "tenant_platform");
   }
 
+  function staffWorkspaceLabel() {
+    const role = ["secretary", "chairperson", "vice chairperson", "vice-chairperson", "treasurer"].find(cashRole)
+      || state.session?.roleNames?.[0] || "staff";
+    const normalized = role.trim().toLowerCase().replace(/^sacco[\s_-]+/, "").replaceAll("-", " ");
+    return `${label(normalized || "staff")} workspace`;
+  }
+
   function setView(view) {
-    state.currentView = ["overview", "subscriptions", "sms"].includes(view) ? view : "overview";
-    document.querySelectorAll("[data-view]").forEach((button) => button.classList.toggle("active", button.dataset.view === state.currentView));
+    if (state.setupRequired && view !== "chairperson-settings" && state.currentView === "chairperson-settings") return;
+    if (state.setupRequired) view = "chairperson-settings";
+    const navigation = document.querySelectorAll("[data-view]");
+    state.currentView = [...navigation].some((item) => item.dataset.view === view && !item.hidden) ? view : "overview";
+    navigation.forEach((button) => {
+      const selected = button.dataset.view === state.currentView;
+      button.classList.toggle("active", selected);
+      if (selected) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    });
+    revealSelectedPhoneMenuItem();
     render();
+    byId("viewTitle").focus();
+  }
+
+  function revealSelectedPhoneMenuItem() {
+    const menu = document.querySelector("#appView > .portal-nav");
+    const selected = menu?.querySelector('[aria-current="page"]');
+    if (!selected) return;
+    const frame = menu.getBoundingClientRect();
+    const item = selected.getBoundingClientRect();
+    if (item.left < frame.left) menu.scrollLeft += item.left - frame.left - 8;
+    else if (item.right > frame.right) menu.scrollLeft += item.right - frame.right + 8;
   }
 
   function render() {
     const titles = {
       overview: ["Account overview", `Welcome, ${escapeHtml(identityDetails().name.split(" ")[0])}`],
+      members: ["Member register", "Members"],
+      "staff-access": ["SACCO administration", "Staff access"],
+      "member-dues": ["SACCO membership", "Member dues rates"],
+      "chairperson-settings": ["Chairperson workspace", state.setupRequired ? "Set up your SACCO" : "SACCO settings"],
+      "platform-relworx": ["Platform administration", "Relworx mobile money"],
+      "platform-saccos": ["Platform administration", "SACCO directory"],
+      "platform-security": ["Platform administration", "Security and audit"],
+      "platform-payment-methods": ["Billing and payments", "Payment methods"],
+      "platform-deposit-channels": ["Platform reports", "SACCO deposit channels"],
+      balances: ["Member account", "Balances"],
+      statement: ["Member account", "Statement"],
+      inbox: ["Member account", "Inbox"],
+      meetings: ["Governance", "Meetings"],
+      support: ["Member account", "SACCO support"],
+      profile: ["Member account", "Profile"],
+      sessions: ["Account security", "Active sessions"],
+      guarantees: ["Loan accounts", "Guarantor requests"],
+      loans: ["Loan accounts", state.kind === "member" ? "My loans" : "Loans"],
+      payments: ["Member account", "Mobile-money payments"],
+      "loan-follow-up": ["Loan accounts", "Loan follow-up and receipts"],
+      collections: ["Treasury", "Member collections"],
+      accounting: ["Treasury", "Accounting"],
+      registers: ["Treasury", "Cash book and transactions"],
+      "member-audit": ["Treasury", "Member financial audit"],
+      "cash-closing": ["Treasury", "Daily cash closing"],
+      "bulk-withdrawals": ["Treasury", "Bulk withdrawals"],
       subscriptions: ["Subscription management", "Access plans and member capacity"],
       sms: ["Messaging wallet", "Purchase SMS credits"]
     };
     byId("viewEyebrow").textContent = titles[state.currentView][0];
     byId("viewTitle").innerHTML = titles[state.currentView][1];
     const content = byId("workspaceContent");
+    if (state.currentView === "platform-saccos") {
+      renderAdminSacco(content);
+      return;
+    }
+    if (state.currentView === "platform-security") {
+      adminWorkspace.security(content);
+      return;
+    }
+    if (state.currentView === "platform-payment-methods") {
+      if (isPlatform() && platformCan("subscriptions:view")) adminWorkspace.paymentMethods(content);
+      else content.innerHTML = empty("Your account has no access to this report.");
+      return;
+    }
+    if (state.currentView === "platform-deposit-channels") {
+      if (isPlatform() && platformCan("reports:view")) adminWorkspace.depositChannels(content);
+      else content.innerHTML = empty("Your account has no access to this report.");
+      return;
+    }
+    if (isPlatform() && ["overview", "subscriptions"].includes(state.currentView)) {
+      if (!platformCan("subscriptions:view")) {
+        content.innerHTML = '<div data-admin-membership></div><article class="content-card"><h2>SACCO directory</h2><div data-admin-directory></div></article>';
+        if (!platformCan("tenants:view")) {
+          content.innerHTML = empty("Your account has no access to the SACCO directory or subscription fleet.");
+          return;
+        }
+        void adminWorkspace.membershipMetrics(content.querySelector("[data-admin-membership]"));
+        adminWorkspace.directory(content.querySelector("[data-admin-directory]"), openAdminSacco);
+        return;
+      }
+      renderSubscriptionFleet(content, state.currentView === "overview");
+      return;
+    }
+    if (isPlatform() && state.currentView === "sms") {
+      renderPlatformSms(content);
+      return;
+    }
+    if (state.currentView === "members") {
+      if (state.staffMemberSelection) void renderStaffMemberRecord();
+      else void renderStaffMembers();
+      return;
+    }
+    if (state.currentView === "staff-access") {
+      void renderStaffAccess();
+      return;
+    }
+    if (state.currentView === "sessions") {
+      void renderSessions();
+      return;
+    }
+    if (state.currentView === "member-dues") {
+      void renderMemberDuesRates();
+      return;
+    }
+    if (state.currentView === "chairperson-settings") {
+      void renderChairpersonSettings();
+      return;
+    }
+    if (state.currentView === "platform-relworx") {
+      content.innerHTML = '<article class="content-card" data-relworx-picker></article>';
+      adminWorkspace.chooser(content.querySelector("[data-relworx-picker]"), renderRelworxSettings, state.adminRelworxSacco);
+      return;
+    }
+    if (state.currentView === "guarantees") {
+      void renderMemberGuarantees();
+      return;
+    }
+    if (state.currentView === "profile") {
+      void renderMemberProfile();
+      return;
+    }
+    if (state.currentView === "support") {
+      void renderMemberSupport();
+      return;
+    }
+    if (state.currentView === "meetings") {
+      void renderMeetings();
+      return;
+    }
+    if (state.currentView === "cash-closing") {
+      void renderCashClosing();
+      return;
+    }
+    if (state.currentView === "collections") {
+      void renderTreasurerCollections();
+      return;
+    }
+    if (state.currentView === "accounting") {
+      void renderTreasurerAccounting();
+      return;
+    }
+    if (state.currentView === "registers") {
+      void renderTreasurerRegister();
+      return;
+    }
+    if (state.currentView === "member-audit") {
+      void renderMemberAudit();
+      return;
+    }
+    if (state.currentView === "payments") {
+      void renderMemberPayments();
+      return;
+    }
+    if (state.currentView === "bulk-withdrawals") {
+      void renderBulkWithdrawals();
+      return;
+    }
+    if (state.currentView === "loan-follow-up") {
+      void renderLoanFollowUp();
+      return;
+    }
+    if (state.currentView === "statement") {
+      void renderMemberStatement();
+      return;
+    }
+    if (state.currentView === "inbox") {
+      void renderMemberInbox();
+      return;
+    }
+    if (["balances", "loans"].includes(state.currentView)) {
+      void renderOperations();
+      return;
+    }
+    if (state.kind === "member" && state.currentView === "overview") {
+      void renderMemberOverview(content);
+      return;
+    }
     content.innerHTML = state.kind === "member" ? renderMemberView() : renderStaffView();
+    if (state.kind === "member" && state.currentView === "subscriptions") void loadOwnSaccoDues();
+  }
+
+  let operationsRequest = 0;
+  async function renderChairpersonSettings() {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const current = () => request === operationsRequest && state.currentView === "chairperson-settings" && state.session === session;
+    const tenantId = session.tenant?.id || session.user?.tenantId;
+    const content = byId("workspaceContent");
+    if (!tenantId) {
+      content.innerHTML = empty("This session has no SACCO settings.");
+      return;
+    }
+    const tenant = `/tenants/${encodeURIComponent(tenantId)}`;
+    const feesPath = "/financial-transactions/withdrawals/fees";
+    const chargePath = "/loans/default-charge";
+    const profilePath = `${tenant}/profile`;
+    const titles = ["Withdrawal fees", "Withdrawal window", "Loan and administration charges", "Fund sources", "Fund products", "Loan products", "Confirm setup", "Share price", "Annual deposit split"];
+    const order = [3, 4, 5, 0, 1, 2, 6];
+    const step = state.setupRequired ? order[state.setupStep] : null;
+    const advance = () => { state.setupStep += 1; void renderChairpersonSettings(); };
+
+    if (step === null) {
+      const tabs = [...order.slice(0, -1), 7, 8];
+      content.innerHTML = `<div class="settings-tabs" role="tablist" aria-label="SACCO settings">
+        ${tabs.map((index) => `<button type="button" class="settings-tab" role="tab" id="chairTab${index}" aria-controls="chairPanel${index}" data-setting="${index}">
+          ${titles[index]} <span class="setting-status" data-setting-status></span></button>`).join("")}
+        </div><p class="message error" id="chairStatusError" role="status" hidden></p>
+        ${tabs.map((index) => `<article class="content-card" id="chairPanel${index}" role="tabpanel" aria-labelledby="chairTab${index}" tabindex="0" hidden>
+          <h2>${titles[index]}</h2><div id="chairSetting${index}"><p class="loading">Loading…</p></div></article>`).join("")}`;
+      const buttons = [...content.querySelectorAll('[role="tab"]')];
+      const select = (button, focus = false) => {
+        state.chairSettingTab = Number(button.dataset.setting);
+        for (const tab of buttons) {
+          const active = tab === button;
+          tab.setAttribute("aria-selected", String(active));
+          tab.tabIndex = active ? 0 : -1;
+          byId(tab.getAttribute("aria-controls")).hidden = !active;
+        }
+        button.scrollIntoView({ block: "nearest", inline: "nearest" });
+        if (focus) button.focus();
+      };
+      for (const button of buttons) {
+        button.addEventListener("click", () => select(button));
+        button.addEventListener("keydown", (event) => {
+          const position = buttons.indexOf(button);
+          const next = {
+            ArrowRight: (position + 1) % buttons.length,
+            ArrowLeft: (position + buttons.length - 1) % buttons.length,
+            Home: 0,
+            End: buttons.length - 1
+          }[event.key];
+          if (next == null) return;
+          event.preventDefault();
+          select(buttons[next], true);
+        });
+      }
+      select(byId(`chairTab${state.chairSettingTab}`));
+    } else {
+      content.innerHTML = `<p class="muted">Step ${state.setupStep + 1} of ${order.length}. Save each step to continue.</p>
+        <article class="content-card"><h2 tabindex="-1">${titles[step]}</h2><div id="chairSetting${step}"><p class="loading">Loading…</p></div></article>` +
+        (state.setupStep > 0 ? '<div class="action-row"><button type="button" class="button ghost" id="setupBack">Back</button></div>' : "");
+    }
+    byId("setupBack")?.addEventListener("click", () => {
+      state.setupStep -= 1;
+      void renderChairpersonSettings();
+    });
+    if (state.setupRequired && state.setupStep > 0) content.querySelector("h2").focus();
+    if (step === 6) {
+      const panel = byId("chairSetting6");
+      panel.innerHTML = '<form class="form-stack"><p>Confirm your fund and loan products, withdrawal rules and loan charges to open your workspace.</p><p class="message" role="status" hidden></p><button class="button primary" type="submit">Finish setup</button></form>';
+      bindSettingsForm(panel, current, () => api("/financial-products/confirm-setup", { method: "POST" }), () => {
+        state.setupRequired = false;
+        state.setupStep = 0;
+        setView("overview");
+      });
+      return;
+    }
+    const moneyField = (name, title, value) => `<label><span>${title}</span><input name="${name}" type="number"
+      min="0" step="0.01" inputmode="decimal" required value="${escapeHtml(value ?? "")}"></label>`;
+    const feedback = '<p class="message" role="status" hidden></p>';
+    const save = (title) => `<button class="button primary" type="submit">${title}</button>`;
+    let statusRequest = 0;
+    const refreshStatus = async () => {
+      if (step !== null) return;
+      const revision = ++statusRequest;
+      try {
+        const status = await api("/financial-products/confirm-setup");
+        if (!current() || revision !== statusRequest) return;
+        showMessage(byId("chairStatusError"), "");
+        for (const [position, key] of SETUP_STEPS.slice(0, -1).entries()) {
+          const badge = byId(`chairTab${order[position]}`).querySelector("[data-setting-status]");
+          const missing = status.missingSteps.includes(key);
+          badge.textContent = missing ? (key.endsWith("-products") ? "Not set" : "Review needed") : "Set";
+          badge.classList.toggle("needs-review", missing);
+        }
+      } catch (error) {
+        if (current() && revision === statusRequest) {
+          showMessage(byId("chairStatusError"), `Could not check which settings are complete. ${error.message}`, "error");
+        }
+      }
+    };
+    const bind = (panel, submit, success) => bindSettingsForm(panel, current, submit, (result, form, message) => {
+      success(result, form, message);
+      if (state.setupRequired) advance();
+      else void refreshStatus();
+    });
+    const load = async (index, path, render) => {
+      const panel = byId(`chairSetting${index}`);
+      if (!panel) return;
+      try {
+        const data = await api(path);
+        if (current()) render(panel, data);
+      } catch (error) {
+        if (current()) panel.innerHTML = empty(error.message);
+      }
+    };
+    await Promise.all([
+      refreshStatus(),
+      load(8, `/financial-transactions/annual-deposit-policy/${kampalaYear()}`, (panel, data) =>
+        renderAnnualDepositPolicy(panel, data, current)),
+      load(7, "/financial-transactions/share-price", (panel, price) => {
+        const status = byId("chairTab7").querySelector("[data-setting-status]");
+        const displayPriceStatus = (value) => {
+          status.textContent = value.unitPrice == null ? "Not set" : "Set";
+          status.classList.toggle("needs-review", value.unitPrice == null);
+        };
+        displayPriceStatus(price);
+        panel.innerHTML = `<form class="form-stack">
+          <p>Each member may buy one share per day, Kampala time. The price applies to new purchases.</p>
+          <label><span>Single share value (UGX)</span><input name="unitPrice" type="number" min="0.01"
+            step="0.01" inputmode="decimal" required value="${escapeHtml(price.unitPrice ?? "")}"></label>
+          ${feedback}${save("Save share price")}</form>`;
+        bindSettingsForm(panel, current, (form) => api("/financial-transactions/share-price", {
+          method: "PUT", body: { unitPrice: form.elements.unitPrice.value },
+        }), (result, _, message) => {
+          displayPriceStatus(result);
+          showMessage(message, "Share price saved.", "success");
+        });
+      }),
+      load(3, "/fund-types", (panel, sources) => {
+        panel.innerHTML = "<p>Savings, Shares and Welfare are the standard fund sources. Add your SACCO’s products under these sources.</p>" + sources.map((source) => `<div class="detail-row"><span>${escapeHtml(source.name)}</span><strong>${escapeHtml(source.code)}</strong></div>`).join("");
+        if (state.setupRequired) {
+          panel.insertAdjacentHTML("beforeend", `<form class="form-stack">${feedback}${save("Continue")}</form>`);
+          bindSettingsForm(panel, current, () => api("/financial-products/confirm-setup/fund-sources", { method: "POST" }), advance);
+        } else {
+          panel.insertAdjacentHTML("beforeend", `<form class="form-stack">${feedback}${save("Confirm fund sources")}</form>`);
+          bind(panel, () => api("/financial-products/confirm-setup/fund-sources", { method: "POST" }),
+            (_, __, message) => showMessage(message, "Fund sources confirmed.", "success"));
+        }
+      }),
+      load(4, "/financial-products", (panel, products) => renderSetupProducts(panel, products, false, current, advance, refreshStatus)),
+      load(5, "/financial-products", (panel, products) => renderSetupProducts(panel, products, true, current, advance, refreshStatus)),
+      load(0, feesPath, (panel, fees) => {
+        const initial = fees.length > 1 ? "ranges" : fees.length ? "fixed" : "none";
+        panel.innerHTML = `<form class="form-stack">
+          <label><span>Fee method</span><select name="mode" aria-label="Fee method">
+            <option value="none">No fee</option><option value="fixed">Fixed fee</option><option value="ranges">Fee by payout range</option>
+          </select></label>
+          <div id="chairFixedFee">${moneyField("fixedFee", "Fixed fee (UGX)", fees[0]?.fee ?? 0)}</div>
+          <div id="chairFeeRanges"><p class="muted">Each range starts at its minimum payout and ends before the next minimum. The last range has no upper limit.</p>
+            <div id="chairFeeRows" class="form-stack"></div><button class="button ghost" id="addChairFeeRange" type="button">Add range</button></div>
+          ${feedback}${save("Save withdrawal fees")}</form>`;
+        const form = panel.querySelector("form");
+        const mode = form.elements.mode;
+        const rows = byId("chairFeeRows");
+        const add = byId("addChairFeeRange");
+        const updateRows = () => {
+          [...rows.children].forEach((row, index) => {
+            const minimum = row.querySelector('input[name="minimum"]');
+            if (index === 0) minimum.value = 0;
+            minimum.readOnly = index === 0;
+            row.querySelector("button").disabled = index === 0;
+          });
+          add.disabled = rows.children.length >= 50;
+        };
+        const addRow = (fee = {}) => {
+          const row = document.createElement("div");
+          row.className = "form-stack";
+          row.innerHTML = `${moneyField("minimum", "Minimum payout (UGX)", fee.minimumPayout)}
+            ${moneyField("rangeFee", "Range fee (UGX)", fee.fee)}
+            <button type="button" class="button ghost">Remove range</button>`;
+          row.querySelector("button").addEventListener("click", () => { row.remove(); updateRows(); });
+          rows.append(row);
+          updateRows();
+        };
+        for (const fee of fees.length ? fees : [{ minimumPayout: 0, fee: 0 }]) addRow(fee);
+        const toggleMode = () => {
+          byId("chairFixedFee").hidden = form.elements.fixedFee.disabled = mode.value !== "fixed";
+          byId("chairFeeRanges").hidden = mode.value !== "ranges";
+          rows.querySelectorAll("input").forEach((input) => { input.disabled = mode.value !== "ranges"; });
+        };
+        mode.value = initial;
+        toggleMode();
+        mode.addEventListener("change", toggleMode);
+        add.addEventListener("click", () => { addRow(); toggleMode(); });
+        bind(panel, (form) => {
+          const fields = form.elements;
+          let tiers = [];
+          if (fields.mode.value === "fixed") tiers = [{ minimumPayout: 0, upperLimit: null, fee: fields.fixedFee.value }];
+          if (fields.mode.value === "ranges") {
+            const ranges = [...rows.children].map((row) => ({
+              minimumPayout: row.querySelector('input[name="minimum"]').value,
+              fee: row.querySelector('input[name="rangeFee"]').value,
+            }));
+            if (ranges.some((row, index) => index > 0 && number(row.minimumPayout) <= number(ranges[index - 1].minimumPayout))) {
+              throw new Error("Enter minimum payouts in increasing order.");
+            }
+            tiers = ranges.map((row, index) => ({ ...row, upperLimit: ranges[index + 1]?.minimumPayout ?? null }));
+          }
+          return api(feesPath, { method: "PUT", body: { tiers } });
+        }, (_, __, message) => showMessage(message, "Withdrawal fees saved.", "success"));
+      }),
+      load(1, profilePath, (panel, profile) => {
+        const field = (name, label, max, fallback) => `<label><span>${label}</span><input type="number" required
+          name="${name}" min="1" max="${max}" step="1" value="${escapeHtml(profile[name] ?? fallback)}"></label>`;
+        panel.innerHTML = `<form class="form-stack">
+          <label><span>Withdrawal schedule</span><select name="savingsCyclePeriod" aria-label="Withdrawal schedule">
+            <option value="continuous">Available throughout the year</option><option value="annual">Annual withdrawal window</option>
+          </select></label>
+          <div class="form-stack" id="chairAnnualWindow">
+            ${field("savingsCycleStartMonth", "Start month (1–12)", 12, 1)}
+            ${field("savingsCycleStartDay", "Start day of month", 31, 1)}
+            ${field("savingsWithdrawalWindowDays", "Window length in days", 366, 30)}
+          </div>${feedback}${save("Save withdrawal window")}</form>`;
+        const form = panel.querySelector("form");
+        const schedule = form.elements.savingsCyclePeriod;
+        const annual = byId("chairAnnualWindow");
+        const toggle = () => {
+          annual.hidden = schedule.value !== "annual";
+          annual.querySelectorAll("input").forEach((input) => { input.disabled = annual.hidden; });
+        };
+        schedule.value = profile.savingsCyclePeriod === "annual" ? "annual" : "continuous";
+        toggle();
+        schedule.addEventListener("change", toggle);
+        bind(panel, (form) => {
+          const data = new FormData(form);
+          const body = { savingsCyclePeriod: data.get("savingsCyclePeriod") };
+          if (body.savingsCyclePeriod === "annual") {
+            for (const key of ["savingsCycleStartMonth", "savingsCycleStartDay", "savingsWithdrawalWindowDays"]) body[key] = Number(data.get(key));
+          }
+          return api(profilePath, { method: "PATCH", body });
+        }, (_, __, message) => showMessage(message, "Withdrawal window saved.", "success"));
+      }),
+      load(2, chargePath, (panel, charge) => {
+        panel.innerHTML = `<form class="form-stack">${moneyField("amount", "Default loan charge (UGX)", charge.amount)}
+          <p class="muted">Applies to new loans that use the default charge.</p>${feedback}${save("Save loan charge")}</form>`;
+        bind(panel, (form) => api(chargePath, { method: "PUT", body: { amount: form.elements.amount.value } }),
+          (saved, form, message) => {
+            form.elements.amount.value = saved.amount;
+            showMessage(message, "Default loan charge saved.", "success");
+          });
+      }),
+
+    ]);
+  }
+
+  function kampalaYear() {
+    return Number(new Intl.DateTimeFormat("en-UG", { year: "numeric", timeZone: "Africa/Kampala" }).format(new Date()));
+  }
+
+  function renderAnnualDepositPolicy(panel, data, current) {
+    const endpoint = "/financial-transactions/annual-deposit-policy";
+    const { year, policy, products } = data;
+    const badge = byId("chairTab8")?.querySelector("[data-setting-status]");
+    if (badge && year === kampalaYear()) {
+      badge.textContent = policy ? "Set" : "Not set";
+      badge.classList.toggle("needs-review", !policy);
+    }
+    const options = (choices, selected) => '<option value="">Select a product</option>' + choices.map((product) =>
+      `<option value="${escapeHtml(product.purpose)}"${product.purpose === selected ? " selected" : ""}>${escapeHtml(product.name)} · ${escapeHtml(label(product.category))}</option>`).join("");
+    const shareProducts = products.filter((product) => product.category === "shares");
+    const remainderProducts = products.filter((product) => ["savings", "welfare"].includes(product.category));
+    const row = (data = {}) => `<div class="annual-allocation-row">
+      <label><span>Fund product</span><select name="purpose" required>${options(remainderProducts, data.purpose)}</select></label>
+      <label><span>Percent of remainder</span><input name="percentage" type="number" min=".01" max="100" step=".01"
+        inputmode="decimal" required value="${escapeHtml(data.percentage ?? "")}"></label>
+      <button class="button ghost compact" type="button" data-remove-allocation>Remove</button></div>`;
+    panel.innerHTML = `<form id="annualDepositYear" class="admin-search">
+      <label><span>Policy year</span><input name="year" type="number" min="${kampalaYear()}" max="9998" step="1" required value="${year}"></label>
+      <button class="button ghost" type="submit">Open year</button></form>
+      ${!shareProducts.length || !remainderProducts.length
+        ? '<p class="muted">Set up an active Shares product and at least one Savings or Welfare product first.</p>'
+        : `<form id="annualDepositForm" class="form-stack">
+          <label><span>Share rule</span><select name="shareRequired">
+            <option value="true"${policy?.shareRequired !== false ? " selected" : ""}>Include shares automatically</option>
+            <option value="false"${policy?.shareRequired === false ? " selected" : ""}>Include shares only when selected</option>
+          </select></label>
+          <label><span>Share product</span><select name="sharePurpose" required>${options(shareProducts, policy?.sharePurpose)}</select></label>
+          <label class="check"><input name="prepay" type="checkbox"${policy?.prepaid ? " checked" : ""}> Allow deposits to prepay future share dates</label>
+          <div class="form-stack" data-prepaid-fields${policy?.prepaid ? "" : " hidden"}>
+            <label><span>Share price for this year (UGX)</span><input name="prepaidPrice" type="number" min=".01" step=".01" value="${escapeHtml(policy?.prepaid?.price ?? "")}"></label>
+            <label><span>Maximum shares per member per day</span><input name="dailyShareLimit" type="number" min="1" max="100" step="1" value="${escapeHtml(policy?.prepaid?.dailyLimit ?? 1)}"></label>
+            <label><span>Savings product for overflow</span><select name="overflowPurpose">${options(remainderProducts.filter((product) => product.category === "savings"), policy?.prepaid?.overflowPurpose)}</select></label>
+            <p class="muted">Prepayments use available daily slots through 31 December. Any unallocated amount goes to the selected Savings product.</p>
+          </div>
+          <div class="form-stack" data-legacy-allocation>
+            <p class="muted">The percentages divide the remainder and must total 100%.</p>
+            <div id="annualAllocationRows" class="form-stack">${(policy?.lines ?? [{ percentage: 100 }]).map(row).join("")}</div>
+            <button class="button ghost compact" type="button" id="addAnnualAllocation">Add product</button>
+          </div>
+          <p class="message" role="status" hidden></p><button class="button primary" type="submit">Save annual deposit split</button>
+        </form>`}`;
+    const yearForm = byId("annualDepositYear");
+    yearForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const submit = event.submitter;
+      submit.disabled = true;
+      try {
+        const next = await api(`${endpoint}/${encodeURIComponent(yearForm.elements.year.value)}`);
+        if (current() && yearForm.isConnected) renderAnnualDepositPolicy(panel, next, current);
+      } catch (error) {
+        if (current() && yearForm.isConnected) {
+          const message = document.createElement("p");
+          message.className = "message error";
+          message.textContent = error.message;
+          yearForm.after(message);
+        }
+      } finally {
+        submit.disabled = false;
+      }
+    });
+    const rows = byId("annualAllocationRows");
+    if (!rows) return;
+    const policyForm = byId("annualDepositForm");
+    const prepaidFields = policyForm.querySelector("[data-prepaid-fields]");
+    const legacyFields = policyForm.querySelector("[data-legacy-allocation]");
+    const updatePrepaidFields = () => {
+      prepaidFields.hidden = !policyForm.elements.prepay.checked;
+      legacyFields.hidden = !prepaidFields.hidden;
+      prepaidFields.querySelectorAll("input, select").forEach((field) => {
+        field.disabled = prepaidFields.hidden;
+        field.required = !prepaidFields.hidden;
+      });
+      legacyFields.querySelectorAll("input, select, button").forEach((field) => {
+        field.disabled = legacyFields.hidden;
+      });
+    };
+    policyForm.elements.prepay.addEventListener("change", updatePrepaidFields);
+    updatePrepaidFields();
+    rows.addEventListener("click", (event) => {
+      const remove = event.target.closest("[data-remove-allocation]");
+      if (remove && rows.children.length > 1) remove.closest(".annual-allocation-row").remove();
+    });
+    byId("addAnnualAllocation").addEventListener("click", () => {
+      if (rows.children.length < 20) rows.insertAdjacentHTML("beforeend", row());
+    });
+    bindSettingsForm(byId("annualDepositForm"), current, (form) => api(`${endpoint}/${year}`, {
+      method: "PUT",
+      body: {
+        shareRequired: form.elements.shareRequired.value === "true",
+        sharePurpose: form.elements.sharePurpose.value,
+        prepaid: form.elements.prepay.checked ? {
+          price: form.elements.prepaidPrice.value,
+          dailyLimit: Number(form.elements.dailyShareLimit.value),
+          overflowPurpose: form.elements.overflowPurpose.value,
+        } : null,
+        lines: form.elements.prepay.checked ? [{ purpose: form.elements.overflowPurpose.value, percentage: 100 }]
+          : [...rows.children].map((line) => ({
+          purpose: line.querySelector("select").value, percentage: line.querySelector("input").value,
+        })),
+      },
+    }), (_, __, message) => {
+      if (badge && year === kampalaYear()) {
+        badge.textContent = "Set";
+        badge.classList.remove("needs-review");
+      }
+      showMessage(message, "Annual deposit split saved.", "success");
+    });
+  }
+
+  function bindSettingsForm(panel, current, submit, success) {
+    const form = panel.matches("form") ? panel : panel.querySelector("form");
+    const message = form.querySelector('[role="status"]');
+    let busy = false;
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const buttons = [...form.querySelectorAll('button[type="submit"]')];
+      if (busy) return;
+      busy = true;
+      const enabled = buttons.filter((button) => !button.disabled);
+      enabled.forEach((button) => { button.disabled = true; });
+      showMessage(message, "");
+      try {
+        const result = await submit(form, event.submitter);
+        enabled.forEach((button) => { button.disabled = false; });
+        if (current() && form.isConnected) success(result, form, message);
+      } catch (error) {
+        enabled.forEach((button) => { button.disabled = false; });
+        if (current() && form.isConnected) showMessage(message, error.message, "error");
+      } finally {
+        busy = false;
+      }
+    });
+  }
+
+
+  function openAdminSacco(sacco, section = "profile") {
+    state.adminSacco = sacco;
+    state.adminSaccoSection = section;
+    setView("platform-saccos");
+  }
+
+  function renderAdminSacco(content) {
+    if (!state.adminSacco) {
+      content.innerHTML = '<div data-admin-membership></div><article class="content-card"><h2>All SACCOs</h2><div data-admin-directory></div></article>';
+      void adminWorkspace.membershipMetrics(content.querySelector("[data-admin-membership]"));
+      adminWorkspace.directory(content.querySelector("[data-admin-directory]"), openAdminSacco);
+      return;
+    }
+    adminWorkspace.saccoWorkspace(content, state.adminSacco, state.adminSaccoSection, {
+      onBack: () => { state.adminSacco = null; render(); },
+      onSection: (section) => { state.adminSaccoSection = section; },
+      onRelworx: (sacco) => {
+        state.adminRelworxSacco = sacco;
+        setView("platform-relworx");
+      }
+    });
+  }
+
+  function renderPlatformSms(content) {
+    content.innerHTML = `<div data-admin-inventory></div>${platformCan("tenants:view")
+      ? '<article class="content-card admin-section-grid"><h2>SACCO and member SMS wallets</h2><div data-admin-sms-picker></div></article>'
+      : ""}`;
+    adminWorkspace.inventory(content.querySelector("[data-admin-inventory]"));
+    const picker = content.querySelector("[data-admin-sms-picker]");
+    if (picker) adminWorkspace.chooser(picker, adminWorkspace.sms);
+  }
+
+  async function renderRelworxSettings(panel, sacco) {
+    state.adminRelworxSacco = sacco;
+    const current = () => panel.isConnected;
+    const relworxPath = `/tenants/${encodeURIComponent(sacco.id)}/relworx`;
+    const feedback = '<p class="message" role="status" hidden></p>';
+    const save = (title) => `<button class="button primary" type="submit">${title}</button>`;
+    panel.innerHTML = '<p class="loading">Loading…</p>';
+    try {
+      const settings = await api(relworxPath);
+      if (current()) renderSettings(settings);
+    } catch (error) {
+      if (current()) panel.innerHTML = empty(error.message);
+    }
+
+    function renderSettings(settings) {
+      function showSettings(value) {
+        settings = value;
+        panel.querySelector("[data-relworx-status]").textContent = [
+          value.apiVerified ? "Wallet verified" : "Wallet verification pending",
+          value.webhookVerified ? "Webhook verified" : "Webhook verification pending",
+          value.enabled ? "Collections active" : "Collections inactive",
+        ].join(" · ");
+        panel.querySelector('button[name="activation"]').textContent = value.enabled ? "Disable collections" : "Enable collections";
+        panel.querySelector('button[name="activation"]').disabled = !value.enabled && !(value.apiVerified && value.webhookVerified);
+        panel.querySelector("[data-relworx-keys]").textContent =
+          `API key ${value.apiKeyStored ? "saved" : "missing"} · Webhook key ${value.webhookKeyStored ? "saved" : "missing"}`;
+        panel.querySelector('input[name="accountNumber"]').value = value.accountNumber || "";
+        panel.querySelector('input[name="webhookUrl"]').value = value.webhookUrl || "";
+        panel.querySelectorAll('input[type="password"]').forEach((input) => { input.value = ""; });
+      }
+      panel.innerHTML = `<form class="form-stack" autocomplete="off">
+        <p data-relworx-status></p><p class="muted" data-relworx-keys></p>
+        <label><span>Business account number</span><input name="accountNumber" required minlength="5" maxlength="64" pattern="[A-Za-z0-9_\\-]{5,64}"></label>
+        <label><span>API key</span><input type="password" name="apiKey" autocomplete="new-password" maxlength="1024"></label>
+        <label><span>Webhook authentication key</span><input type="password" name="webhookAuthenticationKey" autocomplete="new-password" maxlength="1024"></label>
+        <label><span>Webhook URL</span><input name="webhookUrl" type="url" readonly></label>
+        <p class="muted">Leave saved keys blank to keep them. Changing credentials resets verification and pauses collections until a platform administrator reactivates them.</p>
+        ${feedback}<div class="action-row">${save("Save Relworx settings")}
+        <button class="button ghost" type="submit" name="verify" formnovalidate>Verify wallet</button><button class="button ghost" type="submit" name="activation" formnovalidate></button></div></form>`;
+      showSettings(settings);
+      bindSettingsForm(panel, current, async (form, button) => {
+        const fields = form.elements;
+        const accountNumber = fields.accountNumber.value.trim();
+        const apiKey = fields.apiKey.value.trim();
+        const webhookAuthenticationKey = fields.webhookAuthenticationKey.value.trim();
+        if (["verify", "activation"].includes(button?.name)) {
+          if (accountNumber !== settings.accountNumber || apiKey || webhookAuthenticationKey) {
+            throw new Error("Save the credentials before verifying the wallet.");
+          }
+          if (button?.name === "activation") {
+            const enabled = !settings.enabled;
+            return { settings: await api(relworxPath + "/activation", { method: "PUT", body: { enabled } }), message: enabled ? "Collections enabled." : "Collections disabled." };
+          }
+          return { settings: await api(`${relworxPath}/verify`, { method: "POST" }), message: "Relworx wallet verified." };
+        }
+        if (accountNumber !== settings.accountNumber && (!apiKey || !webhookAuthenticationKey)) {
+          throw new Error("Enter both keys for a new business account number.");
+        }
+        const body = { accountNumber };
+        if (apiKey) body.apiKey = apiKey;
+        if (webhookAuthenticationKey) body.webhookAuthenticationKey = webhookAuthenticationKey;
+        return { settings: await api(relworxPath, { method: "PUT", body }), message: "Relworx settings saved." };
+      }, (result, _, message) => {
+        showSettings(result.settings);
+        showMessage(message, result.message, "success");
+      });
+    }
+  }
+
+  function addSetupContinue(panel, advance) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "button primary";
+    button.textContent = "Continue";
+    button.addEventListener("click", advance);
+    panel.append(button);
+  }
+
+  function renderSetupProducts(panel, products, loan, current, advance, refreshStatus) {
+    const records = products.filter((product) => (product.productType.toLowerCase() === "loan") === loan);
+    const fields = loan
+      ? '<label><span>Interest rate (%)</span><input name="interestRate" type="number" min="0" step="0.01" required></label>'
+      : '<label><span>Fund source</span><select name="productType"><option value="savings">Savings</option><option value="shares">Shares</option><option value="welfare">Welfare</option></select></label><label><span>Contribution amount (UGX)</span><input name="contributionAmount" type="number" min="0" step="0.01" required></label><label><span>Minimum balance (UGX)</span><input name="minimumBalance" type="number" min="0" step="0.01" required></label>';
+    panel.innerHTML = `<div class="detail-list" data-products></div><form class="form-stack">
+      ${fields}<label><span>Product name</span><input name="name" required></label>
+      <label><span>Product code</span><input name="code" required></label>
+      <p class="message" role="status" hidden></p>
+      <div class="action-row"><button class="button ghost" type="submit">Add ${loan ? "loan" : "fund"} product</button></div>
+    </form>`;
+    const draw = () => {
+      panel.querySelector("[data-products]").innerHTML = records.map((row) => `<div class="detail-row"><span>${escapeHtml(row.name)} <small>${escapeHtml(row.code)}</small></span><strong>${escapeHtml(loan ? (row.interestRate ?? 0) + "%" : label(row.productType))} · ${escapeHtml(label(row.status))}</strong></div>`).join("");
+      panel.querySelector("[data-continue]")?.remove();
+      if (state.setupRequired && records.some((row) => row.status.toLowerCase() === "active")) {
+        addSetupContinue(panel, advance);
+        panel.lastElementChild.dataset.continue = "";
+      }
+    };
+    draw();
+    bindSettingsForm(panel, current, (form) => api("/financial-products", {
+      method: "POST",
+      body: { contributionAmount: 0, minimumBalance: 0, ...(loan ? { productType: "loan" } : {}), ...Object.fromEntries(new FormData(form)) }
+    }), (created, form, message) => {
+      records.push(created);
+      form.reset();
+      draw();
+      showMessage(message, "Product added.", "success");
+      void refreshStatus();
+    });
+  }
+
+  async function renderMemberDuesRates(message = "") {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const canEdit = cashRole("chairperson");
+    const content = byId("workspaceContent");
+    const isCurrent = () => request === operationsRequest && state.currentView === "member-dues" && state.session === session;
+    const endpoint = "/member-dues-policy";
+    content.innerHTML = '<p class="loading">Loading dues rates…</p>';
+    try {
+      const rates = await api(endpoint);
+      if (!isCurrent()) return;
+      content.innerHTML = `<article class="content-card"><div class="card-heading"><h2>Rates by year</h2>
+        ${canEdit ? '<button id="addDuesRate" class="button primary" type="button">Set yearly rates</button>' : ""}</div>
+        <div id="duesRateFeedback" class="message" role="status" hidden></div>
+        <p class="muted">These rates are for membership in this SACCO. Tereka access billing is managed under Subscriptions.</p>
+        ${rates.length ? rates.map((rate, index) => `<div class="detail-list">
+          <div class="detail-row"><strong>${escapeHtml(rate.year)}</strong><strong>${rate.frequency === "once" ? "One-time" : "Annual"}</strong></div>
+          <div class="detail-row"><span>New member</span><strong>${money.format(number(rate.newMemberAmount))}</strong></div>
+          <div class="detail-row"><span>Continuing member</span><strong>${money.format(number(rate.continuingMemberAmount))}</strong></div>
+          ${canEdit ? `<button class="button ghost" type="button" data-edit-dues-rate="${index}">Edit ${escapeHtml(rate.year)} rates</button>` : ""}
+        </div>`).join("") : empty("No member dues rates have been set.")}</article>`;
+      if (message) showMessage(byId("duesRateFeedback"), message, "success");
+      if (cashRole("secretary")) {
+        content.insertAdjacentHTML("beforeend", `<article class="content-card"><h2>Yearly dues overview</h2>
+          <form id="duesOverviewFilters" class="action-row">
+          <label><span>Billing year</span><input name="year" type="number" min="2000" max="9999" required value="${saccoDuesYear()}"></label>
+          <label><span>Dues status</span><select name="status" aria-label="Dues status"><option value="">All</option>
+          <option value="paid">Paid</option><option value="pending">Pending</option><option value="none">No record</option></select></label>
+          <button class="button ghost" type="submit">Apply dues filters</button></form><div id="duesOverviewRows" aria-live="polite"></div></article>`);
+        const form = byId("duesOverviewFilters");
+        let latest = 0;
+        const load = async () => {
+          const sequence = ++latest;
+          const panel = byId("duesOverviewRows");
+          const { year, status } = Object.fromEntries(new FormData(form));
+          panel.textContent = "Loading dues overview…";
+          try {
+            const rows = await api(`/member-dues-overview?year=${encodeURIComponent(year)}`);
+            if (!isCurrent() || sequence !== latest) return;
+            panel.innerHTML = rows.filter((row) => !status || (row.status || "none") === status).map((row) =>
+              `<div class="detail-row"><span>${escapeHtml(row.fullName)} · ${escapeHtml(row.membershipNo)}</span>
+              <strong>${row.status ? escapeHtml(label(row.status)) : "No record"}${row.amount == null ? "" : ` · ${money.format(number(row.amount))}`}</strong></div>`).join("")
+              || empty("No members match these filters.");
+          } catch (error) {
+            if (isCurrent() && sequence === latest) panel.innerHTML = empty(error.message);
+          }
+        };
+        form.addEventListener("submit", (event) => { event.preventDefault(); void load(); });
+        void load();
+      }
+      function editRate(rate) {
+        const year = rate?.year ?? new Intl.DateTimeFormat("en-UG", { year: "numeric", timeZone: "Africa/Kampala" }).format();
+        showAccountDialog("Set yearly dues rates", `
+          <label><span>Year</span><input name="year" type="number" required min="2000" max="9999" value="${escapeHtml(year)}"${rate ? " readonly" : ""}></label>
+          <label><span>Payment frequency</span><select name="frequency"><option value="annual">Annual</option><option value="once"${rate?.frequency === "once" ? " selected" : ""}>One-time</option></select></label>
+          <label><span>New member fee (UGX)</span><input name="newMemberAmount" type="number" required min="0" step="0.01" value="${escapeHtml(rate?.newMemberAmount)}"></label>
+          <label><span>Continuing member fee (UGX)</span><input name="continuingMemberAmount" type="number" required min="0" step="0.01" value="${escapeHtml(rate?.continuingMemberAmount)}"></label>`,
+        "Save dues rates", async (data, dialogCurrent) => {
+          const { year, ...body } = Object.fromEntries(data);
+          await api(`${endpoint}/${encodeURIComponent(year)}`, { method: "PUT", body });
+          if (!dialogCurrent() || !isCurrent()) return;
+          byId("accountDialog").close();
+          await renderMemberDuesRates("Member dues rates saved.");
+        });
+      }
+      byId("addDuesRate")?.addEventListener("click", () => editRate());
+      content.querySelectorAll("[data-edit-dues-rate]").forEach((button) =>
+        button.addEventListener("click", () => editRate(rates[Number(button.dataset.editDuesRate)])));
+    } catch (error) {
+      if (isCurrent()) content.textContent = error.message;
+    }
+  }
+
+  async function renderStaffAccess(successMessage = "") {
+    const content = byId("workspaceContent");
+    const current = () => state.currentView === "staff-access";
+    const permissions = new Set(state.session?.permissionIds ?? []);
+    const chairperson = cashRole("chairperson");
+    const canCreate = chairperson && permissions.has("users:create");
+    const canAssignRoles = canCreate && permissions.has("roles:view");
+    const canManageRoles = chairperson && permissions.has("roles:view") && permissions.has("roles:create");
+    content.innerHTML = '<div class="loading">Loading staff access…</div>';
+    try {
+      const [users, roles, permissionCatalog] = await Promise.all([
+        api("/users"),
+        permissions.has("roles:view") ? api("/roles") : Promise.resolve([]),
+        canManageRoles ? api("/permissions") : Promise.resolve([]),
+      ]);
+      if (!current()) return;
+      content.innerHTML = `<div class="content-grid">
+        ${canCreate ? `<article class="content-card"><h2>Invite staff member</h2>
+          <p class="muted">The invitation is limited to this SACCO. A temporary password will be sent by email.</p>
+          <form id="createStaffUserForm" class="form-stack">
+            <label><span>Full name</span><input name="fullName" maxlength="160" required></label>
+            <label><span>Email address</span><input name="email" type="email" maxlength="254" required></label>
+            <label><span>Telephone (optional)</span><input name="phone" type="tel" maxlength="32" inputmode="tel"></label>
+            <p class="message" role="status" hidden></p>
+            <button class="button primary" type="submit">Invite staff member</button>
+          </form></article>` : ""}
+        ${permissions.has("roles:view") ? `<article class="content-card wide"><h2>SACCO roles</h2>
+          <p class="muted">Roles and permissions apply only within this SACCO.</p>
+          ${roles.length ? `<ul class="admin-result-list">${roles.map((role, index) => `<li>
+            <div class="admin-result-body"><strong>${escapeHtml(role.name)}</strong>
+              <small>${integer.format(role.permissionIds?.length ?? 0)} permission(s)${role.protectedRole ? " · Protected role" : ""}</small></div>
+            ${canManageRoles && !role.protectedRole ? `<button class="button ghost compact" type="button" data-edit-sacco-role="${index}">Edit role</button>` : ""}
+          </li>`).join("")}</ul>` : empty("No SACCO roles found.")}
+          ${canManageRoles ? `<details class="admin-official"><summary>Create custom role</summary><div id="saccoRoleCreator"></div></details>
+            <div id="saccoRoleEditor"></div>` : ""}
+        </article>` : ""}
+        <article class="content-card${canCreate ? "" : " wide"}"><h2>Staff accounts</h2>
+          <p class="muted">Only accounts belonging to this SACCO are shown.</p>
+          <p id="staffAccessFeedback" class="message${successMessage ? " success" : ""}" role="status" ${successMessage ? "" : "hidden"}>${escapeHtml(successMessage)}</p>
+          ${users.length ? `<ul class="admin-result-list">${users.map((user, index) => `<li>
+            <div class="admin-result-body"><strong id="staff-account-${index}-name">${escapeHtml(user.fullName)}</strong>
+              <small>${escapeHtml(user.email || user.phone || "No contact recorded")}</small>
+              <small>${escapeHtml(label(user.status))} · ${integer.format(number(user.activeSessionCount))} active session(s) · MFA ${user.mfaEnabled ? "enabled" : "not enabled"}</small></div>
+            ${canCreate ? `<div class="action-row">
+              <button class="button ghost compact" type="button" aria-describedby="staff-account-${index}-name" data-staff-edit="${index}">Edit profile</button>
+              ${user.id !== state.session?.user?.id ? `<button class="button ghost compact" type="button" aria-describedby="staff-account-${index}-name" data-staff-status="${index}">${user.status === "suspended" ? "Reactivate" : "Suspend"}</button>
+              ${number(user.activeSessionCount) > 0 ? `<button class="button ghost compact" type="button" aria-describedby="staff-account-${index}-name" data-staff-sessions="${index}">Inspect sessions</button>
+              <button class="button ghost compact" type="button" aria-describedby="staff-account-${index}-name" data-staff-revoke="${index}">Revoke sessions</button>` : ""}` : ""}
+              ${user.id !== state.session?.user?.id && user.mfaEnabled ? `<button class="button ghost compact" type="button" aria-describedby="staff-account-${index}-name" data-staff-mfa-reset="${index}">Reset MFA</button>` : ""}
+              ${user.id !== state.session?.user?.id && user.email ? `<button class="button ghost compact" type="button" aria-describedby="staff-account-${index}-name" data-staff-password-reset="${index}">Send password reset</button>` : ""}
+            </div>` : ""}
+          </li>`).join("")}</ul>` : empty("No staff accounts found.")}
+          <div id="staffSessionInspector" aria-live="polite"></div><div id="staffProfileEditor" aria-live="polite"></div>
+          ${canAssignRoles && users.length && roles.length ? `<label class="admin-role-picker"><span>Manage account roles</span><select id="staffRoleAccount">
+            <option value="">Select an account</option>${users.map((user, index) =>
+              `<option value="${index}">${escapeHtml(user.fullName)} (${escapeHtml(user.email || user.phone || "no contact")})</option>`).join("")}
+          </select></label><div id="staffRoleAssignment"></div>` : ""}
+        </article></div>`;
+      const createForm = byId("createStaffUserForm");
+      if (createForm) bindSettingsForm(createForm, current, (form) => api("/users", { method: "POST", body: {
+        fullName: form.elements.fullName.value.trim(),
+        email: form.elements.email.value.trim(),
+        phone: form.elements.phone.value.trim(),
+        deliveryChannel: "email",
+      } }), (created) => {
+        void renderStaffAccess(`Invitation created for ${created.fullName}.`);
+      });
+      const roleForm = (panel, role = null) => {
+        const assigned = new Set(role?.permissionIds ?? []);
+        panel.innerHTML = `<form class="form-stack"><label><span>Role name</span><input name="name" maxlength="120" value="${escapeHtml(role?.name || "")}" required></label>
+          <fieldset class="admin-checks"><legend>Permissions</legend>${permissionCatalog.map((permission) => `<label>
+            <input type="checkbox" name="permissionIds" value="${escapeHtml(permission.id)}" ${assigned.has(permission.id) ? "checked" : ""}>
+            <span>${escapeHtml(permission.id)}${permission.description ? ` — ${escapeHtml(permission.description)}` : ""}</span></label>`).join("")}</fieldset>
+          <p class="message" role="status" hidden></p><div class="action-row">
+            <button class="button primary" type="submit">${role ? "Save role" : "Create role"}</button>
+            ${role ? '<button class="button ghost" type="button" data-cancel-role-edit>Cancel</button>' : ""}</div></form>`;
+        panel.querySelector("[data-cancel-role-edit]")?.addEventListener("click", () => { panel.innerHTML = ""; });
+        bindSettingsForm(panel, () => current() && panel.isConnected, (form) => {
+          const permissionIds = new FormData(form).getAll("permissionIds");
+          if (!permissionIds.length) throw new Error("Select at least one permission.");
+          const body = { name: form.elements.name.value.trim(), permissionIds };
+          if (role && !window.confirm(`Update the ${role.name} role?`)) return null;
+          return api(role ? `/roles/${encodeURIComponent(role.id)}` : "/roles", {
+            method: role ? "PATCH" : "POST", body,
+          });
+        }, (saved) => {
+          if (saved) void renderStaffAccess(`${saved.name} role ${role ? "updated" : "created"}.`);
+        });
+      };
+      const creator = byId("saccoRoleCreator");
+      creator?.parentElement.addEventListener("toggle", () => {
+        if (creator.parentElement.open && !creator.hasChildNodes()) roleForm(creator);
+      });
+      content.querySelectorAll("[data-edit-sacco-role]").forEach((button) => button.addEventListener("click", () => {
+        const role = roles[Number(button.dataset.editSaccoRole)];
+        const panel = byId("saccoRoleEditor");
+        roleForm(panel, role);
+        panel.querySelector("input").focus();
+      }));
+      content.querySelectorAll("[data-staff-edit]").forEach((button) => button.addEventListener("click", () => {
+        const user = users[Number(button.dataset.staffEdit)];
+        const panel = byId("staffProfileEditor");
+        panel.innerHTML = `<form class="form-stack"><fieldset><legend>Edit ${escapeHtml(user.fullName)}</legend>
+          <label><span>Staff full name</span><input name="fullName" maxlength="160" value="${escapeHtml(user.fullName)}" required></label>
+          <label><span>Staff email address</span><input name="email" type="email" maxlength="254" value="${escapeHtml(user.email || "")}" required></label>
+          <label><span>Staff telephone</span><input name="phone" type="tel" maxlength="32" inputmode="tel" value="${escapeHtml(user.phone || "")}"></label>
+          </fieldset><p class="message" role="status" hidden></p><div class="action-row">
+          <button class="button primary" type="submit">Save staff profile</button>
+          <button class="button ghost" type="button" data-cancel-staff-edit>Cancel</button></div></form>`;
+        panel.querySelector("[data-cancel-staff-edit]").addEventListener("click", () => { panel.innerHTML = ""; });
+        bindSettingsForm(panel, () => current() && panel.isConnected, (form) => api(`/users/${encodeURIComponent(user.id)}`, {
+          method: "PUT", body: {
+            fullName: form.elements.fullName.value.trim(),
+            email: form.elements.email.value.trim(),
+            phone: form.elements.phone.value.trim(),
+          },
+        }), (saved) => { void renderStaffAccess(`Profile updated for ${saved.fullName}.`); });
+        panel.querySelector("input").focus();
+      }));
+      content.querySelectorAll("[data-staff-status]").forEach((button) => button.addEventListener("click", async () => {
+        const user = users[Number(button.dataset.staffStatus)];
+        const nextStatus = user.status === "suspended" ? "active" : "suspended";
+        if (!window.confirm(`${nextStatus === "active" ? "Reactivate" : "Suspend"} ${user.fullName}?`)) return;
+        button.disabled = true;
+        try {
+          await api(`/users/${encodeURIComponent(user.id)}/status`, { method: "PATCH", body: { status: nextStatus } });
+          if (current()) void renderStaffAccess(`${user.fullName} is now ${nextStatus}.`);
+        } catch (error) {
+          button.disabled = false;
+          if (current()) showMessage(byId("staffAccessFeedback"), error.message, "error");
+        }
+      }));
+      content.querySelectorAll("[data-staff-revoke]").forEach((button) => button.addEventListener("click", async () => {
+        const user = users[Number(button.dataset.staffRevoke)];
+        if (!window.confirm(`Sign ${user.fullName} out of all active sessions?`)) return;
+        button.disabled = true;
+        try {
+          const result = await api(`/users/${encodeURIComponent(user.id)}/sessions/revoke`, { method: "POST" });
+          if (current()) void renderStaffAccess(`${integer.format(number(result.revokedSessions))} session(s) revoked for ${user.fullName}.`);
+        } catch (error) {
+          button.disabled = false;
+          if (current()) showMessage(byId("staffAccessFeedback"), error.message, "error");
+        }
+      }));
+      content.querySelectorAll("[data-staff-sessions]").forEach((button) => button.addEventListener("click", async () => {
+        const user = users[Number(button.dataset.staffSessions)];
+        const panel = byId("staffSessionInspector");
+        panel.innerHTML = '<div class="loading">Loading active sessions…</div>';
+        try {
+          const sessions = await api(`/users/${encodeURIComponent(user.id)}/sessions`);
+          if (!current() || !panel.isConnected) return;
+          const drawSessions = (feedback = "") => {
+            panel.innerHTML = `<section class="admin-official"><h3>Active sessions for ${escapeHtml(user.fullName)}</h3>
+              <p class="message success" role="status" ${feedback ? "" : "hidden"}>${escapeHtml(feedback)}</p>
+              ${sessions.length ? `<ul class="admin-result-list">${sessions.map((session, index) => `<li>
+                <div class="admin-result-body"><strong id="staff-session-${index}-name">${escapeHtml(session.userAgent || "Browser session")}</strong>
+                <small>IP address: ${escapeHtml(session.ipAddress || "-")}</small>
+                <small>Created ${formatDateTime(session.createdAt)} · Expires ${formatDateTime(session.expiresAt)}</small></div>
+                <button class="button ghost compact" type="button" aria-describedby="staff-session-${index}-name" data-revoke-staff-session="${index}">Revoke session</button>
+              </li>`).join("")}</ul>` : empty("No active sessions found.")}</section>`;
+            panel.querySelectorAll("[data-revoke-staff-session]").forEach((control) => control.addEventListener("click", async () => {
+              const session = sessions[Number(control.dataset.revokeStaffSession)];
+              if (!window.confirm(`Revoke this session for ${user.fullName}?`)) return;
+              control.disabled = true;
+              try {
+                await api(`/users/${encodeURIComponent(user.id)}/sessions/${encodeURIComponent(session.id)}/revoke`, { method: "POST" });
+                sessions.splice(sessions.indexOf(session), 1);
+                user.activeSessionCount = Math.max(0, number(user.activeSessionCount) - 1);
+                drawSessions("Session revoked.");
+              } catch (error) {
+                control.disabled = false;
+                showMessage(panel.querySelector('[role="status"]'), error.message, "error");
+              }
+            }));
+          };
+          drawSessions();
+        } catch (error) {
+          if (current() && panel.isConnected) panel.innerHTML = `<p class="message error">${escapeHtml(error.message)}</p>`;
+        }
+      }));
+      content.querySelectorAll("[data-staff-mfa-reset]").forEach((button) => button.addEventListener("click", async () => {
+        const user = users[Number(button.dataset.staffMfaReset)];
+        if (!window.confirm(`Disable MFA for ${user.fullName}? They should enable it again after signing in.`)) return;
+        button.disabled = true;
+        try {
+          await api(`/users/${encodeURIComponent(user.id)}/mfa`, { method: "PATCH", body: { enabled: false } });
+          if (current()) void renderStaffAccess(`MFA reset for ${user.fullName}.`);
+        } catch (error) {
+          button.disabled = false;
+          if (current()) showMessage(byId("staffAccessFeedback"), error.message, "error");
+        }
+      }));
+      content.querySelectorAll("[data-staff-password-reset]").forEach((button) => button.addEventListener("click", async () => {
+        const user = users[Number(button.dataset.staffPasswordReset)];
+        if (!window.confirm(`Email a password-reset code to ${user.fullName}?`)) return;
+        button.disabled = true;
+        try {
+          const result = await api(`/users/${encodeURIComponent(user.id)}/password-reset`, { method: "POST" });
+          if (current()) void renderStaffAccess(`Password-reset code sent to ${result.destination || "the registered email address"}.`);
+        } catch (error) {
+          button.disabled = false;
+          if (current()) showMessage(byId("staffAccessFeedback"), error.message, "error");
+        }
+      }));
+      const account = byId("staffRoleAccount");
+      account?.addEventListener("change", async () => {
+        const panel = byId("staffRoleAssignment");
+        const user = account.value === "" ? null : users[Number(account.value)];
+        if (!user) {
+          panel.innerHTML = "";
+          return;
+        }
+        panel.innerHTML = '<div class="loading">Loading assigned roles…</div>';
+        try {
+          const assignment = await api(`/users/${encodeURIComponent(user.id)}/roles`);
+          if (!current() || !panel.isConnected) return;
+          const assigned = new Set(assignment.roleIds ?? []);
+          panel.innerHTML = `<form class="form-stack"><fieldset class="admin-checks"><legend>Assigned roles</legend>
+            ${roles.map((role) => `<label><input type="checkbox" name="roleIds" value="${escapeHtml(role.id)}"
+              ${assigned.has(role.id) ? "checked" : ""}>${escapeHtml(role.name)}</label>`).join("")}
+            </fieldset><p class="message" role="status" hidden></p>
+            <button class="button primary" type="submit">Save staff roles</button></form>`;
+          bindSettingsForm(panel, () => current() && panel.isConnected, (form) => {
+            const roleIds = new FormData(form).getAll("roleIds");
+            if (!roleIds.length) throw new Error("Assign at least one role.");
+            if (!window.confirm(`Update SACCO roles for ${user.fullName}?`)) return null;
+            return api(`/users/${encodeURIComponent(user.id)}/roles`, { method: "PUT", body: { roleIds } });
+          }, (saved, _form, message) => {
+            if (saved) showMessage(message, "Staff roles saved.", "success");
+          });
+        } catch (error) {
+          if (current() && panel.isConnected) panel.innerHTML = `<p class="message error">${escapeHtml(error.message)}</p>`;
+        }
+      });
+    } catch (error) {
+      if (current()) content.innerHTML = `<article class="content-card"><h2>Staff access unavailable</h2>
+        <p class="message error">${escapeHtml(error.message)}</p><button id="retryStaffAccess" class="button ghost" type="button">Retry</button></article>`;
+      byId("retryStaffAccess")?.addEventListener("click", () => void renderStaffAccess());
+    }
+  }
+
+  async function renderStaffMembers(page = 0, search = "", message = "") {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const isCurrent = () => request === operationsRequest && state.currentView === "members" && state.session === session;
+    const content = byId("workspaceContent");
+    const params = new URLSearchParams({ page, size: 20, search });
+    content.innerHTML = '<p class="loading">Loading members…</p>';
+    try {
+      const result = await api(`/members?${params}`, { keepEnvelope: true });
+      if (!isCurrent()) return;
+      const members = result.data ?? [];
+      content.innerHTML = `<article class="content-card">
+        <div class="card-heading"><h2>Member register</h2><button class="button primary" id="registerStaffMember" type="button">Register member</button></div>
+        <div id="staffMemberFeedback" class="message" role="status" hidden></div>
+        <form id="staffMemberSearch" class="action-row">
+          <label><span>Find a member</span><input name="search" type="search" value="${escapeHtml(search)}" placeholder="Name or membership number"></label>
+          <button class="button ghost" type="submit">Search</button>
+        </form>
+        ${members.length ? `<div class="detail-list">${members.map((member) =>
+          `<div class="detail-row"><span><strong>${escapeHtml(member.fullName)}</strong><br>${escapeHtml(member.membershipNo)}</span>
+            <div><strong>${escapeHtml(label(member.status))}</strong>
+            ${cashRole("secretary") ? `<button class="button ghost" type="button" data-member-record="${escapeHtml(member.id)}">Open member record</button>` : ""}
+            ${cashRole("secretary") && ["active", "pending_approval"].includes(member.status)
+              ? `<button class="button ghost" type="button" data-member-dues="${escapeHtml(member.id)}">Record dues</button>` : ""}
+            </div></div>`).join("")}</div>` : empty("No members found.")}
+        <div class="action-row">
+          ${page > 0 ? '<button id="previousStaffMembers" class="button ghost" type="button">Previous page</button>' : ""}
+          ${page + 1 < (result.page?.totalPages ?? 0) ? '<button id="nextStaffMembers" class="button ghost" type="button">Next page</button>' : ""}
+        </div></article>`;
+      if (message) showMessage(byId("staffMemberFeedback"), message, "success");
+      byId("staffMemberSearch").addEventListener("submit", (event) => {
+        event.preventDefault();
+        void renderStaffMembers(0, String(new FormData(event.target).get("search") ?? "").trim());
+      });
+      byId("previousStaffMembers")?.addEventListener("click", () => void renderStaffMembers(page - 1, search));
+      byId("nextStaffMembers")?.addEventListener("click", () => void renderStaffMembers(page + 1, search));
+      content.querySelectorAll("[data-member-record]").forEach((button) => button.addEventListener("click", () => {
+        state.staffMemberSelection = { id: button.dataset.memberRecord, page, search };
+        void renderStaffMemberRecord();
+      }));
+      content.querySelectorAll("[data-member-dues]").forEach((button) => button.addEventListener("click", () => {
+        const member = members.find(({ id }) => id === button.dataset.memberDues);
+        openStaffDues(member, isCurrent);
+      }));
+      byId("registerStaffMember").addEventListener("click", async () => {
+        let branches;
+        try {
+          branches = await api("/branches");
+        } catch (error) {
+          if (isCurrent()) showMessage(byId("staffMemberFeedback"), error.message, "error");
+          return;
+        }
+        if (!isCurrent()) return;
+        const managed = branches.filter((branch) => branch.managerUserId === session.user?.id);
+        if (managed.length && !session.permissionIds?.includes("tenants:manage")) branches = managed;
+        if (!branches.length) {
+          showMessage(byId("staffMemberFeedback"), "Create a branch before registering a member.", "error");
+          return;
+        }
+        showAccountDialog("Register member", `
+          <label><span>Full name</span><input name="fullName" required autocomplete="name"></label>
+          <label><span>Telephone</span><input name="phone" type="tel" required autocomplete="tel"></label>
+          <label><span>Email (optional)</span><input name="email" type="email" autocomplete="email"></label>
+          <label><span>Branch</span><select name="branchId" required>${branches.length > 1 ? '<option value="">Select a branch</option>' : ""}
+            ${branches.map(({ id, name }) => `<option value="${escapeHtml(id)}">${escapeHtml(name)}</option>`).join("")}</select></label>
+          <label><span>Member type</span><select name="memberType">${["individual", "group", "institutional", "corporate"].map((type) =>
+            `<option value="${type}">${label(type)}</option>`).join("")}</select></label>
+          <label><span>National ID (optional)</span><input name="nationalId"></label>
+          <label><span>Address (optional)</span><input name="address" autocomplete="street-address"></label>
+          <p class="muted">The member enters the existing SACCO approval and verification process after registration.</p>`,
+        "Save registration", async (data, dialogCurrent) => {
+          const body = Object.fromEntries([...data].map(([key, value]) => [key, value.trim()]));
+          if (!body.fullName) throw new Error("Enter the member’s full name.");
+          const phone = body.phone.replace(/[() -]/g, "");
+          if (!/^(?:0|\+?256)7\d{8}$/.test(phone)) throw new Error("Enter a valid Ugandan mobile number.");
+          body.phone = `+256${phone.slice(-9)}`;
+          const member = await api("/members", { method: "POST", body });
+          if (!dialogCurrent() || !isCurrent()) return;
+          byId("accountDialog").close();
+          await renderStaffMembers(0, member.membershipNo, `Registered ${member.membershipNo}. Approval is pending.`);
+        });
+      });
+    } catch (error) {
+      if (isCurrent()) content.textContent = error.message;
+    }
+  }
+
+  async function renderStaffMemberRecord(message = "") {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const token = state.token;
+    const selection = state.staffMemberSelection;
+    const current = () => request === operationsRequest && state.currentView === "members"
+      && state.session === session && state.staffMemberSelection === selection;
+    const content = byId("workspaceContent");
+    const path = `/members/${encodeURIComponent(selection.id)}`;
+    content.innerHTML = '<div class="action-row"><button id="backToStaffRegister" type="button" class="button ghost">Back to member register</button></div><div id="staffRecordContent"><p class="loading">Loading member record…</p></div>';
+    byId("backToStaffRegister").addEventListener("click", () => {
+      state.staffMemberSelection = null;
+      void renderStaffMembers(selection.page, selection.search);
+    });
+    const panel = byId("staffRecordContent");
+    const [profile, documents, dues] = await Promise.allSettled([api(path), api(`${path}/documents`), api(`${path}/sacco-dues`)]);
+    if (!current()) return;
+    if (profile.status === "rejected") {
+      panel.innerHTML = empty(profile.reason.message);
+      return;
+    }
+    const member = profile.value;
+    const canReview = session.permissionIds?.includes("members:approve");
+    const dateTime = (value) => {
+      const parsed = new Date(value || "");
+      return Number.isNaN(parsed.getTime()) ? "" : new Intl.DateTimeFormat("en-UG",
+        { dateStyle: "medium", timeZone: "Africa/Kampala" }).format(parsed);
+    };
+    const field = (name, title, type = "text", required = false) => `<label><span>${title}</span>
+      <input name="${name}" type="${type}" value="${escapeHtml(member[name] ?? "")}"${required ? " required" : ""}></label>`;
+    const cardUnavailable = (result, fallback) => empty(result.reason?.message || fallback);
+    const docRows = documents.status === "fulfilled" ? documents.value : [];
+    panel.innerHTML = `<h2 id="staffMemberRecordHeading" tabindex="-1">${escapeHtml(member.fullName)} · ${escapeHtml(member.membershipNo)}</h2>
+      <p class="muted">Membership status · ${escapeHtml(label(member.status))}</p>
+      <p id="staffMemberRecordFeedback" class="message" role="status" hidden></p>
+      <div class="content-grid">
+        <article class="content-card"><h3>Member details</h3><form id="staffMemberDetailForm" class="form-stack">
+          ${field("fullName", "Full name", "text", true)}
+          ${field("phone", "Telephone number", "tel", true)}
+          ${field("email", "Email address", "email")}
+          ${field("address", "Address")}
+          ${field("nationalId", "National ID or other identity number")}
+          <p class="muted">Changing a verified name or identity number requires a new KYC review.</p>
+          <button class="button primary" type="submit">Save member details</button></form></article>
+        <article class="content-card"><h3>KYC review</h3>
+          <div class="detail-row"><span>Status</span><strong>${escapeHtml(label(member.kycStatus))}</strong></div>
+          ${member.kycReviewedAt ? `<div class="detail-row"><span>Last reviewed</span><strong>${escapeHtml(dateTime(member.kycReviewedAt))}</strong></div>` : ""}
+          ${member.kycReviewDueAt ? `<div class="detail-row"><span>Review due</span><strong>${escapeHtml(date(member.kycReviewDueAt))}</strong></div>` : ""}
+          ${member.kycDecisionReason ? `<p>${escapeHtml(member.kycDecisionReason)}</p>` : ""}
+          <h4>Identity evidence</h4>
+          ${documents.status === "rejected" ? cardUnavailable(documents, "Could not load identity evidence.")
+            : docRows.map((doc) => `<div class="detail-row"><span><strong>${escapeHtml(label(doc.documentType))}</strong><br>
+              ${escapeHtml(label(doc.verificationStatus))}${doc.verificationReason ? ` · ${escapeHtml(doc.verificationReason)}` : ""}</span>
+              <div class="action-row"><button class="button ghost" type="button" data-kyc-download="${escapeHtml(doc.id)}">Download evidence</button>
+              ${canReview && doc.uploadedByUserId !== session.user?.id ? `<button class="button ghost" type="button" data-kyc-review="${escapeHtml(doc.id)}">Review evidence</button>` : ""}</div></div>`).join("")
+              || empty("No identity evidence is on file.")}
+          ${canReview ? '<button id="staffKycDecision" class="button primary" type="button">Record KYC decision</button>'
+            : '<p class="muted">A staff member with member approval permission can record a decision.</p>'}
+        </article>
+        <article class="content-card wide"><h3>SACCO dues payment history</h3>
+          ${dues.status === "rejected" ? cardUnavailable(dues, "Could not load dues history.")
+            : dues.value.map((item) => `<div class="detail-row"><span><strong>${escapeHtml(item.year)} · ${item.frequency === "once" ? "One-time dues" : "Annual dues"}</strong><br>
+                ${escapeHtml([label(item.paymentMethod), item.receipt && `Receipt ${item.receipt}`, dateTime(item.paidAt)].filter(Boolean).join(" · "))}</span>
+                <span><strong>${money.format(number(item.amount))}</strong><br>${escapeHtml(label(item.status))}</span></div>`).join("")
+              || empty("No SACCO dues records yet.")}
+          ${["active", "pending_approval"].includes(member.status) ? '<button id="staffRecordDues" type="button" class="button ghost">Record dues</button>' : ""}
+        </article></div>`;
+    const feedback = byId("staffMemberRecordFeedback");
+    showMessage(feedback, message, "success");
+    byId("staffMemberRecordHeading").focus();
+    byId("staffMemberDetailForm").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = event.submitter;
+      if (button.disabled) return;
+      const values = Object.fromEntries([...new FormData(event.currentTarget)].map(([key, value]) => [key, value.trim()]));
+      if (!values.fullName || !values.phone) return showMessage(feedback, "Enter the member's name and telephone number.", "error");
+      showMessage(feedback, "");
+      setBusy(button, true, "Saving…");
+      try {
+        await api(path, { method: "PATCH", body: { ...values, branchId: member.branchId, memberType: member.memberType } });
+        if (current()) await renderStaffMemberRecord("Member details saved.");
+      } catch (error) {
+        if (current()) showMessage(feedback, error.message, "error");
+      } finally {
+        if (current()) setBusy(button, false, "Save member details");
+      }
+    });
+    byId("staffRecordDues")?.addEventListener("click", () => openStaffDues(member, current, renderStaffMemberRecord));
+    byId("staffKycDecision")?.addEventListener("click", () => openStaffKycReview(`${path}/kyc-status`, current));
+    panel.querySelectorAll("[data-kyc-review]").forEach((button) => button.addEventListener("click", () => {
+      openStaffKycReview(`${path}/documents/${encodeURIComponent(button.dataset.kycReview)}/verification`, current, true);
+    }));
+    panel.querySelectorAll("[data-kyc-download]").forEach((button) => button.addEventListener("click", async () => {
+      button.disabled = true;
+      showMessage(feedback, "");
+      try {
+        const response = await fetch(`${API}${path}/documents/${encodeURIComponent(button.dataset.kycDownload)}/content`, {
+          headers: { Authorization: `Bearer ${token}` }, cache: "no-store",
+        });
+        if (!response.ok) throw new Error("Could not download the identity evidence.");
+        const blob = await response.blob();
+        if (!current()) return;
+        const extension = { "application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" }[blob.type];
+        if (!extension) throw new Error("This evidence format is unavailable for download.");
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = `member-evidence.${extension}`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+      } catch (error) {
+        if (current()) showMessage(feedback, error.message, "error");
+      } finally {
+        if (current()) button.disabled = false;
+      }
+    }));
+  }
+
+  function openStaffKycReview(path, current, evidence = false) {
+    const checks = [
+      ["consentConfirmed", "Member consent confirmed"],
+      ["originalDocumentSeen", "Original document inspected"],
+      ["identityDetailsMatch", "Identity details match"],
+      ["photoMatch", "Photo matches the member"],
+    ];
+    if (!evidence) checks.push(["independentReviewConfirmed", "Independent final review confirmed"]);
+    showAccountDialog(evidence ? "Review identity evidence" : "Record KYC decision", `
+      <label><span>Decision</span><select name="status" aria-label="Decision" required>
+        <option value="">Select a decision</option><option value="pending_verification">Pending verification</option>
+        <option value="verified">Verified</option><option value="rejected">Rejected</option><option value="expired">Expired</option>
+      </select></label>
+      <div class="form-stack" id="staffKycAttestation" hidden>
+        <label><span>How the member was present</span><select name="presenceMethod" aria-label="How the member was present"><option value="">Select method</option>
+          <option value="in_person">In person</option><option value="video">Video</option></select></label>
+        ${checks.map(([name, text]) => `<label><input name="${name}" type="checkbox"> ${text}</label>`).join("")}
+        ${evidence ? "" : '<label><span>Next review date (optional)</span><input name="reviewDueAt" type="date"></label>'}
+      </div>
+      <label><span>Reason</span><textarea name="reason" maxlength="500" rows="3"></textarea></label>`,
+    evidence ? "Save evidence review" : "Save KYC decision", async (data, dialogCurrent) => {
+      const status = data.get("status");
+      const reason = data.get("reason").trim();
+      if (!reason && ["rejected", "expired"].includes(status)) throw new Error("Enter the reason for this decision.");
+      const body = { status, reason };
+      if (status === "verified") {
+        body.verificationMethod = "manual";
+        body.presenceMethod = data.get("presenceMethod");
+        for (const [name] of checks) body[name] = data.has(name);
+        if (data.get("reviewDueAt")) body.reviewDueAt = data.get("reviewDueAt");
+      }
+      await api(path, { method: "PATCH", body });
+      if (!dialogCurrent() || !current()) return;
+      byId("accountDialog").close();
+      await renderStaffMemberRecord(evidence ? "Evidence review saved." : "KYC decision saved.");
+    });
+    const dialog = byId("accountDialog");
+    const decision = dialog.querySelector('[name="status"]');
+    const attestation = byId("staffKycAttestation");
+    const update = () => {
+      const verified = decision.value === "verified";
+      attestation.hidden = !verified;
+      attestation.querySelectorAll("input, select").forEach((field) => {
+        field.disabled = !verified;
+        field.required = verified && field.type !== "date";
+      });
+      dialog.querySelector('[name="reason"]').required = ["rejected", "expired"].includes(decision.value);
+    };
+    decision.addEventListener("change", update);
+    update();
+  }
+
+  function saccoDuesYear() {
+    return Number(new Intl.DateTimeFormat("en-UG", { year: "numeric", timeZone: "Africa/Kampala" }).format());
+  }
+
+  async function openStaffDues(member, isCurrent, onRecorded = (message) => renderStaffMembers(0, member.membershipNo, message)) {
+    const feedback = byId("staffMemberRecordFeedback") || byId("staffMemberFeedback");
+    const path = `/members/${encodeURIComponent(member.id)}/sacco-dues`;
+    const year = saccoDuesYear();
+    let amount;
+    try {
+      const [rates, history] = await Promise.all([api("/member-dues-policy"), api(path)]);
+      if (!isCurrent()) return;
+      if (history.some((row) => row.status === "paid" && (row.year === year || row.frequency === "once"))) {
+        return showMessage(feedback, "This member’s SACCO dues are already paid.", "success");
+      }
+      const existing = history.find((row) => row.year === year);
+      if (!existing && history.some((row) => row.status === "pending" && row.frequency === "once")) {
+        return showMessage(feedback, "Resolve the existing one-time dues request first.", "error");
+      }
+      const rate = rates.find((row) => row.year === year);
+      if (!existing && !rate) return showMessage(feedback, `The Chairperson needs to set the ${year} SACCO dues rates first.`, "error");
+      amount = existing?.amount ?? (String(member.joiningDate || "").startsWith(`${year}-`) ? rate.newMemberAmount : rate.continuingMemberAmount);
+      if (number(amount) === 0) return showMessage(feedback, "The configured dues are zero. No payment is required.", "success");
+    } catch (error) {
+      if (isCurrent()) showMessage(feedback, error.message, "error");
+      return;
+    }
+    showMessage(feedback, "");
+    showAccountDialog("Record SACCO member dues", `
+      <p>${escapeHtml(member.fullName)} · ${escapeHtml(member.membershipNo)}</p>
+      <p>Amount due · ${money.format(number(amount))}</p>
+      <label><span>Payment method</span><select name="method"><option value="mobile_money">Request in Member portal</option><option value="cash">Cash received</option></select></label>
+      <div id="duesReceiptField" class="form-stack" hidden>
+        <label><span>Cash received (UGX)</span><input name="cashAmount" type="number" min="0.01" step="0.01"></label>
+        <label><span>Cash receipt reference</span><input name="receipt" maxlength="80"></label>
+      </div>
+      <p class="muted">The amount comes from the Chairperson’s rates. A mobile-money request appears when the member can sign in. Record cash only once it has been received.</p>`,
+    "Save dues choice", async (data, dialogCurrent) => {
+      if (!isCurrent()) return;
+      const method = data.get("method");
+      const receipt = data.get("receipt")?.trim() || null;
+      const cashAmount = method === "cash" ? data.get("cashAmount") : null;
+      if (method === "cash" && !receipt) throw new Error("Enter the cash receipt reference.");
+      const dues = await api(`/members/${encodeURIComponent(member.id)}/sacco-dues`, { method: "POST", body: { method, receipt, cashAmount } });
+      if (!dialogCurrent() || !isCurrent()) return;
+      byId("accountDialog").close();
+      await onRecorded(method === "cash"
+        ? `Cash receipt recorded for ${money.format(number(dues.amount))}.`
+        : `Mobile-money request prepared for ${money.format(number(dues.amount))}.`);
+    });
+    byId("accountDialog").querySelector('select[name="method"]').addEventListener("change", (event) => {
+      const cash = event.target.value === "cash";
+      const receipt = byId("duesReceiptField");
+      receipt.hidden = !cash;
+      for (const field of receipt.querySelectorAll("input")) field.required = cash;
+    });
+  }
+
+  async function loadOwnSaccoDues() {
+    const card = byId("ownSaccoDues");
+    try {
+      const dues = await api("/member-auth/sacco-dues");
+      if (!card.isConnected) return;
+      card.innerHTML = `<h2>SACCO membership dues</h2><div class="message" role="status" hidden></div>
+        ${dues.length ? dues.map((item) => `<div class="detail-row">
+          <span>${escapeHtml(item.year)} · ${item.frequency === "once" ? "One-time" : "Annual"}</span>
+          <strong>${money.format(number(item.amount))} · ${escapeHtml(label(item.status))}</strong>
+          ${item.status === "pending" && item.paymentMethod === "mobile_money"
+            ? `<button class="button primary" type="button" data-pay-sacco-dues="${escapeHtml(item.id)}">Pay SACCO dues</button>` : ""}
+        </div>`).join("") : '<p class="muted">No SACCO membership dues have been requested.</p>'}`;
+      card.querySelectorAll("[data-pay-sacco-dues]").forEach((button) => button.addEventListener("click", () => {
+        showAccountDialog("Pay SACCO membership dues", `
+          <label><span>Network</span><select name="network"><option value="mtn">MTN</option><option value="airtel">Airtel</option></select></label>
+          <label><span>Mobile-money phone</span><input name="phone" type="tel" required value="${escapeHtml(state.session?.member?.phone)}"></label>`,
+        "Request mobile-money payment", async (data, dialogCurrent) => {
+          const result = await api(`/integrations/mobile-money/sacco-dues/${encodeURIComponent(button.dataset.paySaccoDues)}/payment-requests`,
+            { method: "POST", body: Object.fromEntries(data) });
+          if (!dialogCurrent() || !card.isConnected) return;
+          byId("accountDialog").close();
+          showMessage(card.querySelector('[role="status"]'), result.checkoutPrompt || result.statusMessage
+            || "Check your phone to authorize the request.", "success");
+        });
+      }));
+    } catch (error) {
+      if (card.isConnected) card.textContent = error.message;
+    }
+  }
+
+  async function renderMemberGuarantees() {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const content = byId("workspaceContent");
+    const endpoint = "/member-auth/guarantor-requests";
+    const isCurrent = () => request === operationsRequest && state.currentView === "guarantees" && state.session === session;
+    content.innerHTML = '<p class="loading">Loading guarantor requests…</p>';
+    try {
+      const rows = await api(endpoint);
+      if (!isCurrent()) return;
+      if (!rows.length) {
+        content.innerHTML = '<p class="empty-state">No guarantor requests yet.</p>';
+        return;
+      }
+      const field = (name, amount) => amount == null ? "" :
+        `<div class="detail-row"><dt>${name}</dt><dd>${money.format(amount)}</dd></div>`;
+      content.innerHTML = `<p class="muted">Guarantees are recorded from the signed loan form.</p><div class="content-grid loan-grid">${rows.map((row) => `<article class="content-card">
+        <div class="card-heading"><h2>${escapeHtml(row.loan?.product || "Loan guarantee")}</h2><span class="pill">${escapeHtml(label(row.status))}</span></div>
+        <dl class="detail-list loan-details">
+          ${field("Loan amount", row.loan?.amount)}
+          ${field("Amount guaranteed", row.guaranteedAmount)}
+          ${field("Available guarantee capacity", row.capacity)}
+          ${field("Other guarantees committed", row.committedGuarantees)}
+        </dl>
+        </article>`).join("")}</div>`;
+    } catch (error) {
+      if (isCurrent()) content.textContent = error.message;
+    }
+  }
+
+  async function renderMemberProfile() {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const content = byId("workspaceContent");
+    const isCurrent = () => request === operationsRequest && state.currentView === "profile" && state.session === session;
+    content.innerHTML = '<p class="loading">Loading profile…</p>';
+    try {
+      const profile = await api("/member-auth/me");
+      if (!isCurrent()) return;
+      const member = profile.member;
+      content.innerHTML = `<div class="content-grid loan-grid">
+        <article class="content-card"><h2>${escapeHtml(member.fullName)}</h2><dl class="detail-list loan-details">
+          <div class="detail-row"><dt>Membership number</dt><dd>${escapeHtml(member.membershipNo)}</dd></div>
+          <div class="detail-row"><dt>SACCO</dt><dd>${escapeHtml(profile.tenant?.name || identityDetails().context)}</dd></div>
+          <div class="detail-row"><dt>Status</dt><dd>${escapeHtml(label(member.status))}</dd></div>
+        </dl>
+        <img id="memberPhoto" class="member-photo" alt="Member profile photo" hidden>
+        <form id="memberPhotoForm" class="form-stack member-photo-form">
+          <label><span>Profile photo</span><input name="file" type="file" accept="image/jpeg,image/png,image/webp,image/gif" required></label>
+          <button type="submit" class="button ghost">Upload photo</button>
+          <p id="memberPhotoStatus" class="message" role="status" hidden></p>
+        </form></article>
+        <article class="content-card"><h2>Contact details</h2><form id="memberContactForm" class="form-stack">
+          <label><span>Telephone</span><input name="phone" type="tel" autocomplete="tel" required value="${escapeHtml(member.phone)}"></label>
+          <label><span>WhatsApp</span><input name="whatsapp" type="tel" value="${escapeHtml(member.whatsapp)}"></label>
+          <label><span>Email</span><input name="email" type="email" autocomplete="email" value="${escapeHtml(member.email)}"></label>
+          <button class="button primary" type="submit">Save contact details</button>
+          <p id="memberContactStatus" class="message" role="status" hidden></p>
+        </form></article></div>
+        <article id="memberNotificationSettings" class="content-card notification-settings" aria-live="polite"></article>`;
+      void renderNotificationSettings(isCurrent);
+      bindMemberPhoto(isCurrent);
+      byId("memberContactForm").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const edited = Object.fromEntries([...new FormData(form)].map(([key, value]) => [key, value.trim()]));
+        const body = Object.fromEntries(Object.entries(edited).filter(([key, value]) => value !== String(member[key] ?? "")));
+        const status = byId("memberContactStatus");
+        if (!edited.phone) {
+          showMessage(status, "Enter your telephone number.", "error");
+          return;
+        }
+        if (!Object.keys(body).length) {
+          showMessage(status, "Your contact details are already up to date.");
+          return;
+        }
+        event.submitter.disabled = true;
+        showMessage(status, "");
+        try {
+          const saved = await api("/member-auth/profile", { method: "PATCH", body });
+          if (isCurrent()) {
+            for (const key of Object.keys(edited)) {
+              member[key] = saved[key] ?? "";
+              form.elements.namedItem(key).value = member[key];
+            }
+            Object.assign(session.member, member);
+            showMessage(status, "Contact details saved.", "success");
+            void renderNotificationSettings(isCurrent);
+          }
+        } catch (error) {
+          if (isCurrent()) showMessage(status, error.message, "error");
+        } finally {
+          if (isCurrent()) event.submitter.disabled = false;
+        }
+      });
+    } catch (error) {
+      if (isCurrent()) content.textContent = error.message;
+    }
+  }
+
+  async function renderSessions() {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const content = byId("workspaceContent");
+    const isCurrent = () => request === operationsRequest && state.currentView === "sessions" && state.session === session;
+    const base = state.kind === "member" ? "/member-auth" : "/auth";
+    content.innerHTML = '<p class="loading">Loading active sessions…</p>';
+    try {
+      const response = await api(state.kind === "member" ? `${base}/sessions` : `${base}/security-summary`);
+      if (!isCurrent()) return;
+      const sessions = state.kind === "member" ? response : response.activeSessions;
+      const others = sessions.filter((item) => !item.current);
+      content.innerHTML = `<article class="content-card wide"><div class="card-heading"><div><h2>Signed-in devices</h2>
+        <p class="muted">Review where your account is active and revoke devices you no longer use.</p></div>
+        ${others.length ? '<button class="button ghost" type="button" data-revoke-other-sessions>Sign out other devices</button>' : ""}</div>
+        <p id="sessionFeedback" class="message" role="status" hidden></p>
+        <div class="session-list">${sessions.length ? sessions.map((item) => `<section class="session-record">
+          <div><strong>${escapeHtml(item.deviceLabel || label(item.platform) || "Unknown device")}</strong>
+            <span>${escapeHtml(label(item.platform || "unknown platform"))}${item.current ? " · Current session" : ""}</span>
+            <small>Signed in ${formatDateTime(item.createdAt)} · Expires ${formatDateTime(item.expiresAt)}</small></div>
+          ${item.current ? '<span class="pill active">Current</span>' : `<button class="button compact ghost" type="button" data-revoke-session="${escapeHtml(item.id)}">Sign out</button>`}
+        </section>`).join("") : empty("No active sessions were found.")}</div></article>`;
+      const feedback = byId("sessionFeedback");
+      content.querySelectorAll("[data-revoke-session]").forEach((button) => button.addEventListener("click", async () => {
+        if (!confirm("Sign out this device?")) return;
+        button.disabled = true;
+        try {
+          await api(`${base}/sessions/${encodeURIComponent(button.dataset.revokeSession)}`, { method: "DELETE" });
+          if (isCurrent()) await renderSessions();
+        } catch (error) {
+          if (isCurrent()) showMessage(feedback, error.message, "error");
+          button.disabled = false;
+        }
+      }));
+      content.querySelector("[data-revoke-other-sessions]")?.addEventListener("click", async (event) => {
+        if (!confirm("Sign out all other devices?")) return;
+        event.currentTarget.disabled = true;
+        try {
+          const result = await api(`${base}/sessions/revoke-others`, { method: "POST" });
+          if (isCurrent()) {
+            await renderSessions();
+            const refreshed = byId("sessionFeedback");
+            showMessage(refreshed, `${result.revokedCount || 0} other session${result.revokedCount === 1 ? "" : "s"} signed out.`, "success");
+          }
+        } catch (error) {
+          if (isCurrent()) showMessage(feedback, error.message, "error");
+          event.currentTarget.disabled = false;
+        }
+      });
+    } catch (error) {
+      if (isCurrent()) {
+        content.innerHTML = `<article class="content-card wide session-error" role="alert"><h2>Could not load active sessions</h2>
+          <p>${escapeHtml(error.message)}</p><button class="button ghost" type="button" data-retry-sessions>Retry</button></article>`;
+        content.querySelector("[data-retry-sessions]").addEventListener("click", renderSessions);
+      }
+    }
+  }
+
+  function bindMemberPhoto(isCurrent) {
+    const path = "/member-auth/profile-photo";
+    const form = byId("memberPhotoForm");
+    const image = byId("memberPhoto");
+    const status = byId("memberPhotoStatus");
+    const token = state.token;
+    const imageTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+    async function loadPhoto() {
+      const response = await fetch(`${API}${path}`, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+      if (!isCurrent() || response.status === 404) return;
+      if (!response.ok) throw new Error("Could not load the profile photo.");
+      const photo = await response.blob();
+      if (!isCurrent() || !imageTypes.has(photo.type) || photo.size > 1048576) return;
+      const reader = new FileReader();
+      reader.addEventListener("load", () => {
+        if (!isCurrent()) return;
+        image.src = reader.result;
+        image.hidden = false;
+      });
+      reader.readAsDataURL(photo);
+    }
+    void loadPhoto().catch((error) => {
+      if (isCurrent()) showMessage(status, error.message, "error");
+    });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const body = new FormData(form);
+      const photo = body.get("file");
+      if (!photo?.size || !imageTypes.has(photo.type) || photo.size > 1048576) {
+        showMessage(status, "Choose a JPEG, PNG, WebP, or GIF image no larger than 1 MB.", "error");
+        return;
+      }
+      event.submitter.disabled = true;
+      try {
+        await api(path, { method: "POST", body }, token);
+        if (isCurrent()) {
+          form.reset();
+          showMessage(status, "Profile photo uploaded.", "success");
+          await loadPhoto();
+        }
+      } catch (error) {
+        if (isCurrent()) showMessage(status, error.message, "error");
+      } finally {
+        if (isCurrent()) event.submitter.disabled = false;
+      }
+    });
+  }
+
+  async function renderNotificationSettings(isCurrent) {
+    const container = byId("memberNotificationSettings");
+    const channelPath = "/member-auth/notification-preferences";
+    const routePath = "/member-auth/deposit-notification-route";
+    const loading = document.createElement("p");
+    loading.textContent = "Loading alert settings…";
+    container.replaceChildren(loading);
+    const settingsCurrent = () => isCurrent() && container.contains(loading);
+    const [channels, route] = await Promise.allSettled([api(channelPath), api(routePath)]);
+    if (!settingsCurrent()) return;
+    const channelLabels = { email: "Email", sms: "SMS", whatsapp: "WhatsApp", push: "Push notifications" };
+    const modes = { email: "Email", sms: "SMS", both: "Email and SMS" };
+    const preferences = channels.status === "fulfilled" ? channels.value.channels ?? channels.value : null;
+    container.innerHTML = `<h2>Notification settings</h2>
+      ${preferences ? `<div class="notification-channels">${Object.entries(channelLabels).filter(([key]) => typeof preferences[key] === "boolean").map(([key, title]) =>
+        `<label><input type="checkbox" data-notice-channel="${key}"${preferences[key] ? " checked" : ""}> <span>${title}</span></label>`).join("")}</div>
+        <p id="noticePreferencesStatus" class="message" role="status" hidden></p>`
+        : '<p>Notification preferences could not be loaded.</p>'}
+      <div id="depositAlertSettings"></div>`;
+    const currentControls = () => isCurrent() && container.contains(deposit);
+    const deposit = byId("depositAlertSettings");
+    for (const control of container.querySelectorAll("[data-notice-channel]")) {
+      control.addEventListener("change", async () => {
+        control.disabled = true;
+        const status = byId("noticePreferencesStatus");
+        try {
+          await api(channelPath, { method: "PUT", body: { channel: control.dataset.noticeChannel, enabled: control.checked } });
+          if (currentControls()) showMessage(status, "Notification preference saved.", "success");
+        } catch (error) {
+          if (currentControls()) {
+            control.checked = !control.checked;
+            showMessage(status, error.message, "error");
+          }
+        } finally {
+          if (currentControls()) control.disabled = false;
+        }
+      });
+    }
+    if (route.status !== "fulfilled") {
+      deposit.textContent = "Deposit alert settings could not be loaded.";
+      return;
+    }
+    function renderDeposit(settings, saved = false) {
+      const smsReady = settings.smsAvailable && settings.smsCreditBalance > 0;
+      const allowed = { email: settings.emailAvailable, sms: smsReady, both: settings.emailAvailable && smsReady };
+      deposit.innerHTML = `<form id="depositAlertForm" class="form-stack">
+        <h3>Deposit alerts</h3><p>Personal SMS credits: ${integer.format(settings.smsCreditBalance)}</p>
+        ${!settings.emailAvailable ? "<p>Add an email address to use email alerts.</p>" : ""}
+        ${!settings.smsAvailable ? "<p>Add a valid telephone number to use SMS alerts.</p>" : !smsReady ? "<p>Buy personal SMS credits to use SMS alerts.</p>" : ""}
+        <label><span>Send deposit alerts by</span><select name="mode" required>${Object.entries(modes).map(([mode, title]) =>
+          `<option value="${mode}"${settings.mode === mode ? " selected" : ""}${allowed[mode] ? "" : " disabled"}>${title}</option>`).join("")}</select></label>
+        <button type="submit" class="button primary"${Object.values(allowed).some(Boolean) ? "" : " disabled"}>Save deposit alerts</button>
+        <p class="message" id="depositAlertStatus" role="status" hidden></p></form>`;
+      const status = byId("depositAlertStatus");
+      if (saved) showMessage(status, "Deposit alert settings saved.", "success");
+      byId("depositAlertForm").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const mode = new FormData(event.currentTarget).get("mode");
+        if (!allowed[mode]) {
+          showMessage(status, "Choose an available delivery method.", "error");
+          return;
+        }
+        event.submitter.disabled = true;
+        try {
+          const result = await api(routePath, { method: "PUT", body: { mode } });
+          if (currentControls()) renderDeposit(result, true);
+        } catch (error) {
+          if (currentControls()) {
+            showMessage(status, error.message, "error");
+            event.submitter.disabled = false;
+          }
+        }
+      });
+    }
+    renderDeposit(route.value);
+  }
+
+  async function renderMemberSupport() {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const content = byId("workspaceContent");
+    const isCurrent = () => request === operationsRequest && state.currentView === "support" && state.session === session;
+    const options = (names, selected) => names.map((name) =>
+      `<option value="${name}"${name === selected ? " selected" : ""}>${label(name)}</option>`).join("");
+    content.innerHTML = `<div class="content-grid loan-grid">
+      <article class="content-card"><h2>New complaint</h2><form id="complaintForm" class="form-stack">
+        <label><span>Category</span><select name="category">${options(["service", "statement", "loan", "savings", "shares", "other"], "service")}</select></label>
+        <label><span>Subject</span><input name="subject" required maxlength="160"></label>
+        <label><span>Details</span><textarea class="support-details" name="description" rows="4" maxlength="2000"></textarea></label>
+        <label><span>Priority</span><select name="priority">${options(["low", "medium", "high", "urgent"], "medium")}</select></label>
+        <button class="button primary" type="submit">Submit complaint</button>
+        <p class="message" id="complaintStatus" role="status" hidden></p></form></article>
+      <article class="content-card"><h2>My complaints</h2><div id="complaintList" aria-live="polite"><p class="loading">Loading complaints…</p></div></article>
+    </div>`;
+    const list = byId("complaintList");
+    async function loadComplaints() {
+      try {
+        const rows = await api("/member-auth/complaints");
+        if (!isCurrent()) return;
+        list.innerHTML = rows.length ? rows.map((row) => {
+          const updates = (row.messages ?? []).filter((message) => message.visibility === "member_visible" && message.message);
+          return `<details class="meeting-card complaint-card"><summary><strong>${escapeHtml(row.subject)}</strong>
+            <span class="muted">${escapeHtml(label(row.status))} · ${escapeHtml(label(row.category))}</span></summary>
+            <p class="meeting-minutes">${escapeHtml(row.description ?? "")}</p>
+            ${updates.length ? `<h3>Updates</h3>${updates.map((message) => `<p class="meeting-minutes">${escapeHtml(message.message)}</p>`).join("")}` : ""}</details>`;
+        }).join("") : "<p>No complaints yet.</p>";
+      } catch (error) {
+        if (isCurrent()) list.textContent = error.message;
+      }
+    }
+    byId("complaintForm").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const body = Object.fromEntries([...new FormData(form)].map(([name, value]) => [name, value.trim()]));
+      const status = byId("complaintStatus");
+      if (!body.subject) {
+        showMessage(status, "Enter a subject.", "error");
+        return;
+      }
+      event.submitter.disabled = true;
+      showMessage(status, "");
+      try {
+        await api("/member-auth/mobile-complaints", { method: "POST", body });
+        if (isCurrent()) {
+          form.reset();
+          showMessage(status, "Complaint submitted to your SACCO.", "success");
+          await loadComplaints();
+        }
+      } catch (error) {
+        if (isCurrent()) showMessage(status, error.message, "error");
+      } finally {
+        if (isCurrent()) event.submitter.disabled = false;
+      }
+    });
+    await loadComplaints();
+  }
+
+  function renderMeetings() {
+    return state.kind === "member" ? renderMemberMeetings() : renderStaffMeetings();
+  }
+
+  function meetingMinutes(notes, emptyMessage) {
+    const lines = String(notes ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    if (!lines.length) return `<p class="muted">${escapeHtml(emptyMessage)}</p>`;
+    const attendance = [];
+    const items = [];
+    for (const line of lines) {
+      const text = line.replace(/^(?:\d+[.)]\s+|[-•]\s+)/, "");
+      if (/^(?:attendance|apologies)\s*:/i.test(text)) {
+        attendance.push(text);
+      } else {
+        const item = text.replace(/^minutes\s*:\s*/i, "");
+        if (item) items.push(item);
+      }
+    }
+    return `${attendance.map((line) => `<p class="meeting-attendance">${escapeHtml(line)}</p>`).join("")}
+      ${items.length ? `<ol class="meeting-minute-items">${items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ol>`
+        : '<p class="muted">No minute items recorded.</p>'}`;
+  }
+
+  const smsBasicAlphabet = new Set("@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà");
+  const smsExtensionAlphabet = new Set("\f^{}\\[~]|€");
+
+  function smsReminderLength(message) {
+    let used = 0;
+    for (const character of message) {
+      if (smsBasicAlphabet.has(character)) used++;
+      else if (smsExtensionAlphabet.has(character)) used += 2;
+      else return { used: message.length, limit: 70 };
+    }
+    return { used, limit: 160 };
+  }
+
+  async function renderStaffMeetings() {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const content = byId("workspaceContent");
+    const endpoint = "/governance-meetings";
+    const canManage = session.permissionIds?.includes("governance:manage");
+    const canScheduleReminders = cashRole("secretary") && session.permissionIds?.includes("notifications:sms-manage");
+    const canConfirm = ["chairperson", "vice chairperson", "vice-chairperson", "secretary", "treasurer"].some(cashRole);
+    const isCurrent = () => request === operationsRequest && state.currentView === "meetings" && state.session === session;
+    const timezone = "Africa/Kampala";
+    const displayDate = new Intl.DateTimeFormat("en-UG", { dateStyle: "medium", timeStyle: "short", timeZone: timezone });
+    const inputDate = new Intl.DateTimeFormat("sv-SE", { dateStyle: "short", timeStyle: "short", timeZone: timezone });
+    const meetingTypes = ["general", "agm", "board", "credit_committee", "audit_committee", "management"];
+    const statuses = ["scheduled", "completed", "cancelled"];
+    const meetingTypeName = (type) => type === "agm" ? "AGM" : label(type);
+    const options = (values, selected, name = label) => values.map((value) =>
+      `<option value="${escapeHtml(value)}"${value === selected ? " selected" : ""}>${escapeHtml(name(value))}</option>`).join("");
+    content.innerHTML = '<p class="loading">Loading meetings…</p>';
+    try {
+      const meetings = await api(endpoint);
+      if (!isCurrent()) return;
+      content.innerHTML = `<div id="meetingFeedback" class="message" role="status" hidden></div>
+        <div class="action-row">
+          ${canManage ? '<button id="newMeeting" class="button primary" type="button">New meeting</button>' : ""}
+          ${canScheduleReminders ? '<button id="scheduledMeetingMessages" class="button ghost" type="button">Scheduled messages</button>' : ""}
+        </div>
+        <div class="content-grid loan-grid staff-meeting-list">${meetings.map((meeting, index) => {
+          const scheduledAt = new Date(meeting.scheduledAt);
+          const minutesState = meeting.minutesState || "draft";
+          const editable = canManage && minutesState !== "submitted" && minutesState !== "published";
+          const canReview = minutesState === "submitted" && cashRole("chairperson") && session.user?.id !== meeting.minutesSubmittedBy;
+          const attendance = Object.values(meeting.attendance ?? {});
+          const attendanceSummary = ["present", "absent", "excused"].map((status) =>
+            `${attendance.filter((entry) => entry === status).length} ${status}`).join(" · ");
+          const minutesLabel = { draft: "Draft minutes", legacy: "Previously shared minutes",
+            submitted: "Minutes awaiting review", published: "Published minutes" }[minutesState];
+          return `<article class="content-card"><div class="card-heading"><h2>${escapeHtml(meeting.title)}</h2><span class="pill">${escapeHtml(label(meeting.status))}</span></div>
+            <p class="muted">${escapeHtml(meetingTypeName(meeting.meetingType))}${meeting.scheduledAt && !Number.isNaN(scheduledAt.getTime()) ? ` · ${displayDate.format(scheduledAt)}` : ""}</p>
+            <section class="meeting-resolutions" aria-label="Resolutions">
+              <h3>Resolutions</h3>
+              ${(meeting.resolutions ?? []).map((resolution, resolutionIndex) => {
+                const confirmations = resolution.confirmations ?? [];
+                const otherOfficial = session.user?.id !== resolution.createdByUserId;
+                const alreadyConfirmed = confirmations.some(({ userId }) => userId === session.user?.id);
+                const mayConfirm = canConfirm && otherOfficial && !alreadyConfirmed && resolution.decision?.trim() && resolution.updatedAt;
+                return `<article class="meeting-resolution">
+                  <h4>${escapeHtml(resolution.title)}</h4>
+                  <p class="meeting-minutes">${escapeHtml(resolution.decision)}</p>
+                  ${resolution.ownerName ? `<p class="muted">Responsible person · ${escapeHtml(resolution.ownerName)}${resolution.dueDate ? ` · Due ${date(resolution.dueDate)}` : ""}</p>` : ""}
+                  ${confirmations.length ? `<ul aria-label="Committee confirmations">${confirmations.map(({ name, confirmedAt }) =>
+                    `<li>${escapeHtml(name)} · ${escapeHtml(displayDate.format(new Date(confirmedAt)))}</li>`).join("")}</ul>` : '<p class="muted">Awaiting committee confirmation</p>'}
+                  ${mayConfirm ? `<button class="button ghost" type="button" data-confirm-meeting="${index}" data-confirm-resolution="${resolutionIndex}">Confirm resolution</button>` : ""}
+                </article>`;
+              }).join("") || '<p class="muted">No resolutions recorded.</p>'}
+            </section>
+            <details class="meeting-card meeting-notes">
+              <summary>Attendance and minutes</summary>
+              <p class="muted">${escapeHtml(minutesLabel)} · ${attendanceSummary}</p>
+              ${meetingMinutes(meeting.minutes, "No attendance or minutes recorded yet.")}
+              ${minutesState === "draft" && meeting.minutesReviewNote ? `<p class="meeting-minutes"><strong>Changes requested</strong><br>${escapeHtml(meeting.minutesReviewNote)}</p>` : ""}
+            </details>
+            <div class="action-row">
+              ${editable ? `<button class="button ghost" type="button" data-edit-meeting="${index}">Edit meeting</button>` : ""}
+              ${editable || attendance.length ? `<button class="button ghost" type="button" data-attendance="${index}">${editable ? "Record attendance" : "View attendance"}</button>` : ""}
+              ${editable && meeting.status === "completed" && scheduledAt.getTime() <= Date.now() && meeting.minutes?.trim() ? `<button class="button primary" type="button" data-submit-minutes="${index}">Submit minutes for review</button>` : ""}
+              ${canReview ? `<button class="button primary" type="button" data-review-minutes="${index}">Review minutes</button>` : ""}
+              ${canManage && minutesState !== "published" ? `<button class="button ghost" type="button" data-add-resolution="${index}">Add resolution</button>` : ""}
+              ${canScheduleReminders && meeting.status === "scheduled" && scheduledAt.getTime() > Date.now() ? `<button class="button ghost" type="button" data-meeting-reminder="${index}">Schedule reminder</button>` : ""}
+            </div></article>`;
+        }).join("")}</div>${meetings.length ? "" : '<p class="empty-state">No meetings have been recorded.</p>'}`;
+      async function editMeeting(meeting = null) {
+        const feedback = byId("meetingFeedback");
+        showMessage(feedback, "");
+        let members;
+        try {
+          members = await api("/members/names");
+        } catch (error) {
+          if (isCurrent()) showMessage(feedback, error.message, "error");
+          return;
+        }
+        if (!isCurrent()) return;
+        const names = new Map(members.map((member) => [member.id, member.name]));
+        if (meeting?.chairMemberId && !names.has(meeting.chairMemberId)) names.set(meeting.chairMemberId, "Current chairperson");
+        const time = meeting?.scheduledAt ? inputDate.format(new Date(meeting.scheduledAt)).replace(" ", "T") : "";
+        showAccountDialog(meeting ? "Edit meeting" : "New meeting", `
+          <label><span>Meeting title</span><input name="title" required maxlength="160" value="${escapeHtml(meeting?.title)}"></label>
+          <label><span>Meeting type</span><select name="meetingType">${options(meetingTypes, meeting?.meetingType || "general", meetingTypeName)}</select></label>
+          <label><span>Scheduled time (Kampala)</span><input name="scheduledAt" type="datetime-local" required value="${escapeHtml(time)}"></label>
+          <label><span>Meeting chairperson</span><select name="chairMemberId" required><option value="">Select a member</option>${options([...names.keys()], meeting?.chairMemberId, (id) => names.get(id))}</select></label>
+          <label><span>Status</span><select name="status" aria-describedby="meetingStatusHint">${options(statuses, meeting?.status || "scheduled")}</select></label>
+          <p id="meetingStatusHint" class="muted">You can mark a meeting completed once its scheduled time has arrived.</p>
+          <label><span>Attendance and minutes</span><textarea class="support-details" name="minutes" rows="7" aria-describedby="meetingMinutesHint">${escapeHtml(meeting?.minutes)}</textarea></label>
+          <p id="meetingMinutesHint" class="muted">Enter one minute item per line. The portal numbers them automatically. Start attendance or apology lines with “Attendance:” or “Apologies:”.</p>
+          <p class="muted">Approved minutes for general meetings and AGMs are visible to members. The attendance register is available to staff.</p>`,
+        "Save meeting", async (data, dialogCurrent) => {
+          if (!isCurrent()) return;
+          const body = Object.fromEntries(data);
+          body.title = body.title.trim();
+          if (!body.title) throw new Error("Enter a meeting title.");
+          body.scheduledAt = new Date(`${body.scheduledAt}+03:00`).toISOString();
+          if (body.status === "completed" && Date.parse(body.scheduledAt) > Date.now()) {
+            throw new Error("A meeting can be completed once its scheduled time has arrived.");
+          }
+          await api(meeting ? `${endpoint}/${encodeURIComponent(meeting.id)}` : endpoint, {
+            method: meeting ? "PATCH" : "POST", body
+          });
+          if (!dialogCurrent() || !isCurrent()) return;
+          byId("accountDialog").close();
+          await renderStaffMeetings();
+          if (state.session === session && state.currentView === "meetings" && byId("meetingFeedback")) {
+            showMessage(byId("meetingFeedback"), "Meeting saved.", "success");
+          }
+        });
+      }
+      byId("newMeeting")?.addEventListener("click", () => void editMeeting());
+      content.querySelectorAll("[data-edit-meeting]").forEach((button) => button.addEventListener("click", () =>
+        void editMeeting(meetings[Number(button.dataset.editMeeting)])));
+      async function saveMeetingRecord(path, body, dialogCurrent, message, method = "POST") {
+        if (!isCurrent()) return;
+        await api(path, { method, body });
+        if (!dialogCurrent() || !isCurrent()) return;
+        byId("accountDialog").close();
+        await renderStaffMeetings();
+        if (state.session === session && state.currentView === "meetings" && byId("meetingFeedback")) {
+          showMessage(byId("meetingFeedback"), message, "success");
+        }
+      }
+      content.querySelectorAll("[data-meeting-reminder]").forEach((button) => button.addEventListener("click", async () => {
+        const meeting = meetings[Number(button.dataset.meetingReminder)];
+        let members;
+        try {
+          members = await api("/members/names?activeOnly=true");
+        } catch (error) {
+          if (isCurrent()) showMessage(byId("meetingFeedback"), error.message, "error");
+          return;
+        }
+        if (!isCurrent()) return;
+        if (!members.length) {
+          showMessage(byId("meetingFeedback"), "There are no active members to remind.", "error");
+          return;
+        }
+        const townTime = displayDate.format(new Date(meeting.scheduledAt)).replace(/\s+/g, " ");
+        const memberNames = new Map(members.map(({ id, name }) => [id, name]));
+        const timeField = `<label><span>Send at (Kampala)</span><input name="sendAt" type="datetime-local" required></label>`;
+        showAccountDialog("Schedule meeting reminder", `
+          <label><span>Subject</span><input name="title" maxlength="160" required value="${escapeHtml(`Meeting reminder: ${meeting.title}`.slice(0, 160))}"></label>
+          <label><span>Message</span><textarea class="support-details" name="body" rows="4" required aria-describedby="reminderSmsCount">${escapeHtml(`Reminder: ${meeting.title} is scheduled for ${townTime} Kampala time.`)}</textarea></label>
+          <p id="reminderSmsCount" class="muted" role="status"></p>
+          <label><span>Delivery</span><select name="delivery"><option value="both">SMS and email</option><option value="sms">SMS only</option></select></label>
+          <label><span>Recipients</span><select name="memberId" size="5" multiple required aria-describedby="reminderAudienceHint">${options(members.map(({ id }) => id), "", (id) => memberNames.get(id))}</select></label>
+          <p id="reminderAudienceHint" class="muted">Select the active members to notify. Email is sent where an address is available. SMS uses the SACCO wallet.</p>
+          <div class="form-stack" id="reminderTimes">${timeField}</div>
+          <button class="button ghost" id="addReminderTime" type="button">Add another time</button>
+          <p class="muted">Choose a time at least one minute from now and before the meeting. If the meeting changes, cancel or replace its scheduled messages.</p>`,
+        "Schedule reminder", async (data, dialogCurrent) => {
+          const title = String(data.get("title") ?? "").trim();
+          const body = String(data.get("body") ?? "").trim();
+          const { used, limit } = smsReminderLength(body);
+          if (used > limit) throw new Error("Shorten the message to fit in one SMS.");
+          const memberIds = data.getAll("memberId");
+          const times = data.getAll("sendAt").map((value) => Date.parse(`${value}+03:00`));
+          if (!title || !body || !memberIds.length) throw new Error("Enter a subject, message, and recipients.");
+          const now = Date.now();
+          const meetingTime = Date.parse(meeting.scheduledAt);
+          if (!times.length || times.some((time) => !Number.isFinite(time) || time < now + 60000 || time >= meetingTime)) {
+            throw new Error("Choose sending times at least one minute from now and before the meeting.");
+          }
+          const scheduledAtList = [...new Set(times)].map((time) => new Date(time).toISOString());
+          await saveMeetingRecord("/notifications/messages/sms", {
+            title, body, memberIds, scheduledAtList, mode: "custom", sendEmail: data.get("delivery") === "both"
+          }, dialogCurrent, "Meeting reminder scheduled.");
+        });
+        const messageField = byId("accountDialog").querySelector('textarea[name="body"]');
+        const counter = byId("reminderSmsCount");
+        const updateCounter = () => {
+          const { used, limit } = smsReminderLength(messageField.value.trim());
+          const error = used > limit ? "Shorten the message to fit in one SMS." : "";
+          messageField.setCustomValidity(error);
+          counter.textContent = `${used} / ${limit} SMS units${error ? ` · ${error}` : " · one SMS"}`;
+        };
+        messageField.addEventListener("input", updateCounter);
+        updateCounter();
+        const addTime = byId("addReminderTime");
+        addTime.addEventListener("click", () => {
+          const times = byId("reminderTimes");
+          times.insertAdjacentHTML("beforeend", timeField);
+          times.lastElementChild.querySelector("input").focus();
+          addTime.disabled = times.childElementCount >= 50;
+        });
+      }));
+      byId("scheduledMeetingMessages")?.addEventListener("click", async () => {
+        let schedules;
+        try {
+          schedules = await api("/notifications/sms-schedules");
+        } catch (error) {
+          if (isCurrent()) showMessage(byId("meetingFeedback"), error.message, "error");
+          return;
+        }
+        if (!isCurrent()) return;
+        const pending = schedules.filter(({ status }) => status === "scheduled");
+        const description = (schedule) => `${schedule.title} · ${displayDate.format(new Date(schedule.scheduledAt))}`;
+        showAccountDialog("Scheduled messages", `
+          ${schedules.length ? `<div class="form-stack">${schedules.map((schedule) => `
+            <details class="meeting-card"><summary><strong>${escapeHtml(description(schedule))}</strong>
+              <span class="muted">${escapeHtml(label(schedule.status))} · ${schedule.emailEnabled ? "SMS and email" : "SMS"} · ${integer.format(schedule.estimatedCredits)} estimated SMS credits</span>
+            </summary><p class="meeting-minutes">${escapeHtml(schedule.body)}</p>
+            ${schedule.failureReason ? `<p>${escapeHtml(schedule.failureReason)}</p>` : ""}</details>`).join("")}</div>`
+            : '<p>No messages have been scheduled.</p>'}
+          ${pending.length ? `<label><span>Cancel a pending message</span><select name="scheduleId" required>
+            <option value="">Select a message</option>${pending.map((schedule) =>
+              `<option value="${escapeHtml(schedule.id)}">${escapeHtml(description(schedule))}</option>`).join("")}</select></label>` : ""}`,
+        pending.length ? "Cancel selected message" : "Done", async (data, dialogCurrent) => {
+          if (!pending.length) {
+            byId("accountDialog").close();
+            return;
+          }
+          await saveMeetingRecord(`/notifications/sms-schedules/${encodeURIComponent(data.get("scheduleId"))}/cancel`,
+            {}, dialogCurrent, "Scheduled message cancelled.", "PATCH");
+        });
+      });
+      content.querySelectorAll("[data-attendance]").forEach((button) => button.addEventListener("click", async () => {
+        const meeting = meetings[Number(button.dataset.attendance)];
+        const entries = meeting.attendance ?? {};
+        const editable = canManage && !["submitted", "published"].includes(meeting.minutesState);
+        let roster;
+        try {
+          roster = new Map((await api("/members/names")).map(({ id, name }) => [id, name]));
+        } catch (error) {
+          if (isCurrent()) showMessage(byId("meetingFeedback"), error.message, "error");
+          return;
+        }
+        if (!isCurrent()) return;
+        for (const id of Object.keys(entries)) if (!roster.has(id)) roster.set(id, id);
+        const rows = [...roster].filter(([id]) => editable || Object.hasOwn(entries, id));
+        showAccountDialog("Meeting attendance", rows.length ? rows.map(([id, name]) => editable
+          ? `<label><span>${escapeHtml(name)}</span><select name="${escapeHtml(id)}"><option value="">Unmarked</option>${options(["present", "absent", "excused"], entries[id])}</select></label>`
+          : `<p>${escapeHtml(name)} · ${escapeHtml(label(entries[id]))}</p>`).join("") : "<p>No attendance entries.</p>",
+        editable ? "Save attendance" : "Done", async (data, dialogCurrent) => {
+          if (!editable) {
+            byId("accountDialog").close();
+            return;
+          }
+          await saveMeetingRecord(`${endpoint}/${encodeURIComponent(meeting.id)}/attendance`,
+            { entries: Object.fromEntries([...data].filter(([, status]) => status)) }, dialogCurrent, "Attendance saved.", "PATCH");
+        });
+      }));
+      content.querySelectorAll("[data-submit-minutes]").forEach((button) => button.addEventListener("click", () => {
+        const meeting = meetings[Number(button.dataset.submitMinutes)];
+        showAccountDialog("Submit minutes for review", "<p>The Chairperson will review the minutes and attendance before publication.</p>",
+          "Submit minutes", (_, dialogCurrent) => saveMeetingRecord(
+            `${endpoint}/${encodeURIComponent(meeting.id)}/minutes/submit`, {}, dialogCurrent, "Minutes sent for review."));
+      }));
+      content.querySelectorAll("[data-review-minutes]").forEach((button) => button.addEventListener("click", () => {
+        const meeting = meetings[Number(button.dataset.reviewMinutes)];
+        showAccountDialog("Review minutes", `
+          ${meetingMinutes(meeting.minutes, "No minutes recorded.")}
+          <label><span>Decision</span><select name="decision" required><option value="">Select a decision</option><option value="publish">Approve and publish</option><option value="return">Return for changes</option></select></label>
+          <label><span>Review note</span><textarea class="support-details" name="note" maxlength="2000" aria-describedby="minutesReviewHint"></textarea></label>
+          <p id="minutesReviewHint" class="muted">Explain the changes needed when returning minutes. Published AGM and general meeting minutes are visible to members.</p>`,
+        "Save review", async (data, dialogCurrent) => {
+          const publish = data.get("decision") === "publish";
+          const note = String(data.get("note") ?? "").trim();
+          if (!publish && !note) throw new Error("Enter the changes required.");
+          await saveMeetingRecord(`${endpoint}/${encodeURIComponent(meeting.id)}/minutes/review`, { publish, note }, dialogCurrent,
+            publish ? "Minutes published." : "Minutes returned for changes.");
+        });
+      }));
+      content.querySelectorAll("[data-add-resolution]").forEach((button) => button.addEventListener("click", () => {
+        const meeting = meetings[Number(button.dataset.addResolution)];
+        showAccountDialog("Add resolution", `
+          <label><span>Resolution title</span><input name="title" maxlength="180" required></label>
+          <label><span>Decision</span><textarea class="support-details" name="decision" rows="5" required></textarea></label>
+          <label><span>Responsible person</span><input name="ownerName" maxlength="180" required></label>
+          <label><span>Due date (optional)</span><input name="dueDate" type="date"></label>`,
+        "Save resolution", async (data, dialogCurrent) => {
+          const body = Object.fromEntries(data);
+          for (const field of ["title", "decision", "ownerName"]) body[field] = body[field].trim();
+          if (!body.title || !body.decision || !body.ownerName) throw new Error("Enter a title, decision, and responsible person.");
+          await saveMeetingRecord(`${endpoint}/${encodeURIComponent(meeting.id)}/resolutions`,
+            { ...body, dueDate: body.dueDate || null }, dialogCurrent, "Resolution saved. Committee confirmation is pending.");
+        });
+      }));
+      content.querySelectorAll("[data-confirm-resolution]").forEach((button) => button.addEventListener("click", () => {
+        const meeting = meetings[Number(button.dataset.confirmMeeting)];
+        const resolution = meeting.resolutions[Number(button.dataset.confirmResolution)];
+        showAccountDialog("Confirm resolution", `
+          <p><strong>${escapeHtml(resolution.title)}</strong></p>
+          <p class="meeting-minutes">${escapeHtml(resolution.decision)}</p>
+          <p class="muted">Your name and the time will be recorded with this decision.</p>`,
+        "Confirm resolution", (_, dialogCurrent) => saveMeetingRecord(
+          `${endpoint}/${encodeURIComponent(meeting.id)}/resolutions/${encodeURIComponent(resolution.id)}/confirm`,
+          { reviewedAt: resolution.updatedAt }, dialogCurrent, "Your confirmation was recorded."));
+      }));
+    } catch (error) {
+      if (isCurrent()) content.textContent = error.message;
+    }
+  }
+
+  async function renderMemberMeetings() {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const content = byId("workspaceContent");
+    const isCurrent = () => request === operationsRequest && state.currentView === "meetings" && state.session === session;
+    const formatter = new Intl.DateTimeFormat("en-UG", { dateStyle: "full", timeZone: "Africa/Kampala" });
+    content.innerHTML = '<p class="loading">Loading meetings…</p>';
+    try {
+      const meetings = await api("/member-auth/governance-meetings");
+      if (!isCurrent()) return;
+      content.innerHTML = meetings.length ? `<div class="content-grid loan-grid">${meetings.map((meeting) => {
+        const scheduled = new Date(meeting.scheduledAt);
+        const type = meeting.meetingType === "agm" ? "AGM" : label(meeting.meetingType);
+        const date = meeting.scheduledAt && !Number.isNaN(scheduled.getTime()) ? formatter.format(scheduled) : "";
+        return `<details class="content-card meeting-card">
+          <summary><strong>${escapeHtml(meeting.title || "Meeting")}</strong><span class="muted">${escapeHtml([type, date].filter(Boolean).join(" · "))}</span></summary>
+          <h2>Minutes</h2>${meetingMinutes(meeting.minutes, "Minutes have not been published yet.")}
+        </details>`;
+      }).join("")}</div>` : '<p class="empty-state">No general meetings have been shared yet.</p>';
+    } catch (error) {
+      if (isCurrent()) content.textContent = error.message;
+    }
+  }
+
+  async function renderMemberInbox() {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const content = byId("workspaceContent");
+    const endpoint = "/member-auth/notifications";
+    const isCurrent = () => request === operationsRequest && state.currentView === "inbox" && state.session === session;
+    const formatter = new Intl.DateTimeFormat("en-UG", { dateStyle: "medium", timeStyle: "short", timeZone: "Africa/Kampala" });
+    content.innerHTML = '<p class="loading">Loading notices…</p>';
+    try {
+      const notices = await api(endpoint);
+      if (!isCurrent()) return;
+      let selected = null;
+      let unreadOnly = false;
+      let page = 0;
+      const marking = new Set();
+      const unread = (notice) => !notice.acknowledgedAt && !notice.readAt && !notice.acknowledged && !notice.read;
+      const bodyText = (notice) => notice.body ?? notice.message ?? "";
+      const when = (notice) => {
+        const created = new Date(notice.createdAt);
+        return notice.createdAt && !Number.isNaN(created.getTime()) ? formatter.format(created) : "";
+      };
+      content.innerHTML = `<section class="content-card inbox-shell" aria-label="Member notices">
+        <div class="inbox-list-pane">
+          <div class="inbox-toolbar">
+            <label><span>Search inbox</span><input id="noticeSearch" type="search" placeholder="Search subjects and messages"></label>
+            <div class="inbox-filters" role="group" aria-label="Filter notices">
+              <button class="button ghost" id="noticeAll" type="button" aria-pressed="true">All</button>
+              <button class="button ghost" id="noticeUnread" type="button" aria-pressed="false">Unread</button>
+              <span id="inboxUnread" role="status"></span>
+            </div>
+          </div>
+          <div id="noticeList" class="inbox-list"></div>
+          <div class="inbox-pages" hidden><button class="button ghost" id="noticePrevious" type="button">Previous</button>
+            <span id="noticePage" role="status"></span><button class="button ghost" id="noticeNext" type="button">Next</button></div>
+        </div>
+        <div id="noticeReader" class="inbox-reader"><p class="muted">Select a notice to read it.</p></div>
+      </section>`;
+      const shell = content.querySelector(".inbox-shell");
+      const reader = byId("noticeReader");
+      const search = byId("noticeSearch");
+      const list = byId("noticeList");
+      function renderList() {
+        const query = search.value.trim().toLowerCase();
+        const items = notices.map((notice, index) => ({ notice, index })).filter(({ notice }) =>
+          (!unreadOnly || unread(notice)) && `${notice.title ?? ""} ${bodyText(notice)}`.toLowerCase().includes(query));
+        const size = 20;
+        const pages = Math.max(1, Math.ceil(items.length / size));
+        page = Math.min(page, pages - 1);
+        byId("inboxUnread").textContent = `${notices.filter(unread).length} unread`;
+        byId("noticePrevious").disabled = page === 0;
+        byId("noticeNext").disabled = page + 1 === pages;
+        byId("noticePage").textContent = `Page ${page + 1} of ${pages}`;
+        byId("noticePage").parentElement.hidden = pages === 1;
+        list.innerHTML = items.length ? items.slice(page * size, (page + 1) * size).map(({ notice, index }) =>
+          `<button type="button" class="inbox-row${unread(notice) ? " is-unread" : ""}" data-notice-index="${index}"${selected === index ? ' aria-current="true"' : ""}>
+            <span class="inbox-row-subject">${unread(notice) ? '<span class="inbox-unread-dot" aria-label="Unread"></span>' : ""}${escapeHtml(notice.title || "Notice")}</span>
+            <small>${escapeHtml(when(notice))}</small>
+            <span class="inbox-preview">${escapeHtml(bodyText(notice))}</span>
+          </button>`).join("") : `<p class="empty-state">${notices.length ? "No matching notices." : "No notices yet."}</p>`;
+      }
+      function openNotice(index) {
+        selected = index;
+        const notice = notices[index];
+        shell.classList.add("reading");
+        reader.innerHTML = `<button class="button ghost inbox-back" id="noticeBack" type="button">Back to inbox</button>
+          <h2 tabindex="-1" id="noticeSubject">${escapeHtml(notice.title || "Notice")}</h2>
+          <p class="muted">${escapeHtml(when(notice))}</p>
+          <p class="inbox-message">${escapeHtml(bodyText(notice))}</p>
+          <p id="noticeReadError" class="message error" role="status" hidden></p>`;
+        byId("noticeBack").addEventListener("click", () => {
+          selected = null;
+          shell.classList.remove("reading");
+          reader.innerHTML = '<p class="muted">Select a notice to read it.</p>';
+          renderList();
+          (list.querySelector(`[data-notice-index="${index}"]`) || search).focus();
+        });
+        byId("noticeSubject").focus();
+        renderList();
+        void acknowledge(notice, index);
+      }
+      async function acknowledge(notice, index) {
+        if (!notice.id || !unread(notice) || marking.has(index)) return;
+        marking.add(index);
+        try {
+          await api(`${endpoint}/${encodeURIComponent(notice.id)}/acknowledge`, { method: "PATCH", body: {} });
+          if (isCurrent()) {
+            notice.read = true;
+            renderList();
+          }
+        } catch (error) {
+          if (isCurrent() && selected === index) showMessage(byId("noticeReadError"), error.message, "error");
+        } finally {
+          marking.delete(index);
+        }
+      }
+      list.addEventListener("click", (event) => {
+        const row = event.target.closest("[data-notice-index]");
+        if (row) openNotice(Number(row.dataset.noticeIndex));
+      });
+      search.addEventListener("input", () => { page = 0; renderList(); });
+      for (const button of [byId("noticeAll"), byId("noticeUnread")]) {
+        button.addEventListener("click", () => {
+          unreadOnly = button.id === "noticeUnread";
+          byId("noticeAll").setAttribute("aria-pressed", String(!unreadOnly));
+          byId("noticeUnread").setAttribute("aria-pressed", String(unreadOnly));
+          page = 0;
+          renderList();
+        });
+      }
+      byId("noticePrevious").addEventListener("click", () => { page--; renderList(); });
+      byId("noticeNext").addEventListener("click", () => { page++; renderList(); });
+      renderList();
+    } catch (error) {
+      if (isCurrent()) content.textContent = error.message;
+    }
+  }
+
+  async function renderMemberStatement(page = 0, full = false) {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const content = byId("workspaceContent");
+    const isCurrent = () => request === operationsRequest && state.currentView === "statement" && state.session === session;
+    content.innerHTML = '<p class="loading">Loading your statement…</p>';
+    try {
+      const result = await api(full ? "/member-auth/statement" : `/member-auth/statement?page=${page}&size=20`, { keepEnvelope: !full });
+      if (!isCurrent()) return false;
+      const rows = full ? result : result.data;
+      const layouts = { list: "Compact list", ledger: "Ledger table", monthly: "Monthly groups" };
+      const preference = `tereka-statement-layout:${session.tenant?.id ?? ""}:${session.member?.id ?? session.member?.membershipNo ?? ""}`;
+      let stored;
+      try { stored = localStorage.getItem(preference); } catch { /* default when storage is unavailable */ }
+      const selected = Object.hasOwn(layouts, stored) ? stored : "list";
+      content.innerHTML = `<article class="content-card cash-report">
+        <h2>${escapeHtml(identityDetails().context)} · Member statement</h2>
+        <p>${escapeHtml(session.member?.fullName)} · ${escapeHtml(session.member?.membershipNo)}</p>
+        ${!full ? `<label class="cash-date cash-controls"><span>Statement layout</span><select id="statementLayout">${Object.entries(layouts).map(([key, title]) =>
+          `<option value="${key}"${key === selected ? " selected" : ""}>${title}</option>`).join("")}</select></label>` : ""}
+        <div id="statementRows">${renderStatementRows(rows, full ? "ledger" : selected)}</div>
+        <div class="action-row cash-controls" id="statementActions"></div></article>`;
+      byId("statementLayout")?.addEventListener("change", (event) => {
+        const layout = event.currentTarget.value;
+        try { localStorage.setItem(preference, layout); } catch { /* layout still applies for this view */ }
+        byId("statementRows").innerHTML = renderStatementRows(rows, layout);
+      });
+      const actions = byId("statementActions");
+      const button = (label, action) => {
+        const control = document.createElement("button");
+        control.type = "button";
+        control.className = "button ghost";
+        control.textContent = label;
+        control.addEventListener("click", action);
+        actions.append(control);
+      };
+      if (!full && page > 0) button("Previous page", () => renderMemberStatement(page - 1));
+      if (!full && page + 1 < (result.page?.totalPages ?? 0)) button("Next page", () => renderMemberStatement(page + 1));
+      if (!full && rows.length) button("Print or save full statement", async () => {
+        if (await renderMemberStatement(page, true)) window.print();
+      });
+      if (full) button("Back to paged statement", () => renderMemberStatement(page));
+      return true;
+    } catch (error) {
+      if (isCurrent()) content.textContent = error.message;
+      return false;
+    }
+  }
+
+  const statementDate = new Intl.DateTimeFormat("en-UG", { dateStyle: "medium", timeZone: "Africa/Kampala" });
+  const statementMonth = new Intl.DateTimeFormat("en-UG", { month: "long", year: "numeric", timeZone: "Africa/Kampala" });
+
+  function renderStatementRows(rows, layout) {
+    if (!rows.length) return "<p>No transactions to display.</p>";
+    const entries = rows.map((line) => {
+      const status = line.status || "posted";
+      const pending = ["pending_approval", "pending", "submitted"].includes(status);
+      const posted = line.postedAt ? new Date(line.postedAt) : null;
+      const validDate = posted && !Number.isNaN(posted.getTime());
+      const amount = Number(line.credit) ? `+${money.format(line.credit)}` : Number(line.debit) ? `−${money.format(line.debit)}` : money.format(number(line.amount));
+      return {
+        ...line, status, pending, amount,
+        title: line.fundSource
+          ? [label(line.fundSource), line.productName || (line.type === "withdrawal" ? "Withdrawal" : "")].filter(Boolean).join(" · ")
+          : line.productName || label(line.type),
+        day: validDate ? statementDate.format(posted) : "—",
+        month: validDate ? statementMonth.format(posted) : "Undated transactions",
+        balance: status === "posted" ? money.format(line.runningBalance) : "—"
+      };
+    });
+    if (layout === "ledger") {
+      const cell = (value) => `<td>${escapeHtml(value)}</td>`;
+      return `<div class="table-wrap statement-ledger" role="region" aria-label="Statement ledger" tabindex="0"><table>
+        <thead><tr>${["Date", "Description", "Reference", "Channel", "Status", "Debit", "Credit", "Fee", "Running balance"].map((title) => `<th scope="col">${title}</th>`).join("")}</tr></thead>
+        <tbody>${entries.map((row) => `<tr>${cell(row.day)}${cell(row.title)}${cell(row.reference || "—")}${cell(label(row.channel))}
+          ${cell(row.pending ? `Reserved ${money.format(number(row.amount))}` : label(row.status))}
+          ${cell(!row.pending && Number(row.debit) ? money.format(row.debit) : "—")}
+          ${cell(!row.pending && Number(row.credit) ? money.format(row.credit) : "—")}
+          ${cell(Number(row.withdrawalFee) ? money.format(row.withdrawalFee) : "—")}${cell(row.balance)}</tr>`).join("")}</tbody></table></div>`;
+    }
+    const list = (items) => `<div class="statement-list">${items.map((row) => {
+      const detail = (title, value) => `<div class="detail-row"><dt>${title}</dt><dd>${escapeHtml(value)}</dd></div>`;
+      return `<details class="statement-entry"><summary><span><strong>${escapeHtml(row.title)}</strong><small>${escapeHtml(row.day)}</small></span>
+        <span class="statement-amount"><strong>${escapeHtml(row.pending ? money.format(number(row.amount)) : row.amount)}</strong>
+          <small>${row.pending ? "Reserved payout" : row.status === "posted" ? `Balance ${escapeHtml(row.balance)}` : escapeHtml(label(row.status))}</small></span></summary>
+        <dl class="detail-list loan-details">${detail("Reference", row.reference || "—")}${detail("Channel", label(row.channel))}
+          ${detail("Status", label(row.status))}${Number(row.withdrawalFee) ? detail("Withdrawal fee", money.format(row.withdrawalFee)) : ""}
+          ${row.status === "posted" ? detail("Running balance", row.balance) : ""}</dl></details>`;
+    }).join("")}</div>`;
+    if (layout === "list") return list(entries);
+    const months = new Map();
+    for (const row of entries) {
+      if (!months.has(row.month)) months.set(row.month, []);
+      months.get(row.month).push(row);
+    }
+    return `<p class="muted">Transactions are grouped by month on this page.</p>${[...months].map(([month, items], index) =>
+      `<details class="statement-month"${index === 0 ? " open" : ""}><summary>${escapeHtml(month)} · ${items.length} on this page</summary>${list(items)}</details>`).join("")}`;
+  }
+
+  async function renderLoanFollowUp() {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const content = byId("workspaceContent");
+    const isCurrent = () => request === operationsRequest && state.currentView === "loan-follow-up" && state.session === session;
+    const when = new Intl.DateTimeFormat("en-UG", { dateStyle: "medium", timeStyle: "short", timeZone: "Africa/Kampala" });
+    const field = (name, value) => `<div class="detail-row"><dt>${name}</dt><dd>${escapeHtml(value)}</dd></div>`;
+    content.innerHTML = `<article class="content-card">
+      <form id="receiptLookup" class="form-stack">
+        <label><span>Repayment receipt reference</span><input name="reference" required maxlength="96"></label>
+        <button type="submit" class="button primary">Search receipt</button>
+      </form><div id="receiptMatches" aria-live="polite"></div></article>
+      <label class="cash-date follow-up-filter"><span>Filter outstanding loans</span><select id="followUpFilter">
+        <option value="">All outstanding</option><option value="overdue">Overdue</option>
+        <option value="dueSoon">Due in 7 days</option><option value="partiallyPaid">Partially paid</option>
+      </select></label><div id="followUpRows" aria-live="polite"><p class="loading">Loading loans…</p></div>`;
+    const names = optionalApi("/members/names", []).then((rows) =>
+      new Map((Array.isArray(rows) ? rows : []).map((row) => [row.id, row.name]))).catch(() => new Map());
+    let receiptRequest = 0;
+    byId("receiptLookup").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const reference = String(new FormData(event.currentTarget).get("reference")).trim();
+      const lookup = ++receiptRequest;
+      const result = byId("receiptMatches");
+      const isLatest = () => isCurrent() && lookup === receiptRequest;
+      result.textContent = reference ? "Searching receipts…" : "Enter a receipt reference.";
+      if (!reference) return;
+      try {
+        const [matches, memberNames] = await Promise.all([api(`/loans/repayment-receipts?reference=${encodeURIComponent(reference)}`), names]);
+        if (!isLatest()) return;
+        result.innerHTML = matches.length ? matches.map((receipt) => {
+          const received = new Date(receipt.receivedAt);
+          return `<dl class="detail-list loan-details">${field("Receipt", receipt.reference)}
+          ${field("Member", memberNames.get(receipt.memberId) || receipt.memberId)}
+          ${field("Amount", money.format(receipt.amount))}${field("Channel", label(receipt.channel))}
+          ${field("Status", label(receipt.status))}${field("Received", receipt.receivedAt && !Number.isNaN(received.getTime()) ? when.format(received) : "—")}</dl>`;
+        }).join("") : "<p>No matching receipt in your scope.</p>";
+      } catch (error) {
+        if (isLatest()) result.textContent = error.message;
+      }
+    });
+    try {
+      const [rows, memberNames] = await Promise.all([api("/loans/follow-up"), names]);
+      if (!isCurrent()) return;
+      const filter = byId("followUpFilter");
+      const output = byId("followUpRows");
+      const update = () => {
+        const matches = rows.filter((row) => !filter.value || row[filter.value]);
+        output.innerHTML = matches.length ? `<div class="content-grid loan-grid">${matches.map(({ loan, overdue, dueSoon, partiallyPaid }) =>
+          `<article class="content-card"><h2>${escapeHtml(memberNames.get(loan.memberId) || loan.memberId)}</h2><p>${escapeHtml(loan.product)}</p>
+            <dl class="detail-list loan-details">${field("Outstanding balance", money.format(loan.balance))}
+            ${field("Next due", date(loan.nextDueDate))}${overdue ? field("Arrears", money.format(loan.arrearsAmount)) : ""}
+            ${dueSoon ? field("Status", "Due in 7 days") : ""}${partiallyPaid ? field("Paid to date", money.format(loan.repaymentTotal)) : ""}</dl></article>`
+        ).join("")}</div>` : '<p class="empty-state">No loans match this filter.</p>';
+      };
+      filter.addEventListener("change", update);
+      update();
+    } catch (error) {
+      if (isCurrent()) byId("followUpRows").textContent = error.message;
+    }
+  }
+
+  async function renderBulkWithdrawals() {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const content = byId("workspaceContent");
+    const isCurrent = () => request === operationsRequest && state.currentView === "bulk-withdrawals" && state.session === session;
+    const endpoint = "/financial-transactions/withdrawals";
+    content.innerHTML = '<p class="loading">Loading withdrawal balances…</p>';
+    try {
+      const rows = await api(`${endpoint}/preview`);
+      if (!isCurrent()) return;
+      const eligible = rows.filter((row) => Number(row.maximumWithdrawal) > 0);
+      const totals = ["maximumWithdrawal", "fee", "totalDebit"].map((field) =>
+        eligible.reduce((sum, row) => sum + Math.round(Number(row[field]) * 100), 0) / 100);
+      content.innerHTML = `<article class="content-card cash-report">
+        <h2>${escapeHtml(identityDetails().context)} withdrawal balance report</h2>
+        ${eligible.length ? '<div class="action-row cash-controls"><button id="singleWithdrawal" class="button ghost" type="button">Single withdrawal</button></div>' : ""}
+        <label class="cash-date cash-controls"><span>Report detail</span><select id="bulkReportDetail"><option value="totals">Savings, shares and welfare totals</option><option value="products">All products</option><option value="selected">Selected products</option></select></label>
+        <label id="bulkProductField" class="cash-date cash-controls" hidden><span>Products to include</span><select id="bulkProducts" multiple></select></label>
+        <div id="bulkReport"></div>
+        <div class="action-row cash-controls"><button id="bulkPrint" class="button ghost" type="button">Print or save PDF</button></div>
+        ${eligible.length ? `<form id="bulkWithdrawalForm" class="form-stack cash-controls">
+          <p>Submission includes every eligible member in the preview. The report options only change which balances are printed.</p>
+          <label><span>Signed authorization register reference</span><input name="authorizationReference" maxlength="128" required></label>
+          <label><span>Payment channel</span><select name="channel"><option value="cash">Cash</option><option value="bank">Bank</option></select></label>
+          <button class="button primary" type="submit">Submit ${eligible.length} withdrawals</button>
+        </form>` : '<p>No members have a positive available payout.</p>'}
+        <p id="bulkResult" role="status" class="message" hidden></p></article>`;
+      const products = new Map();
+      for (const row of rows) for (const product of row.products ?? []) products.set(product.code, product.name);
+      const productSelect = byId("bulkProducts");
+      for (const [code, name] of products) productSelect.add(new Option(name, code));
+      function updateReport() {
+        const mode = byId("bulkReportDetail").value;
+        byId("bulkProductField").hidden = mode !== "selected";
+        const chosen = new Set([...productSelect.selectedOptions].map((option) => option.value));
+        const cell = (name, value) => `<div class="detail-row"><dt>${escapeHtml(name)}</dt><dd>${money.format(value)}</dd></div>`;
+        byId("bulkReport").innerHTML = `<p>${rows.length} members · ${eligible.length} eligible for payout</p>
+          <dl class="detail-list loan-details">${cell("Total payout", totals[0])}${cell("Total fees", totals[1])}${cell("Total debit", totals[2])}</dl>
+          <div class="bulk-members">${rows.map((row) => `<section><h3>${escapeHtml(row.memberName)} · ${escapeHtml(row.membershipNo)}</h3>
+            <dl class="detail-list loan-details">${mode === "totals"
+              ? cell("Savings", row.savingsBalance) + cell("Shares", row.sharesBalance) + cell("Welfare", row.welfareBalance)
+              : (row.products ?? []).filter((product) => mode === "products" || chosen.has(product.code)).map((product) => cell(product.name, product.amount)).join("")}
+              ${cell("Maximum payout", row.maximumWithdrawal)}${cell("Fee", row.fee)}${cell("Total debit", row.totalDebit)}</dl></section>`).join("")}</div>`;
+      }
+      updateReport();
+      byId("bulkReportDetail").addEventListener("change", updateReport);
+      productSelect.addEventListener("change", updateReport);
+      byId("bulkPrint").addEventListener("click", () => window.print());
+      byId("singleWithdrawal")?.addEventListener("click", () => {
+        showAccountDialog("Single withdrawal", `
+          <label><span>Member and maximum payout</span><select name="memberId" required><option value="">Select a member</option>
+            ${eligible.map((row) => `<option value="${escapeHtml(row.memberId)}">${escapeHtml(row.memberName)} · ${money.format(row.maximumWithdrawal)}</option>`).join("")}</select></label>
+          <label><span>Amount (UGX)</span><input name="amount" type="number" min="0.01" step="0.01" required></label>
+          <label><span>Signed authorization reference</span><input name="authorizationReference" maxlength="120" required></label>
+          <label><span>Payment channel</span><select name="channel"><option value="cash">Cash</option><option value="bank">Bank</option></select></label>`,
+        "Review withdrawal", async (data, dialogCurrent) => {
+          const body = Object.fromEntries(data);
+          const selected = eligible.find(({ memberId }) => memberId === body.memberId);
+          if (!selected || Number(body.amount) > Number(selected.maximumWithdrawal)) throw new Error("The amount exceeds the available payout.");
+          body.authorizationReference = body.authorizationReference.trim();
+          if (!body.authorizationReference) throw new Error("Enter the signed authorization reference.");
+          const quote = await api(`${endpoint}/quote?amount=${encodeURIComponent(body.amount)}`);
+          if (!dialogCurrent() || !isCurrent()) return;
+          showAccountDialog("Confirm withdrawal submission", `
+            <p>${escapeHtml(selected.memberName)} · Payout ${money.format(number(body.amount))} · Fee ${money.format(number(quote.fee))}</p>
+            <p>The payout and fee will be deducted immediately.</p>`, "Post withdrawal", async (_, current) => {
+            await api("/financial-transactions", { method: "POST", body: { ...body, type: "withdrawal", expectedFee: quote.fee } });
+            if (!current() || !isCurrent()) return;
+            byId("accountDialog").close();
+            showMessage(byId("bulkResult"), "Withdrawal posted.", "success");
+          });
+        });
+      });
+      byId("bulkWithdrawalForm")?.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const fields = new FormData(form);
+        const authorizationReference = String(fields.get("authorizationReference")).trim();
+        const result = byId("bulkResult");
+        if (!authorizationReference) {
+          showMessage(result, "Enter the signed authorization register reference.", "error");
+          return;
+        }
+        if (!window.confirm(`Confirm all ${eligible.length} members signed. Payout: ${money.format(totals[0])}. Fees: ${money.format(totals[1])}. Total debit: ${money.format(totals[2])}. Post withdrawals now?`)) return;
+        event.submitter.disabled = true;
+        try {
+          await api(`${endpoint}/bulk`, { method: "POST", body: {
+            authorizationReference, channel: fields.get("channel"),
+            expectedAmounts: Object.fromEntries(eligible.map((row) => [row.memberId, row.maximumWithdrawal])),
+            expectedFees: Object.fromEntries(eligible.map((row) => [row.memberId, row.fee]))
+          } });
+          if (isCurrent()) {
+            form.remove();
+            showMessage(result, "Withdrawals posted. Refresh to load updated balances.", "success");
+          }
+        } catch (error) {
+          if (isCurrent()) {
+            showMessage(result, error.message, "error");
+            event.submitter.disabled = false;
+          }
+        }
+      });
+    } catch (error) {
+      if (isCurrent()) content.textContent = error.message;
+    }
+  }
+
+  function cashRole(role) {
+    return (state.session?.roleNames ?? []).some((name) => {
+      const normalized = String(name).trim().toLowerCase();
+      return normalized === role || normalized === `sacco ${role}`;
+    });
+  }
+
+  async function renderTreasurerRegister(message = "") {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const content = byId("workspaceContent");
+    const current = () => request === operationsRequest && state.currentView === "registers" && state.session === session;
+    const cashAllowed = session.permissionIds?.includes("accounting:view");
+    const transactionsAllowed = session.permissionIds?.includes("transactions:view");
+    const model = state.register ??= { mode: cashAllowed ? "cash" : "transactions", page: 0, filters: {} };
+    const cash = model.mode === "cash";
+    const canReverse = (row) => !cash && session.permissionIds?.includes("transactions:create")
+      && session.permissionIds?.includes("transactions:approve") && row.status === "posted"
+      && ["cash", "bank"].includes(row.channel) && !row.originalTransactionId && !row.reversalReference;
+    const { filters, page } = model;
+    const go = (mode, nextFilters = {}, nextPage = 0) => {
+      state.register = { mode, filters: nextFilters, page: nextPage };
+      void renderTreasurerRegister();
+    };
+    const pick = (value, labelText, selected) =>
+      `<option value="${escapeHtml(value)}"${value === selected ? " selected" : ""}>${escapeHtml(labelText)}</option>`;
+    const params = new URLSearchParams({ ...filters, page, size: 20 });
+    const route = cash ? "/treasury/cash-register" : "/treasury/transaction-register";
+    content.innerHTML = `<div class="action-row">
+      ${cashAllowed ? `<button id="registerCash" class="button ghost" type="button" aria-pressed="${cash}">Cash book</button>` : ""}
+      ${transactionsAllowed ? `<button id="registerTransactions" class="button ghost" type="button" aria-pressed="${!cash}">Transactions</button>` : ""}
+    </div><article class="content-card" id="registerContent"><p class="loading">Loading register…</p></article>`;
+    byId("registerCash")?.addEventListener("click", () => go("cash"));
+    byId("registerTransactions")?.addEventListener("click", () => go("transactions"));
+    const panel = byId("registerContent");
+    let result;
+    let products;
+    try {
+      [result, products] = await Promise.all([
+        api(`${route}?${params}`, { keepEnvelope: !cash }),
+        cash ? [] : optionalApi("/financial-products", [])
+      ]);
+      if (!current()) return;
+    } catch (error) {
+      if (current()) panel.textContent = error.message;
+      return;
+    }
+    const types = cash
+      ? new Map(["collection", "bank_withdrawal", "bank_deposit", "loan_disbursement", "expense", "member_payout", "transaction_reversal", "other"]
+          .map((code) => [code, label(code)]))
+      : new Map([["savings_deposit", "Savings"], ["share_purchase", "Shares"], ["welfare_contribution", "Welfare"],
+          ["withdrawal", "Withdrawal"], ["loan_repayment", "Loan repayment"]]);
+    for (const product of products) {
+      const code = product.ledgerCode?.toLowerCase();
+      if (code) types.set(({ savings: "savings_deposit", shares: "share_purchase" })[code] ?? `${code}_contribution`, product.name);
+    }
+    const register = cash ? result.register : result;
+    const totals = result.totals;
+    const displayAmount = new Intl.NumberFormat("en-UG", { style: "currency", currency: "UGX", maximumFractionDigits: 2 });
+    const renderTotal = (title, value) => `<div class="detail-row"><span>${title}</span><strong>${displayAmount.format(number(value))}</strong></div>`;
+    const channels = ["cash", "bank", "mobile_money", "payroll_deduction"];
+    const rows = register.data ?? [];
+    const formatDay = new Intl.DateTimeFormat("en-UG", { dateStyle: "medium", timeZone: "Africa/Kampala" });
+    const pageMeta = register.page ?? {};
+    panel.innerHTML = `<h2>${cash ? "Cash book" : "Transaction register"}</h2>
+      <div class="action-row"><button id="registerPdf" class="button ghost" type="button">Print or save PDF</button>
+      <button id="registerExcel" class="button ghost" type="button">Download Excel</button></div>
+      <form id="registerFilters" class="form-stack">
+        <div class="content-grid loan-grid">
+          <label><span>From date</span><input type="date" name="from" value="${escapeHtml(filters.from)}"></label>
+          <label><span>To date</span><input type="date" name="to" value="${escapeHtml(filters.to)}"></label>
+          <label><span>Member name or number</span><input name="member" maxlength="120" value="${escapeHtml(filters.member)}"></label>
+          <label><span>Reference</span><input name="search" maxlength="120" value="${escapeHtml(filters.search)}"></label>
+          <label><span>${cash ? "Cash purpose" : "Product or transaction type"}</span><select name="type">
+            ${pick("", "All", filters.type || "")}${[...types].map(([code, name]) => pick(code, name, filters.type)).join("")}</select></label>
+          ${cash ? `<label><span>Direction</span><select name="direction">
+            ${pick("", "All", filters.direction || "")}${pick("in", "Cash received", filters.direction)}${pick("out", "Cash paid out", filters.direction)}</select></label>`
+            : `<label><span>Channel</span><select name="channel">${pick("", "All", filters.channel || "")}
+              ${channels.map((code) => pick(code, label(code), filters.channel)).join("")}</select></label>`}
+        </div><div class="action-row"><button class="button primary" type="submit">Apply filters</button>
+          <button id="resetRegister" class="button ghost" type="button">Clear filters</button></div>
+        <p id="registerFilterFeedback" role="status" class="message" hidden></p>
+      </form>
+      ${cash && totals ? `<section aria-label="Cash totals for the period"><h3>Cash totals for the period</h3>
+        ${renderTotal("Opening cash", totals.opening)}${renderTotal("Cash received", totals.received)}
+        ${renderTotal("Cash paid out", totals.paidOut)}${renderTotal("Closing cash", totals.closing)}
+        <p class="muted">Totals cover the selected dates. The entry filters only change the list below.</p></section>` : ""}
+      <section aria-label="Register entries"><h3>Entries</h3>
+      <p id="registerActionFeedback" class="message" role="status" hidden></p>
+      ${rows.length ? rows.map((row) => `<div class="detail-row">
+        <span><strong>${escapeHtml(types.get(row.type) || label(row.type))}</strong><br>
+          ${cash ? date(row.date) : row.date ? formatDay.format(new Date(row.date)) : "—"}
+          ${row.reference ? ` · ${escapeHtml(row.reference)}` : ""}
+          ${row.memberName ? `<br>${escapeHtml(row.memberName)} · ${escapeHtml(row.membershipNo)}` : ""}
+          ${row.memberId && !document.querySelector('[data-view="member-audit"]').hidden
+            ? `<br><button class="button ghost" type="button" data-audit-member="${escapeHtml(row.memberId)}">View member audit</button>` : ""}
+          ${row.description ? `<br>${escapeHtml(row.description)}` : ""}
+          ${row.reversalReference ? `<br>Reversed by ${escapeHtml(row.reversalReference)}` : ""}
+          ${canReverse(row) ? `<br><button class="button ghost" type="button" data-reverse-entry="${escapeHtml(row.id)}">Reverse transaction</button>` : ""}
+        </span><span><strong>${cash ? (row.direction === "out" ? "−" : "+") : ""}${displayAmount.format(number(row.amount))}</strong>
+          ${cash ? "" : `<br>${escapeHtml(label(row.channel))} · ${escapeHtml(label(row.status))}${row.originalTransactionId ? " · Reversal" : ""}`}</span>
+      </div>`).join("") : empty("No entries match these filters.")}
+      </section>
+      <div class="action-row">
+        ${page > 0 ? '<button id="registerPrev" type="button" class="button ghost">Previous entries</button>' : ""}
+        ${page + 1 < (pageMeta.totalPages ?? 0) ? '<button id="registerNext" type="button" class="button ghost">Next entries</button>' : ""}
+        <span class="muted">${integer.format(pageMeta.totalElements ?? rows.length)} matching entries</span>
+      </div>`;
+    byId("registerFilters").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const inputs = Object.fromEntries([...new FormData(event.currentTarget)].filter(([, value]) => String(value).trim()));
+      if (inputs.from && inputs.to && inputs.from > inputs.to) {
+        showMessage(byId("registerFilterFeedback"), "The start date must be on or before the end date.", "error");
+        return;
+      }
+      go(model.mode, inputs);
+    });
+    byId("resetRegister").addEventListener("click", () => go(model.mode));
+    byId("registerPrev")?.addEventListener("click", () => go(model.mode, filters, page - 1));
+    byId("registerNext")?.addEventListener("click", () => go(model.mode, filters, page + 1));
+    showMessage(byId("registerActionFeedback"), message, "success");
+    const exportRegister = async (format) => {
+      const buttons = [byId("registerPdf"), byId("registerExcel")];
+      buttons.forEach((button) => { button.disabled = true; });
+      try {
+        const all = [];
+        for (let index = 0; current(); index++) {
+          const filtersForPage = new URLSearchParams({ ...filters, page: index, size: 20 });
+          const response = await api(`${route}?${filtersForPage}`, { keepEnvelope: !cash });
+          if (!current()) return;
+          const next = cash ? response.register : response;
+          all.push(...(next.data ?? []));
+          if (index + 1 >= (next.page?.totalPages ?? 1)) break;
+        }
+        if (!current()) return;
+        const title = cash ? "Cash book" : "Transaction register";
+        const summary = [
+          ["SACCO", identityDetails().context],
+          ["From", filters.from || "All dates"], ["To", filters.to || "All dates"],
+          ...Object.entries(filters).filter(([key]) => !["from", "to"].includes(key)).map(([key, value]) => [label(key), value]),
+          ["Matching entries", all.length],
+        ];
+        if (cash && totals) summary.push(["Cash totals cover the date range, regardless of entry filters."],
+          ["Opening cash (UGX)", number(totals.opening)], ["Cash received (UGX)", number(totals.received)],
+          ["Cash paid out (UGX)", number(totals.paidOut)], ["Closing cash (UGX)", number(totals.closing)]);
+        financeReport(format, title, summary,
+          ["Date", "Reference", "Type", "Member", "Direction or channel", "Status", "Amount (UGX)", "Description"],
+          all.map((row) => [row.date ? (cash ? row.date : formatDay.format(new Date(row.date))) : "",
+            row.reference, types.get(row.type) || label(row.type), [row.membershipNo, row.memberName].filter(Boolean).join(" · "),
+            label(row.direction || row.channel), row.status ? label(row.status) : "", number(row.amount), row.description]));
+      } catch (error) {
+        if (current()) showMessage(byId("registerActionFeedback"), error.message, "error");
+      } finally {
+        buttons.forEach((button) => { button.disabled = false; });
+      }
+    };
+    byId("registerPdf").addEventListener("click", () => void exportRegister("pdf"));
+    byId("registerExcel").addEventListener("click", () => void exportRegister("xlsx"));
+    const entriesById = new Map(rows.map((row) => [row.id, row]));
+    panel.querySelectorAll("[data-reverse-entry]").forEach((button) => button.addEventListener("click", () => {
+      const row = entriesById.get(button.dataset.reverseEntry);
+      showAccountDialog("Reverse transaction", `
+        <p><strong>${escapeHtml(row.reference)}</strong> · ${displayAmount.format(number(row.amount))} · ${escapeHtml(row.memberName || row.membershipNo || "")}</p>
+        <p>This posts a linked correcting entry and updates the member balance. The original stays in the register.</p>
+        <label><span>Reason for reversal</span><textarea name="reason" required minlength="8" maxlength="240" rows="3"></textarea></label>
+        <label><input type="checkbox" required> I confirm that this entry should be reversed.</label>`,
+      "Post reversal", async (data, dialogCurrent) => {
+        const reason = data.get("reason").trim();
+        if (reason.length < 8) throw new Error("Enter a reversal reason of at least eight characters.");
+        const result = await api(`/financial-transactions/${encodeURIComponent(row.id)}/reversal`, {
+          method: "POST", body: { reason },
+        });
+        if (!dialogCurrent() || !current()) return;
+        byId("accountDialog").close();
+        await renderTreasurerRegister(result.reference ? `Reversal posted · ${result.reference}` : "Reversal posted.");
+      });
+    }));
+    panel.querySelectorAll("[data-audit-member]").forEach((button) => {
+      button.addEventListener("click", () => {
+        state.auditMemberId = button.dataset.auditMember;
+        setView("member-audit");
+      });
+    });
+  }
+
+  async function renderMemberPayments() {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const current = () => request === operationsRequest && state.currentView === "payments" && state.session === session;
+    const content = byId("workspaceContent");
+    const path = "/integrations/mobile-money";
+    const networkNames = { mtn: "MTN", airtel: "Airtel" };
+    const amountFormat = new Intl.NumberFormat("en-UG", { style: "currency", currency: "UGX", maximumFractionDigits: 2 });
+    const statusDate = new Intl.DateTimeFormat("en-UG", { dateStyle: "medium", timeStyle: "short", timeZone: "Africa/Kampala" });
+    const awaitingProvider = (payment) => ["pending", "initiated", "pending_provider_callback"].includes(payment.status);
+    const canCheck = (payment) => awaitingProvider(payment) || ["paid_pending_callback", "pending_approval"].includes(payment.status);
+    const descriptions = {
+      pending_provider_callback: "Waiting for phone confirmation",
+      paid_pending_callback: "Provider confirmed · awaiting posting",
+      pending_approval: "Payment received · awaiting approval",
+      posted: "Posted to your account",
+    };
+    content.innerHTML = '<p class="loading">Loading mobile-money payments…</p>';
+    try {
+      const [options, payments] = await Promise.all([api(`${path}/payment-options`), api(`${path}/payment-requests`)]);
+      if (!current()) return;
+      const funds = options.funds ?? [];
+      const networks = (options.networks ?? []).filter((network) => Object.hasOwn(networkNames, network));
+      const loanData = networks.length ? await api("/member-auth/mobile-dashboard").catch(() => null) : null;
+      if (!current()) return;
+      const loans = (loanData?.loans ?? []).filter((loan) => loan.status === "active" && number(loan.balance) > 0);
+      const fundSources = [...new Set(funds.map(({ category }) => category).filter(Boolean))];
+      const choices = (items, name, selected = "") => items.map((value) =>
+        `<option value="${escapeHtml(value)}"${value === selected ? " selected" : ""}>${escapeHtml(name(value))}</option>`).join("");
+      const canPay = networks.length && (fundSources.length || loans.length);
+      content.innerHTML = `<div class="content-grid">
+        <article class="content-card"><h2>Make a payment</h2>
+          ${canPay ? `<form id="memberPaymentForm" class="form-stack">
+            <label><span>Mobile network</span><select name="provider" required><option value="">Select network</option>
+              ${choices(networks, (value) => networkNames[value])}</select></label>
+            <label><span>Mobile-money phone</span><input name="payerPhone" type="tel" autocomplete="tel" maxlength="28" required
+              value="${escapeHtml(session.member?.phone ?? "")}"></label>
+            <label><span>Pay toward</span><select name="category" required><option value="">Select fund source or loan repayment</option>
+              ${choices(fundSources, label)}${loans.length ? '<option value="loan_repayment">Loan repayment</option>' : ""}</select></label>
+            <label id="memberPaymentTarget" hidden><span id="memberPaymentTargetLabel">Fund product</span><select name="target" disabled></select></label>
+            <p id="memberPaymentLoanBalance" class="muted" hidden></p>
+            <label><span>Amount (UGX)</span><input name="amount" type="number" inputmode="decimal" min="0.01" step="0.01" required></label>
+            <p class="muted">Approve the payment prompt on your phone. Your mobile-money PIN stays on your phone.</p>
+            <button type="submit" class="button primary">Make payment</button>
+          </form>` : `<p class="muted">${networks.length ? "No fund products or active loans are available for payment." : "Mobile-money collections are unavailable for your account or SACCO."}</p>
+            <button type="button" class="button primary" disabled>Make payment</button>`}
+          ${networks.length && !loanData ? '<p class="muted">Loan balances are unavailable. Use Refresh to try again.</p>' : ""}
+          <p id="memberPaymentFeedback" class="message" role="status" hidden></p>
+        </article>
+        <article class="content-card" aria-label="Payment history"><h2>Payment history</h2><div id="memberPaymentHistory"></div></article>
+      </div>`;
+      const history = new Map(payments.map((payment) => [payment.id, payment]));
+      const feedback = byId("memberPaymentFeedback");
+      const historyPanel = byId("memberPaymentHistory");
+      const busy = new Set();
+      function showHistory(page = 0) {
+        const size = 15;
+        const rows = [...history.values()].sort((a, b) =>
+          String(b.requestedAt || b.createdAt || "").localeCompare(String(a.requestedAt || a.createdAt || "")));
+        historyPanel.innerHTML = rows.slice(page * size, (page + 1) * size).map((payment) => {
+          const date = new Date(payment.requestedAt || payment.createdAt || "");
+          const time = Number.isNaN(date.getTime()) ? "" : statusDate.format(date);
+          return `<div class="detail-row"><span><strong>${escapeHtml(funds.find((fund) => fund.purpose === payment.purpose)?.name || label(payment.purpose))}</strong>
+            <br>${escapeHtml([networkNames[payment.provider] || label(payment.provider), time, payment.externalReference].filter(Boolean).join(" · "))}</span>
+            <span><strong>${amountFormat.format(number(payment.amount))}</strong><br>
+            ${escapeHtml(descriptions[payment.status] || label(payment.status))}</span>
+            ${canCheck(payment) ? `<button class="button ghost" type="button" data-check-member-payment="${escapeHtml(payment.id)}"${busy.has(payment.id) ? " disabled" : ""}>Check status</button>` : ""}
+            </div>`;
+        }).join("") || empty("No mobile-money payments yet.");
+        const controls = document.createElement("div");
+        controls.className = "action-row";
+        for (const [caption, target, available] of [["Previous payments", page - 1, page > 0],
+          ["Next payments", page + 1, (page + 1) * size < rows.length]]) {
+          if (!available) continue;
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "button ghost";
+          button.textContent = caption;
+          button.addEventListener("click", () => showHistory(target));
+          controls.append(button);
+        }
+        historyPanel.append(controls);
+        historyPanel.querySelectorAll("[data-check-member-payment]").forEach((button) => button.addEventListener("click", async () => {
+          const id = button.dataset.checkMemberPayment;
+          if (busy.has(id)) return;
+          button.disabled = true;
+          showMessage(feedback, "");
+          try {
+            await checkStatus(id);
+          } catch (error) {
+            if (current()) showMessage(feedback, error.message, "error");
+          } finally {
+            if (current()) showHistory(page);
+          }
+        }));
+      }
+      async function checkStatus(id) {
+        if (busy.has(id)) return history.get(id);
+        busy.add(id);
+        try {
+          const payment = await api(`${path}/payment-requests/${encodeURIComponent(id)}/provider-status`);
+          if (current()) history.set(id, payment);
+          return payment;
+        } finally {
+          busy.delete(id);
+        }
+      }
+      async function poll(id, remaining = 40) {
+        if (!current() || !remaining || !awaitingProvider(history.get(id))) return;
+        const previous = history.get(id).status;
+        try { await checkStatus(id); } catch { /* A temporary provider error leaves the request pending. */ }
+        if (!current()) return;
+        if (history.get(id).status !== previous) showHistory();
+        if (awaitingProvider(history.get(id))) setTimeout(() => void poll(id, remaining - 1), 3000);
+      }
+      showHistory();
+      const form = byId("memberPaymentForm");
+      if (!form) return;
+      const fields = form.elements;
+      let attempt = null;
+      function updateTarget() {
+        const isLoan = fields.category.value === "loan_repayment";
+        const products = funds.filter(({ category }) => category === fields.category.value);
+        fields.target.innerHTML = '<option value="">Select an option</option>' + (isLoan
+          ? choices(loans.map(({ id }) => id), (id) => loans.find((loan) => loan.id === id).product || "Loan")
+          : choices(products.map(({ purpose }) => purpose), (purpose) => products.find((fund) => fund.purpose === purpose).name));
+        byId("memberPaymentTargetLabel").textContent = isLoan ? "Active loan" : "Fund product";
+        const selectedCategory = Boolean(fields.category.value);
+        byId("memberPaymentTarget").hidden = fields.target.disabled = !selectedCategory;
+        fields.target.required = selectedCategory;
+        updateLimit();
+      }
+      function updateLimit() {
+        const loan = fields.category.value === "loan_repayment" ? loans.find(({ id }) => id === fields.target.value) : null;
+        const share = fields.category.value === "shares" && !!fields.target.value;
+        const balance = byId("memberPaymentLoanBalance");
+        balance.hidden = !loan && !share;
+        balance.textContent = loan ? `Outstanding balance ${amountFormat.format(loan.balance)}` : share
+          ? (options.shareUnitPrice == null ? "The Chairperson must set the share price." : "One share per member per day.")
+          : "";
+        if (share || fields.amount.readOnly) fields.amount.value = share ? options.shareUnitPrice ?? "" : "";
+        fields.amount.readOnly = share;
+        if (loan) fields.amount.max = loan.balance;
+        else fields.amount.removeAttribute("max");
+      }
+      fields.category.addEventListener("change", updateTarget);
+      fields.target.addEventListener("change", updateLimit);
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const button = event.submitter;
+        if (button.disabled) return;
+        showMessage(feedback, "");
+        let phone = fields.payerPhone.value.replace(/[\s()-]/g, "");
+        if (/^0\d{9}$/.test(phone)) phone = `+256${phone.slice(1)}`;
+        if (/^256\d{9}$/.test(phone)) phone = `+${phone}`;
+        const provider = fields.provider.value;
+        const prefix = phone.slice(4, 6);
+        const isLoan = fields.category.value === "loan_repayment";
+        const loan = isLoan && loans.find(({ id }) => id === fields.target.value);
+        const product = !isLoan && funds.find(({ category, purpose }) => category === fields.category.value && purpose === fields.target.value);
+        const amount = fields.amount.value;
+        if (product?.category === "shares" && options.shareUnitPrice == null) {
+          return showMessage(feedback, "The Chairperson must set the share price.", "error");
+        }
+        if (!/^\+256\d{9}$/.test(phone)) return showMessage(feedback, "Enter a valid Ugandan mobile number.", "error");
+        if ((provider === "mtn" && ["70", "74", "75"].includes(prefix))
+            || (provider === "airtel" && ["76", "77", "78"].includes(prefix))) {
+          return showMessage(feedback, "This number appears to use a different network. Check the number and network.", "error");
+        }
+        if (!networks.includes(provider) || (!loan && !product) || !/^\d{1,16}(?:\.\d{1,2})?$/.test(amount) || number(amount) <= 0
+            || (loan && number(amount) > number(loan.balance))) {
+          return showMessage(feedback, "Check the network, payment destination, and amount.", "error");
+        }
+        const body = { provider, payerPhone: phone, amount, purpose: loan ? "loan_repayment" : product.purpose };
+        if (loan) body.loanId = loan.id;
+        const key = JSON.stringify(body);
+        setBusy(button, true, "Sending…");
+        try {
+          if (!attempt || attempt.key !== key) attempt = { key, reference: crypto.randomUUID() };
+          const payment = await api(`${path}/payment-requests`, {
+            method: "POST", body: { ...body, externalReference: attempt.reference },
+          });
+          if (!current()) return;
+          history.set(payment.id, payment);
+          showHistory();
+          fields.amount.value = "";
+          attempt = null;
+          const status = descriptions[payment.status] || label(payment.status);
+          showMessage(feedback, awaitingProvider(payment) ? "Payment request sent. Check your phone." : status,
+            awaitingProvider(payment) || payment.status === "posted" ? "success" : "");
+          if (awaitingProvider(payment)) setTimeout(() => void poll(payment.id), 3000);
+        } catch (error) {
+          if (current()) showMessage(feedback, error.code === "PAYMENT_REFERENCE_EXISTS"
+            ? "This request already exists. Refresh and check payment history before paying again." : error.message, "error");
+        } finally {
+          if (current()) setBusy(button, false, "Make payment");
+        }
+      });
+    } catch (error) {
+      if (current()) content.innerHTML = empty(error.message);
+    }
+  }
+
+  async function renderMemberAudit(search = "", searchPage = 0) {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const current = () => request === operationsRequest && state.currentView === "member-audit" && state.session === session;
+    const memberId = state.auditMemberId;
+    const content = byId("workspaceContent");
+    content.innerHTML = `<article class="content-card"><form id="auditSearch" class="action-row">
+      <label><span>Member name or number</span><input name="search" type="search" required maxlength="100" value="${escapeHtml(search)}"></label>
+      <button class="button primary" type="submit">Find member</button>
+      </form><div id="auditResults" aria-live="polite"></div></article>`;
+    byId("auditSearch").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const query = new FormData(event.currentTarget).get("search").trim();
+      if (!query) return;
+      state.auditMemberId = null;
+      void renderMemberAudit(query);
+    });
+    const panel = byId("auditResults");
+    if (!memberId && !search) return;
+    panel.textContent = "Loading…";
+    try {
+      if (!memberId) {
+        const params = new URLSearchParams({ search, page: searchPage, size: 20 });
+        const result = await api(`/members?${params}`, { keepEnvelope: true });
+        if (!current()) return;
+        panel.innerHTML = (result.data ?? []).map((member) => `<div class="detail-row">
+          <span>${escapeHtml(member.fullName)} · ${escapeHtml(member.membershipNo)}</span>
+          <button class="button ghost" type="button" data-select-member="${escapeHtml(member.id)}">Open audit</button></div>`).join("")
+          || empty("No matching members.");
+        for (const [caption, page, available] of [["Previous members", searchPage - 1, searchPage > 0],
+          ["Next members", searchPage + 1, searchPage + 1 < (result.page?.totalPages ?? 0)]]) {
+          if (!available) continue;
+          const button = document.createElement("button");
+          button.className = "button ghost";
+          button.textContent = caption;
+          button.addEventListener("click", () => void renderMemberAudit(search, page));
+          panel.append(button);
+        }
+        panel.querySelectorAll("[data-select-member]").forEach((button) => button.addEventListener("click", () => {
+          state.auditMemberId = button.dataset.selectMember;
+          void renderMemberAudit(search);
+        }));
+        return;
+      }
+      const path = `/members/${encodeURIComponent(memberId)}`;
+      const [statement, balances] = await Promise.all([api(`${path}/statement`), api(`${path}/fund-balances`)]);
+      if (current()) showMemberAudit(panel, statement, balances, `${path}/share-register`);
+    } catch (error) {
+      if (current()) panel.innerHTML = empty(error.message);
+    }
+  }
+
+  function showMemberAudit(panel, statement, balances, shareRegisterPath) {
+    const sources = ["savings", "shares", "welfare"];
+    const lines = [...(statement.lines ?? [])].reverse();
+    const movement = (line, source) => number(line[`${source}Movement`]);
+    const auditMoney = new Intl.NumberFormat("en-UG", { style: "currency", currency: "UGX", maximumFractionDigits: 2 });
+    const auditDate = new Intl.DateTimeFormat("en-UG", { day: "numeric", month: "short", year: "numeric", timeZone: "Africa/Kampala" });
+    const scale = 100;
+    const sum = (entries, source) => entries.reduce((total, line) => total + Math.round(movement(line, source) * scale), 0) / scale;
+    const amount = (value) => auditMoney.format(number(value));
+    const cell = (name, value) => `<div class="detail-row"><span>${escapeHtml(name)}</span><strong>${escapeHtml(value)}</strong></div>`;
+    const products = new Map(balances.map((fund) => [fund.fundCode, fund]));
+    for (const line of lines) {
+      if (line.fundCode && !products.has(line.fundCode)) products.set(line.fundCode, line);
+    }
+    const entriesFor = (source, code) => lines.filter((line) => movement(line, source) && (line.fundCode || "") === code);
+    const uncategorized = balances.filter((fund) => !sources.includes(fund.fundSource));
+    panel.innerHTML = `<h2>${escapeHtml(statement.memberName)} · ${escapeHtml(statement.membershipNo)}</h2>
+      <p class="muted">All posted history. Statement opening balances and product differences are calculated from recorded balances and posted movements. Confirm them against opening records before treating them as verified.</p>
+      <div class="content-grid">${sources.map((source) => {
+        const sourceProducts = [...products.values()].filter((fund) => fund.fundSource === source);
+        const other = lines.filter((line) => movement(line, source) && !sourceProducts.some((fund) => fund.fundCode === line.fundCode));
+        return `<section class="content-card"><h3>${label(source)}</h3>
+          ${cell("Statement opening balance", amount(statement.openingBalances?.[source]))}
+          ${cell("Net posted movement", amount(sum(lines, source)))}
+          ${cell("Closing balance", amount(statement.closingBalances?.[source]))}
+          ${source === "shares" ? '<button id="openAuditShareRegister" class="button ghost" type="button" aria-controls="auditShareRegister" aria-expanded="false">Open share register</button>' : ""}
+          ${sourceProducts.map((fund) => {
+            const posted = sum(entriesFor(source, fund.fundCode), source);
+            return `<details><summary>${escapeHtml(fund.fundName || fund.fundCode)} · ${fund.balance == null ? "Balance unavailable" : amount(fund.balance)}</summary>
+              ${cell("Net posted movement", amount(posted))}
+              ${fund.balance == null ? "" : cell("Balance less posted movement", amount(number(fund.balance) - posted))}
+              <button class="button ghost" type="button" data-audit-source="${source}" data-audit-product="${escapeHtml(fund.fundCode)}">Show posted entries</button></details>`;
+          }).join("")}
+          ${other.length ? `<p>Movements without a product in this fund source · ${amount(sum(other, source))}</p>
+            <button class="button ghost" type="button" data-audit-source="${source}">Show other movements</button>` : ""}</section>`;
+      }).join("")}
+      ${uncategorized.length ? `<section class="content-card"><h3>Unclassified product balances</h3>
+        ${uncategorized.map((fund) => cell(fund.fundName || fund.fundCode, amount(fund.balance))).join("")}</section>` : ""}
+      </div>
+      <section class="content-card" id="auditShareRegister" aria-label="Member share register" hidden></section>
+      <section><div class="action-row"><h3 id="auditEntriesHeading">Posted entries</h3>
+      <button id="auditAllEntries" class="button ghost" type="button">Show all entries</button></div>
+      <div id="auditEntries"></div></section>`;
+    function showEntries(rows, heading = "Posted entries", page = 0) {
+      byId("auditEntriesHeading").textContent = heading;
+      const list = byId("auditEntries");
+      list.innerHTML = rows.slice(page * 20, (page + 1) * 20).map((line) => `<div class="detail-row">
+        <span><strong>${escapeHtml(line.fundName || label(line.type))}</strong><br>${escapeHtml(line.reference)} ·
+        ${line.postedAt ? auditDate.format(new Date(line.postedAt)) : "—"}${line.originalTransactionId ? " · Reversal" : ""}</span>
+        <span>${sources.filter((source) => movement(line, source)).map((source) => `${label(source)} · ${amount(movement(line, source))}`).join("<br>")
+          || amount(line.amount)}</span></div>`).join("") || empty("No posted entries in this selection.");
+      for (const [caption, target, available] of [["Previous entries", page - 1, page > 0],
+        ["Next entries", page + 1, (page + 1) * 20 < rows.length]]) {
+        if (!available) continue;
+        const button = document.createElement("button");
+        button.className = "button ghost";
+        button.textContent = caption;
+        button.addEventListener("click", () => showEntries(rows, heading, target));
+        list.append(button);
+      }
+    }
+    byId("auditAllEntries").addEventListener("click", () => showEntries(lines));
+    const shareButton = byId("openAuditShareRegister");
+    const sharePanel = byId("auditShareRegister");
+    shareButton.addEventListener("click", () => {
+      const opening = sharePanel.hidden;
+      sharePanel.hidden = !opening;
+      shareButton.textContent = opening ? "Hide share register" : "Open share register";
+      shareButton.setAttribute("aria-expanded", String(opening));
+      if (opening && !sharePanel.hasChildNodes()) {
+        void renderShareRegister(sharePanel, { path: shareRegisterPath });
+      }
+      if (opening) sharePanel.scrollIntoView({ block: "nearest" });
+    });
+    panel.querySelectorAll("[data-audit-source]").forEach((button) => button.addEventListener("click", () => {
+      const { auditProduct: code, auditSource: source } = button.dataset;
+      const rows = code ? entriesFor(source, code) : lines.filter((line) =>
+        movement(line, source) && products.get(line.fundCode)?.fundSource !== source);
+      showEntries(rows, code ? `Posted entries · ${products.get(code).fundName || code}` : `Other ${source} movements`);
+    }));
+    showEntries(lines);
+  }
+
+  async function renderTreasurerAccounting(message = "") {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const content = byId("workspaceContent");
+    const current = () => request === operationsRequest && state.currentView === "accounting" && state.session === session;
+    const canPost = session.permissionIds?.includes("accounting:post");
+    content.innerHTML = '<p class="loading">Loading accounting…</p>';
+    const [expenses, reconciliation] = await Promise.all([
+      optionalApi("/expenses", null), optionalApi("/reconciliation", null)
+    ]);
+    if (!current()) return;
+    const entries = (rows, reference, detail) => rows.slice(0, 25).map((row) => `<div class="detail-row">
+      <span>${escapeHtml(reference(row))}<br>${escapeHtml(detail(row))}</span>
+      <strong>${money.format(number(row.amount))}</strong></div>`).join("") || empty("No entries.");
+    content.innerHTML = `
+      <div id="treasurerAccountingFeedback" class="message" role="status" hidden></div>
+      ${canPost ? '<div class="action-row"><button id="recordExpense" class="button primary" type="button">Record expense</button><button id="recordBankCash" class="button ghost" type="button">Record cash transfer with bank</button><button id="recordStatementLine" class="button ghost" type="button">Add statement entry</button></div>' : ""}
+      <div class="content-grid">
+        <article class="content-card"><h2>Recent expenses</h2>${expenses ? entries(expenses, (row) => row.reference, (row) =>
+          `${row.description ?? ""} · ${date(row.expenseDate)} · ${label(row.status)}`) : empty("Expenses unavailable.")}</article>
+        <article class="content-card wide" id="reconciliationPanel" aria-label="Reconciliation"></article>
+      </div>`;
+    renderReconciliation(byId("reconciliationPanel"), reconciliation);
+    const feedback = byId("treasurerAccountingFeedback");
+    showMessage(feedback, message, "success");
+    const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Africa/Kampala" });
+    const amountField = '<label><span>Amount (UGX)</span><input name="amount" type="number" min="0.01" step="0.01" required></label>';
+    const description = '<label><span>Description (optional)</span><input name="description" maxlength="500"></label>';
+    const dateInput = (name) => `<label><span>Date on the receipt or statement</span><input name="${name}" type="date" value="${today}" max="${today}" required></label>`;
+    const bookChannels = '<option value="bank">Bank</option><option value="mobile_money">Mobile money</option><option value="payroll_deduction">Payroll deduction</option>';
+    const channels = (cash) => `<label><span>Channel</span><select name="channel">${cash ? '<option value="cash">Cash</option>' : ""}${bookChannels}</select></label>`;
+    const open = (title, fields, path, savedMessage, signed = false) => showAccountDialog(title, fields, "Save record", async (data, dialogCurrent) => {
+      const body = Object.fromEntries([...data].map(([key, value]) => [key, value.trim()]));
+      const pattern = signed ? /^-?\d{1,16}(?:\.\d{1,2})?$/ : /^\d{1,16}(?:\.\d{1,2})?$/;
+      if (!pattern.test(body.amount) || Number(body.amount) === 0) {
+        throw new Error(signed ? "Enter a nonzero amount with up to two decimal places." : "Enter a positive amount with up to two decimal places.");
+      }
+      if (!(body.reference || body.externalReference)) throw new Error("Enter the receipt or statement reference.");
+      await api(path, { method: "POST", body });
+      if (!dialogCurrent() || !current()) return;
+      byId("accountDialog").close();
+      await renderTreasurerAccounting(savedMessage);
+    });
+    byId("recordBankCash")?.addEventListener("click", () => open("Record cash transfer with bank", `
+      <label><span>Direction</span><select name="purpose"><option value="bank_withdrawal">Bank to cash on hand</option>
+      <option value="bank_deposit">Cash on hand to bank</option></select></label>
+      ${amountField}<label><span>Bank reference</span><input name="reference" maxlength="96" required></label>
+      ${dateInput("entryDate")}${description}`, "/treasury/cash-entries", "Cash-book transfer recorded."));
+    byId("recordStatementLine")?.addEventListener("click", () => open("Add statement entry", `
+      ${channels(false)}<label><span>Signed statement amount (UGX)</span><input name="amount" type="number" step="0.01" required></label>
+      <label><span>Statement reference</span><input name="externalReference" maxlength="120" required></label>
+      ${dateInput("statementDate")}${description}`, "/statement-lines", "Statement entry recorded.", true));
+    byId("recordExpense")?.addEventListener("click", async () => {
+      try {
+        const [accounts, suppliers] = await Promise.all([api("/chart-of-accounts"), optionalApi("/suppliers", [])]);
+        if (!current()) return;
+        const options = (rows, key) => rows.map((row) => `<option value="${escapeHtml(row[key])}">${escapeHtml(row.name)}</option>`).join("");
+        open("Record expense", `
+          <label><span>Expense account</span><select name="accountCode" required><option value="">Select an account</option>
+          ${options(accounts.filter((account) => account.type === "expense"), "code")}</select></label>
+          <label><span>Supplier (optional)</span><select name="supplierId"><option value="">No supplier</option>
+          ${options(suppliers.filter((supplier) => supplier.status === "active"), "id")}</select></label>
+          ${channels(true)}${amountField}<label><span>Expense receipt reference</span><input name="reference" maxlength="96" required></label>
+          ${dateInput("expenseDate")}${description}`, "/expenses", "Expense recorded.");
+      } catch (error) {
+        if (current()) showMessage(feedback, error.message, "error");
+      }
+    });
+  }
+
+  function financeReport(format, title, summary, columns, rows) {
+    const name = title.toLowerCase().replaceAll(" ", "-");
+    if (format === "pdf") {
+      const frame = document.createElement("iframe");
+      frame.title = title;
+      frame.style.cssText = "position:fixed;width:0;height:0;border:0";
+      const line = (cells, tag) => `<tr>${cells.map((cell) => `<${tag}>${escapeHtml(cell)}</${tag}>`).join("")}</tr>`;
+      frame.srcdoc = `<!doctype html><html lang="en"><meta charset="utf-8"><title>${escapeHtml(title)}</title>
+        <link rel="stylesheet" href="/portal/portal.css?v=20261207-10">
+        <body class="finance-print"><header><p>Tereka Online · Treasury</p><h1>${escapeHtml(title)}</h1></header>
+        <dl>${summary.map(([key, value]) => `<dt><strong>${escapeHtml(key)}</strong></dt><dd>${escapeHtml(value)}</dd>`).join("")}</dl>
+        <table><thead>${line(columns, "th")}</thead><tbody>${rows.map((row) => line(row, "td")).join("")}</tbody></table></body></html>`;
+      frame.addEventListener("load", () => {
+        frame.contentWindow.addEventListener("afterprint", () => frame.remove(), { once: true });
+        frame.contentWindow.focus();
+        frame.contentWindow.print();
+      }, { once: true });
+      document.body.append(frame);
+      return;
+    }
+    const workbook = financeWorkbook(title, summary, columns, rows);
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(workbook);
+    link.download = `${name}.xlsx`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  }
+
+  function financeWorkbook(title, summary, columns, rows) {
+    const workbookType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    const sheetNs = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    const relNs = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const rels = (type, target) => `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${relNs}/${type}" Target="${target}"/></Relationships>`;
+    const xml = (value) => escapeHtml(String(value ?? "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ""));
+    const headerRow = summary.length + 3;
+    const lastColumn = String.fromCharCode(64 + columns.length);
+    const sheetRows = [[title], ...summary, [], columns, ...rows].map((row, index) => {
+      const style = index === 0 || index === headerRow - 1 ? 1 : 0;
+      return `<row${style ? ' ht="25" customHeight="1"' : ""}>${row.map((cell) => typeof cell === "number" && Number.isFinite(cell)
+        ? `<c s="2"><v>${cell}</v></c>` : `<c s="${style}" t="inlineStr"><is><t xml:space="preserve">${xml(cell)}</t></is></c>`).join("")}</row>`;
+    }).join("");
+    const files = {
+      "[Content_Types].xml": `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${workbookType}.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`,
+      "_rels/.rels": rels("officeDocument", "xl/workbook.xml"),
+      "xl/workbook.xml": `<workbook xmlns="${sheetNs}" xmlns:r="${relNs}"><sheets><sheet name="Report" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlnm.Print_Titles" localSheetId="0">Report!$${headerRow}:$${headerRow}</definedName></definedNames></workbook>`,
+      "xl/_rels/workbook.xml.rels": rels("worksheet", "worksheets/sheet1.xml").replace("</Relationships>", `<Relationship Id="rId2" Type="${relNs}/styles" Target="styles.xml"/></Relationships>`),
+      "xl/styles.xml": `<styleSheet xmlns="${sheetNs}">
+        <fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts>
+        <fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF164E3B"/><bgColor indexed="64"/></patternFill></fill></fills>
+        <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+        <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+        <cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+        <xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
+        <xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>
+        <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`,
+      "xl/worksheets/sheet1.xml": `<worksheet xmlns="${sheetNs}"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
+        <cols>${columns.map((column, index) => `<col min="${index + 1}" max="${index + 1}" width="${/description|exception/i.test(column) ? 44 : 24}" customWidth="1"/>`).join("")}</cols>
+        <sheetData>${sheetRows}</sheetData><mergeCells count="1"><mergeCell ref="A1:${lastColumn}1"/></mergeCells>
+        <pageMargins left="0.35" right="0.35" top="0.45" bottom="0.45" header="0.2" footer="0.2"/>
+        <pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>
+        <headerFooter><oddFooter>&amp;RPage &amp;P of &amp;N</oddFooter></headerFooter></worksheet>`,
+    };
+    const encoder = new TextEncoder();
+    const parts = [], directory = [];
+    let offset = 0, directorySize = 0;
+    for (const [path, content] of Object.entries(files)) {
+      const filename = encoder.encode(path);
+      const data = encoder.encode(content);
+      let crc = 0xffffffff;
+      for (const byte of data) {
+        crc ^= byte;
+        for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+      }
+      const local = new DataView(new ArrayBuffer(30));
+      const central = new DataView(new ArrayBuffer(46));
+      local.setUint32(0, 0x04034b50, true);
+      local.setUint16(4, 20, true);
+      local.setUint16(12, 33, true);
+      local.setUint32(14, crc ^ 0xffffffff, true);
+      local.setUint32(18, data.length, true);
+      local.setUint32(22, data.length, true);
+      local.setUint16(26, filename.length, true);
+      central.setUint32(0, 0x02014b50, true);
+      central.setUint16(4, 20, true);
+      new Uint8Array(central.buffer).set(new Uint8Array(local.buffer, 4, 26), 6);
+      central.setUint32(42, offset, true);
+      parts.push(local.buffer, filename, data);
+      directory.push(central.buffer, filename);
+      offset += local.byteLength + filename.length + data.length;
+      directorySize += central.byteLength + filename.length;
+    }
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true);
+    end.setUint16(8, Object.keys(files).length, true);
+    end.setUint16(10, Object.keys(files).length, true);
+    end.setUint32(12, directorySize, true);
+    end.setUint32(16, offset, true);
+    return new Blob([...parts, ...directory, end.buffer], { type: workbookType });
+  }
+
+  function renderReconciliation(panel, report) {
+    const heading = "<h2>Reconciliation</h2>";
+    if (!report?.summary) {
+      panel.innerHTML = heading + empty("Reconciliation is unavailable for this account. Use Refresh to try again.");
+      return;
+    }
+    const matched = report.matches ?? [];
+    const statements = report.unmatchedStatementLines ?? [];
+    const ledger = report.unmatchedLedgerLines ?? [];
+    const index = (rows, reference) => {
+      const groups = new Map();
+      for (const row of rows) {
+        const key = JSON.stringify([row.tenantId, row.accountCode, reference(row)]);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(row);
+      }
+      return (row, ref) => groups.get(JSON.stringify([row.tenantId, row.accountCode, ref])) ?? [];
+    };
+    const statementIndex = index([...statements, ...matched.map(({ statementLine }) => statementLine)], (row) => row.externalReference);
+    const ledgerIndex = index([...ledger, ...matched.map(({ ledgerLine }) => ledgerLine)], (row) => row.reference);
+    const amount = new Intl.NumberFormat("en-UG", { style: "currency", currency: "UGX", maximumFractionDigits: 2 });
+    const signedAmount = (row) => amount.format(number(row.amount));
+    const issues = (row, reference, sameSide, otherSide, missing) => {
+      if (!reference) return "Missing reference";
+      const peers = sameSide(row, reference);
+      const candidates = otherSide(row, reference);
+      const mismatch = candidates.length && !candidates.some((candidate) => number(candidate.amount) === number(row.amount));
+      const reasons = [
+        peers.filter((peer) => number(peer.amount) === number(row.amount)).length > 1 ? "Possible duplicate" : "",
+        mismatch ? "Amount differs from the entry with this reference" : "",
+        !candidates.length ? missing : "",
+      ].filter(Boolean);
+      return reasons.join(" · ") || "Matching entry already paired. Check for repeated references.";
+    };
+    const views = {
+      exceptions: [
+        ...statements.map((row) => ({ statement: row, issue: issues(row, row.externalReference, statementIndex, ledgerIndex, "No ledger entry with this reference") })),
+        ...ledger.map((row) => ({ ledger: row, issue: issues(row, row.reference, ledgerIndex, statementIndex, "No statement entry with this reference") })),
+      ],
+      matched: matched.map(({ statementLine, ledgerLine }) => ({ statement: statementLine, ledger: ledgerLine })),
+    };
+    const { summary } = report;
+    const total = (title, count, value) => `<div class="detail-row"><span>${title}</span>
+      <strong>${integer.format(count)} · ${amount.format(number(value))}</strong></div>`;
+    panel.innerHTML = heading + `<p class="muted">Totals across all dates</p><div class="detail-list">
+      ${total("Matched pairs", summary.matched, summary.matchedAmount)}
+      ${total("Unmatched statement lines", summary.unmatchedStatementLines, summary.unmatchedStatementAmount)}
+      ${total("Unmatched ledger entries", summary.unmatchedLedgerLines, summary.unmatchedLedgerAmount)}
+      </div><form id="reconciliationFilters" class="action-row">
+        <label><span>Reconciliation view</span><select name="view" aria-label="Reconciliation view"><option value="exceptions">Exceptions to review</option>
+          <option value="matched">Matched pairs</option></select></label>
+        <label><span>Reference or description</span><input type="search" name="search" maxlength="100"></label>
+        <label><span>Reconciliation from date</span><input type="date" name="from"></label>
+        <label><span>Reconciliation to date</span><input type="date" name="to"></label>
+        <button class="button ghost" type="submit">Apply reconciliation filters</button>
+      </form><p id="reconciliationFilterStatus" class="message" role="status" hidden></p>
+      <div class="action-row"><button id="reconciliationPdf" class="button ghost" type="button">Print or save PDF</button>
+      <button id="reconciliationExcel" class="button ghost" type="button">Download Excel</button></div>
+      <div id="reconciliationEntries" aria-live="polite"></div>`;
+    const form = byId("reconciliationFilters");
+    const list = byId("reconciliationEntries");
+    const postedDate = new Intl.DateTimeFormat("en-UG", { day: "numeric", month: "short", year: "numeric", timeZone: "Africa/Kampala" });
+    const describe = (title, row, ref, day, details) => `<div class="detail-row">
+      <span><strong>${title} · ${escapeHtml(ref || "No reference")}</strong><br>
+      ${[day, details, row.description].filter(Boolean).map(escapeHtml).join(" · ")}</span>
+      <strong>${signedAmount(row)}</strong></div>`;
+    const isoDay = new Intl.DateTimeFormat("sv-SE", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "Africa/Kampala" });
+    const entryDay = ({ statement, ledger }) => statement?.statementDate
+      || (ledger?.postedAt ? isoDay.format(new Date(ledger.postedAt)) : "");
+    let selected;
+    function applyFilters() {
+      const data = new FormData(form);
+      const query = data.get("search").trim().toLowerCase();
+      const from = data.get("from"), to = data.get("to"), view = data.get("view");
+      const feedback = byId("reconciliationFilterStatus");
+      if (from && to && from > to) {
+        showMessage(feedback, "The start date must be on or before the end date.", "error");
+        return;
+      }
+      showMessage(feedback, "");
+      const rows = views[view].filter(({ statement, ledger, issue }) =>
+        [statement?.externalReference, statement?.description, statement?.channel, ledger?.reference,
+          ledger?.description, ledger?.accountName, issue].some((value) => String(value ?? "").toLowerCase().includes(query)))
+        .filter((entry) => {
+          if (!from && !to) return true;
+          const day = entryDay(entry);
+          return day && (!from || day >= from) && (!to || day <= to);
+        });
+      const value = rows.reduce((sum, row) => sum + Math.round(Math.abs(number((row.statement || row.ledger).amount)) * 100), 0) / 100;
+      selected = { rows, value, from, to, query, view };
+      showPage();
+    }
+    function showPage(page = 0) {
+      const { rows, value } = selected;
+      const size = 20;
+      list.innerHTML = rows.slice(page * size, (page + 1) * size).map(({ statement, ledger, issue }) => `<section class="meeting-card">
+        ${issue ? `<p><strong>${escapeHtml(issue)}</strong></p>` : ""}
+        ${statement ? describe("Statement", statement, statement.externalReference, date(statement.statementDate),
+          statement.collectionAccount || label(statement.channel)) : ""}
+        ${ledger ? describe("Ledger", ledger, ledger.reference, ledger.postedAt ? postedDate.format(new Date(ledger.postedAt)) : "",
+          ledger.accountName || ledger.accountCode) : ""}
+        </section>`).join("") || empty("No reconciliation entries match this view.");
+      const controls = document.createElement("div");
+      controls.className = "action-row";
+      controls.textContent = `${integer.format(rows.length)} matching reconciliation entries · ${amount.format(value)}`;
+      for (const [title, target, available] of [["Previous reconciliation entries", page - 1, page > 0],
+        ["Next reconciliation entries", page + 1, (page + 1) * size < rows.length]]) {
+        if (!available) continue;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "button ghost";
+        button.textContent = title;
+        button.addEventListener("click", () => showPage(target));
+        controls.append(button);
+      }
+      list.append(controls);
+    }
+    function exportReconciliation(format) {
+      const { rows, value, from, to, query, view } = selected;
+      financeReport(format, view === "matched" ? "Reconciliation matches" : "Reconciliation exceptions",
+        [["SACCO", identityDetails().context], ["From", from || "All dates"], ["To", to || "All dates"],
+          ["Reference or description", query], ["Matching entries", rows.length], ["Matching amount (UGX)", value]],
+        ["Date", "Statement reference", "Statement amount (UGX)", "Ledger reference", "Ledger amount (UGX)", "Exception", "Description"],
+        rows.map((entry) => [entryDay(entry), entry.statement?.externalReference, entry.statement ? number(entry.statement.amount) : "",
+          entry.ledger?.reference, entry.ledger ? number(entry.ledger.amount) : "", entry.issue,
+          [entry.statement?.description, entry.ledger?.description].filter(Boolean).join(" · ")]));
+    }
+    form.addEventListener("submit", (event) => { event.preventDefault(); applyFilters(); });
+    form.elements.view.addEventListener("change", applyFilters);
+    byId("reconciliationPdf").addEventListener("click", () => exportReconciliation("pdf"));
+    byId("reconciliationExcel").addEventListener("click", () => exportReconciliation("xlsx"));
+    applyFilters();
+  }
+
+  async function renderTreasurerCollections(message = "") {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const content = byId("workspaceContent");
+    const isCurrent = () => request === operationsRequest && state.currentView === "collections" && state.session === session;
+    const paymentPath = "/integrations/mobile-money";
+    const canReadCashBook = session.permissionIds?.includes("accounting:view");
+    content.innerHTML = '<p class="loading">Loading collections…</p>';
+    try {
+      const [options, cashBook, payments] = await Promise.all([
+        optionalApi(`${paymentPath}/staff-collections/options`, { networks: [], funds: [] }),
+        canReadCashBook ? optionalApi("/treasury/cash-entries", null) : null,
+        canReadCashBook ? optionalApi(`${paymentPath}/payment-requests`, []) : []
+      ]);
+      if (!isCurrent()) return;
+      content.innerHTML = `
+        <div id="collectionFeedback" class="message" role="status" hidden></div>
+        <article class="content-card">
+          <h2>Receive a member payment</h2>
+          <div class="action-row">
+            <button class="button primary" type="button" data-collect="deposit">Receive cash deposit</button>
+            <button class="button ghost" type="button" data-collect="split">Split cash deposit</button>
+            <button class="button ghost" type="button" data-collect="repayment">Receive cash loan repayment</button>
+            <button class="button ghost" type="button" data-collect="mobile"${options.networks.length ? "" : " disabled"}>Request mobile money</button>
+          </div>
+          ${options.networks.length ? '<p class="muted">The member authorizes the mobile-money prompt on their phone.</p>'
+            : '<p class="muted">Mobile money requires verified collection settings for this SACCO.</p>'}
+        </article>
+        ${cashBook ? `<article class="content-card"><h2>Cash book</h2><div class="detail-list">
+          <div class="detail-row"><span>Cash on hand</span><strong>${money.format(number(cashBook.cashOnHand))}</strong></div>
+          <div class="detail-row"><span>Cash received</span><strong>${money.format(number(cashBook.totalIn))}</strong>
+            <button type="button" class="button ghost" data-cash-drill="in">View cash received</button></div>
+          <div class="detail-row"><span>Cash paid out</span><strong>${money.format(number(cashBook.totalOut))}</strong>
+            <button type="button" class="button ghost" data-cash-drill="out">View cash paid out</button></div>
+        </div><details class="meeting-card"><summary>Recent cash entries</summary>
+          ${(cashBook.entries ?? []).slice(0, 20).map((entry) => `<div class="detail-row">
+            <span>${escapeHtml(entry.reference || label(entry.purpose))} · ${date(entry.entryDate)}</span>
+            <strong>${entry.direction === "out" ? "−" : "+"}${money.format(number(entry.amount))}</strong></div>`).join("") || empty("No cash entries yet.")}
+        </details></article>` : ""}
+        ${canReadCashBook ? `<article class="content-card"><h2>Recent mobile-money requests</h2>
+          ${payments.length ? payments.slice(0, 20).map((payment, index) => `<div class="detail-row">
+            <span>${escapeHtml(payment.externalReference)}<br>${escapeHtml(label(payment.purpose))}</span>
+            <span><strong>${money.format(number(payment.amount))}</strong><br>${escapeHtml(label(payment.status))}</span>
+            ${["pending_provider_callback", "paid_pending_callback"].includes(payment.status)
+              ? `<button class="button ghost" type="button" data-refresh-collection="${index}">Check status</button>` : ""}
+          </div>`).join("") : empty("No mobile-money requests yet.")}</article>` : ""}`;
+      const feedback = byId("collectionFeedback");
+      showMessage(feedback, message, "success");
+      content.querySelectorAll("[data-cash-drill]").forEach((button) => button.addEventListener("click", () => {
+        state.register = { mode: "cash", page: 0, filters: { direction: button.dataset.cashDrill } };
+        setView("registers");
+      }));
+      content.querySelectorAll("[data-refresh-collection]").forEach((button) => button.addEventListener("click", async () => {
+        const payment = payments[Number(button.dataset.refreshCollection)];
+        button.disabled = true;
+        try {
+          const updated = await api(`${paymentPath}/payment-requests/${encodeURIComponent(payment.id)}/provider-status`);
+          if (isCurrent()) await renderTreasurerCollections(`${payment.externalReference} · ${label(updated.status)}`);
+        } catch (error) {
+          if (isCurrent()) showMessage(feedback, error.message, "error");
+        } finally {
+          button.disabled = false;
+        }
+      }));
+      content.querySelectorAll("[data-collect]").forEach((button) => button.addEventListener("click", async () => {
+        const mode = button.dataset.collect;
+        if (mode === "split") {
+          openSplitCashDeposit(isCurrent);
+          return;
+        }
+        const mobile = mode === "mobile";
+        try {
+          const [members, products, sharePrice] = await Promise.all([
+            api("/members/names?activeOnly=true"),
+            mode === "deposit" ? api("/financial-products") : [],
+            mode === "deposit" ? api("/financial-transactions/share-price").catch(() => null) : null
+          ]);
+          if (!isCurrent()) return;
+          const contributionTypes = { savings: "savings_deposit", shares: "share_purchase", welfare: "welfare_contribution" };
+          const funds = mobile ? options.funds : products.filter((product) => product.status === "active" && product.ledgerCode)
+            .map((product) => {
+              const code = product.ledgerCode.toLowerCase();
+              return { name: product.name, purpose: contributionTypes[code] ?? `${code}_contribution`, category: product.productType };
+            });
+          const unitPrice = mobile ? options.shareUnitPrice : sharePrice?.unitPrice;
+          const selectOptions = (rows) => rows.map(([value, name]) =>
+            `<option value="${escapeHtml(value)}">${escapeHtml(name)}</option>`).join("");
+          const reference = `SC-${Array.from(crypto.getRandomValues(new Uint8Array(16)),
+            (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+          const action = mobile ? "Request mobile money" : mode === "deposit" ? "Receive cash deposit" : "Receive cash loan repayment";
+          showAccountDialog(action, `
+            <label><span>Member</span><select name="memberId" required><option value="">Select a member</option>
+            ${selectOptions(members.map(({ id, name }) => [id, name]))}</select></label>
+            ${mode !== "repayment" ? `<label><span>Payment for</span><select name="purpose" required><option value="">Select a product</option>
+              ${selectOptions(funds.map(({ purpose, name }) => [purpose, name]))}
+              ${mobile ? '<option value="loan_repayment">Loan repayment</option>' : ""}</select></label>` : ""}
+            <label id="collectionLoanField" hidden><span>Loan and outstanding balance</span><select name="loanId"></select></label>
+            <label><span>Amount (UGX)</span><input name="amount" type="number" min="0.01" step="0.01" required></label>
+            ${mobile ? `<label><span>Network</span><select name="network" required>${selectOptions(options.networks.map((network) => [network, network === "mtn" ? "MTN" : "Airtel"]))}</select></label>
+              <label><span>Mobile-money phone</span><input name="phone" type="tel" required></label>`
+              : `<label><span>${mode === "repayment" ? "Receipt reference" : "Narration (optional)"}</span>
+                 <input name="${mode === "repayment" ? "reference" : "narration"}"${mode === "repayment" ? " required" : ""}></label>
+                 <p class="muted">Record cash after you have received it.</p>`}`,
+          mobile ? "Send payment prompt" : "Post cash receipt", async (data, dialogCurrent) => {
+            const body = Object.fromEntries(data);
+            const purpose = mode === "repayment" ? "loan_repayment" : body.purpose;
+            const amount = body.amount;
+            if (funds.find((fund) => fund.purpose === purpose)?.category === "shares" && unitPrice == null) {
+              throw new Error("The Chairperson must set the share price.");
+            }
+            if (!/^\d{1,16}(?:\.\d{1,2})?$/.test(amount) || Number(amount) <= 0) throw new Error("Enter a positive amount with up to two decimal places.");
+            let result;
+            if (mobile) {
+              result = await api(`${paymentPath}/staff-collections`, { method: "POST", body: {
+                memberId: body.memberId, purpose, loanId: body.loanId || null, amount,
+                network: body.network, phone: body.phone.trim(), reference
+              } });
+            } else if (purpose === "loan_repayment") {
+              result = await api(`/loans/${encodeURIComponent(body.loanId)}/repayments`, { method: "POST", body: {
+                amount, channel: "cash", reference: body.reference.trim()
+              } });
+            } else {
+              result = await api("/financial-transactions", { method: "POST", body: {
+                memberId: body.memberId, type: purpose, amount, channel: "cash", narration: body.narration.trim()
+              } });
+            }
+            if (!dialogCurrent() || !isCurrent()) return;
+            byId("accountDialog").close();
+            const receipt = result.externalReference || result.reference;
+            const outcome = mobile ? "Mobile-money request created" : result.status === "posted" ? "Cash receipt posted" : "Cash payment recorded";
+            await renderTreasurerCollections(`${outcome}${receipt ? ` · ${receipt}` : ""}`);
+          });
+          const dialog = byId("accountDialog");
+          const memberField = dialog.querySelector('[name="memberId"]');
+          const purposeField = dialog.querySelector('[name="purpose"]');
+          const amountField = dialog.querySelector('[name="amount"]');
+          const loanField = byId("collectionLoanField");
+          const loanSelect = loanField.querySelector("select");
+          let loanRequest = 0;
+          const loadLoans = async () => {
+            const current = ++loanRequest;
+            const forLoan = mode === "repayment" || purposeField?.value === "loan_repayment";
+            loanField.hidden = !forLoan;
+            loanSelect.required = forLoan;
+            loanSelect.disabled = !forLoan;
+            loanSelect.innerHTML = '<option value="">Select a member to load loans</option>';
+            if (!forLoan || !memberField.value) return;
+            loanSelect.innerHTML = '<option value="">Loading loans…</option>';
+            const memberId = memberField.value;
+            try {
+              const result = await api(`/loans?search=${encodeURIComponent(memberId)}`);
+              if (current !== loanRequest || !loanSelect.isConnected) return;
+              const loans = result.filter((loan) => loan.memberId === memberId && loan.status === "active" && number(loan.balance) > 0);
+              loanSelect.innerHTML = `<option value="">${loans.length ? "Select an outstanding loan" : "No outstanding loans"}</option>
+                ${selectOptions(loans.map((loan) => [loan.id, `${loan.product} · ${money.format(number(loan.balance))} remaining`]))}`;
+            } catch (error) {
+              if (current === loanRequest && loanSelect.isConnected) loanSelect.innerHTML = `<option value="">${escapeHtml(error.message)}</option>`;
+            }
+          };
+          memberField.addEventListener("change", loadLoans);
+          purposeField?.addEventListener("change", () => {
+            const isShare = funds.find((fund) => fund.purpose === purposeField.value)?.category === "shares";
+            if (isShare || amountField.readOnly) amountField.value = isShare ? unitPrice ?? "" : "";
+            amountField.readOnly = isShare;
+            void loadLoans();
+          });
+          void loadLoans();
+        } catch (error) {
+          if (isCurrent()) showMessage(feedback, error.message, "error");
+        }
+      }));
+    } catch (error) {
+      if (isCurrent()) content.textContent = error.message;
+    }
+  }
+
+  function openSplitCashDeposit(isCurrent) {
+    const path = "/financial-transactions/split-cash-deposits";
+    let memberId = "";
+    let quote = null;
+    let searchRevision = 0;
+    const reference = `SPLIT-${Array.from(crypto.getRandomValues(new Uint8Array(12)),
+      (byte) => byte.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
+    showAccountDialog("Split cash deposit", `
+      <label><span>Search member by name or number</span><input type="search" name="search" maxlength="100"></label>
+      <button class="button ghost compact" type="button" data-find-split-member>Find member</button>
+      <div data-split-member-list aria-live="polite"></div>
+      <p data-split-member-selection class="muted">Select a member</p>
+      <label><span>Cash received (UGX)</span><input name="amount" type="number" min=".01" step=".01" required></label>
+      <label class="check"><input name="includeShare" type="checkbox"> Include shares if the annual policy allows a choice</label>
+      <div data-split-quote aria-live="polite"></div>`, "Preview allocation", async (data, dialogCurrent) => {
+      if (!memberId) throw new Error("Select a member first.");
+      const body = { memberId, amount: data.get("amount"), includeShare: data.has("includeShare") };
+      if (!quote) {
+        const shown = await api(`${path}/quote`, { method: "POST", body });
+        if (!dialogCurrent() || !isCurrent() || body.memberId !== memberId || body.amount !== form.elements.amount.value
+            || body.includeShare !== form.elements.includeShare.checked) return;
+        quote = shown;
+        const status = {
+          included: "This deposit includes one share.",
+          daily_limit_reached: "The member already bought or reserved a share today. The full deposit goes to the remainder products.",
+          optional_not_selected: "No share is included in this deposit.",
+        };
+        const slots = shown.shareSlots ?? [];
+        const schedule = slots.length
+          ? `${integer.format(slots.length)} shares at ${money.format(shown.sharePrice)} each · ${date(slots[0].date)} to ${date(slots.at(-1).date)}.`
+          : "No share fits the available slots. The full amount goes to Savings.";
+        preview.innerHTML = `<p>${escapeHtml(shown.shareStatus === "prepaid" ? schedule : status[shown.shareStatus])}</p><dl class="detail-list">
+          ${slots.length ? `<div class="detail-row"><dt>Shares funded</dt><dd>${money.format(slots.length * shown.sharePrice)}</dd></div>` : ""}
+          ${shown.allocations.map((line) => `<div class="detail-row"><dt>${escapeHtml(line.name)}</dt><dd>${money.format(line.amount)}</dd></div>`).join("")}</dl>`;
+        submit.textContent = "Post split cash deposit";
+        return;
+      }
+      const result = await api(path, { method: "POST", body: { ...body, reference, quoteToken: quote.quoteToken } })
+        .catch((error) => { if (error.code === "SPLIT_QUOTE_CHANGED") invalidate(); throw error; });
+      if (!dialogCurrent() || !isCurrent()) return;
+      byId("accountDialog").close();
+      await renderTreasurerCollections(`Split cash deposit posted · ${result.reference}`);
+    });
+    const form = byId("accountDialog").querySelector("form");
+    const preview = form.querySelector("[data-split-quote]");
+    const submit = form.querySelector('[type="submit"]');
+    const list = form.querySelector("[data-split-member-list]");
+    const selection = form.querySelector("[data-split-member-selection]");
+    function invalidate() {
+      quote = null;
+      preview.replaceChildren();
+      submit.textContent = "Preview allocation";
+    }
+    form.elements.amount.addEventListener("input", invalidate);
+    form.elements.includeShare.addEventListener("change", invalidate);
+    form.querySelector("[data-find-split-member]").addEventListener("click", async () => {
+      const search = form.elements.search.value.trim();
+      if (!search) return;
+      const request = ++searchRevision;
+      list.textContent = "Searching…";
+      try {
+        const result = await api(`/members?${new URLSearchParams({ search, page: 0, size: 15 })}`, { keepEnvelope: true });
+        if (!form.isConnected || request !== searchRevision || !isCurrent()) return;
+        const members = (result.data ?? []).filter((member) => member.status === "active");
+        list.innerHTML = members.map((member, index) => `<button class="button ghost compact" type="button" data-split-member="${index}">
+          ${escapeHtml(member.fullName)} · ${escapeHtml(member.membershipNo)}</button>`).join("") || empty("No matching active members.");
+        list.querySelectorAll("[data-split-member]").forEach((button) => button.addEventListener("click", () => {
+          const member = members[Number(button.dataset.splitMember)];
+          memberId = member.id;
+          selection.textContent = `${member.fullName} · ${member.membershipNo}`;
+          list.replaceChildren();
+          invalidate();
+        }));
+      } catch (error) {
+        if (form.isConnected && request === searchRevision && isCurrent()) list.innerHTML = empty(error.message);
+      }
+    });
+    form.elements.search.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      form.querySelector("[data-find-split-member]").click();
+    });
+  }
+
+  async function renderCashClosing() {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const content = byId("workspaceContent");
+    const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Africa/Kampala" });
+    const day = byId("closingDate")?.value || today;
+    const isCurrent = () => request === operationsRequest && state.currentView === "cash-closing" && state.session === session;
+    const endpoint = "/treasury/daily-closing";
+    content.innerHTML = `<article class="content-card cash-report">
+      <label class="cash-date"><span>Closing date</span><input id="closingDate" type="date" required max="${today}" value="${escapeHtml(day)}"></label>
+      <div id="closingReport" aria-live="polite"><p class="loading">Loading…</p></div></article>`;
+    byId("closingDate").addEventListener("change", renderCashClosing);
+    const result = byId("closingReport");
+    try {
+      const report = await api(`${endpoint}?date=${encodeURIComponent(day)}`);
+      if (!isCurrent()) return;
+      const count = report.closing;
+      const status = !count ? "No count submitted" : report.stale ? "Cash book changed since this count"
+        : count.reviewedAt ? "Reviewed" : "Awaiting Chairperson review";
+      const metrics = [["Opening cash", report.opening], ["Receipts", report.receipts], ["Payouts", report.payouts], ["Expected closing cash", report.expected]];
+      if (count) {
+        if (report.stale) metrics.push(["Expected cash at last count", Number(count.opening) + Number(count.receipts) - Number(count.payouts)]);
+        metrics.push(["Actual cash counted", count.actual], ["Difference at count", report.variance]);
+      }
+      const canCount = cashRole("treasurer") && (!count || report.stale || !count.reviewedAt);
+      const canReview = cashRole("chairperson") && count && !report.stale && !count.reviewedAt;
+      result.innerHTML = `<h2>Cash book for ${escapeHtml(day)}</h2>
+        <dl class="detail-list loan-details">${metrics.map(([name, amount]) => `<div class="detail-row"><dt>${name}</dt><dd>${money.format(amount)}</dd></div>`).join("")}</dl>
+        <p role="status">${status}</p>${count?.note ? `<p>${escapeHtml(count.note)}</p>` : ""}
+        ${canCount ? `<form id="cashCountForm" class="form-stack cash-controls">
+          <label><span>Actual cash counted (UGX)</span><input name="actual" type="number" min="0" step="0.01" required></label>
+          <label><span>Count note (required for a difference)</span><input name="note" maxlength="500"></label>
+          <button class="button primary" type="submit">Submit cash count</button></form>` : ""}
+        <div class="action-row cash-controls">${canReview ? '<button id="cashReview" class="button primary" type="button">Mark as reviewed</button>' : ""}
+          <button id="cashPrint" class="button ghost" type="button">Print or save PDF</button></div>
+        <p id="cashError" class="message error" role="alert" hidden></p>`;
+      const save = async (path, body, button) => {
+        button.disabled = true;
+        try {
+          await api(path, { method: "POST", body });
+          if (isCurrent()) await renderCashClosing();
+        } catch (error) {
+          if (isCurrent()) {
+            showMessage(byId("cashError"), error.message, "error");
+            button.disabled = false;
+          }
+        }
+      };
+      byId("cashPrint").addEventListener("click", () => window.print());
+      byId("cashCountForm")?.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const fields = new FormData(event.currentTarget);
+        if (!window.confirm(`Submit the UGX ${fields.get("actual")} cash count for ${day}?`)) return;
+        void save(endpoint, { date: day, actualCash: String(fields.get("actual")), note: fields.get("note"), ledgerMarker: report.ledgerMarker }, event.submitter);
+      });
+      byId("cashReview")?.addEventListener("click", (event) => {
+        if (!window.confirm(`Mark the cash count for ${day} as reviewed?`)) return;
+        void save(`${endpoint}/review`, { date: day, closingId: count.id }, event.currentTarget);
+      });
+    } catch (error) {
+      if (isCurrent()) result.textContent = error.message;
+    }
+  }
+
+  async function renderOperations(page = 0) {
+    const request = ++operationsRequest;
+    const { currentView: view, session, kind } = state;
+    const content = byId("workspaceContent");
+    const isCurrent = () => request === operationsRequest && state.currentView === view && state.session === session;
+    content.innerHTML = '<p class="loading">Loading…</p>';
+    try {
+      const [data, funds] = await Promise.all([
+        api(kind === "member" ? "/member-auth/mobile-dashboard" : `/loans?page=${page}&size=20`, { keepEnvelope: kind === "staff" }),
+        view === "balances" ? api("/member-auth/fund-balances").catch(() => null) : Promise.resolve(null)
+      ]);
+      if (!isCurrent()) return;
+      if (view === "balances") {
+        const balances = data.balances ?? {};
+        content.innerHTML = renderMemberBalanceCards(balances, memberOutstanding(data), data.shareRegister)
+          + renderMemberFundProducts(balances, funds)
+          + '<article class="content-card" id="balancesShareRegister" aria-label="Shares and register"></article>';
+        void renderShareRegister(byId("balancesShareRegister"), { initial: data.shareRegister });
+        return;
+      }
+      const loans = kind === "member" ? data.loans ?? [] : data.data ?? [];
+      content.innerHTML = renderLoanCards(loans);
+      if (kind === "staff" && cashRole("treasurer") && session.permissionIds?.includes("loans:create")) {
+        content.insertAdjacentHTML("afterbegin", '<div class="action-row"><button id="recordSignedLoan" class="button primary" type="button">Record signed paid loan</button></div><div id="loanCaptureFeedback" class="message" role="status" hidden></div>');
+        byId("recordSignedLoan").addEventListener("click", () => void openSignedTreasurerLoan(isCurrent));
+      }
+      for (const [label, target, allowed] of [["Previous page", page - 1, page > 0], ["Next page", page + 1, page + 1 < (data.page?.totalPages ?? 0)]]) {
+        if (kind !== "staff" || !allowed) continue;
+        const button = document.createElement("button");
+        button.className = "button ghost loan-page";
+        button.textContent = label;
+        button.addEventListener("click", () => renderOperations(target));
+        content.append(button);
+      }
+    } catch (error) {
+      if (isCurrent()) content.innerHTML = `<p class="empty-state">${escapeHtml(error.status === 403 ? "Your role does not have access to this view." : error.message)}</p>`;
+    }
+  }
+
+  function renderLoanCards(loans) {
+    const field = (name, value) => `<div class="detail-row"><dt>${name}</dt><dd>${escapeHtml(value)}</dd></div>`;
+    const formatter = new Intl.DateTimeFormat("en-UG", { day: "numeric", month: "short", year: "numeric", timeZone: "Africa/Kampala" });
+    return loans.length ? `<div class="content-grid loan-grid">${loans.map((loan) => {
+      const loanDate = loan.disbursedAt || loan.createdAt;
+      const parsed = new Date(loanDate);
+      const formatted = loanDate && !Number.isNaN(parsed.getTime()) ? formatter.format(parsed) : "—";
+      return `<article class="content-card"><div class="card-heading"><h2>${escapeHtml(loan.product ?? "Loan")}</h2><span class="pill">${escapeHtml(loan.status ?? "")}</span></div>
+        <dl class="detail-list loan-details">${field(loan.disbursedAt ? "Disbursed on" : "Recorded on", formatted)}
+          ${field("Loan amount", money.format(loan.amount ?? loan.principal ?? 0))}
+          ${field("Balance", money.format(loan.balance ?? loan.outstanding ?? loan.loanBalance ?? 0))}</dl></article>`;
+    }).join("")}</div>` : '<p class="empty-state">No loans to display.</p>';
+  }
+
+  function openSignedTreasurerLoan(isCurrent) {
+    if (!isCurrent()) return;
+    let borrower = null;
+    const guarantors = new Map();
+    const searchFields = (kind, title) => `
+      <section class="loan-member-picker" data-loan-picker="${kind}" aria-label="${title}">
+        <label><span>${title}</span><input type="search" autocomplete="off" maxlength="100" placeholder="Name or membership number"></label>
+        <div class="loan-picker-results" aria-live="polite"></div>
+      </section>`;
+    const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Africa/Kampala" });
+    showAccountDialog("Record signed paid loan", `
+      ${searchFields("borrower", "Search borrower")}
+      <div id="signedLoanBorrower" aria-live="polite"></div>
+      <label><span>Loan product</span><select name="product"><option>Development Loan</option><option>Emergency Loan</option><option>Agriculture Loan</option><option>School Fees Loan</option></select></label>
+      <label><span>Amount (UGX)</span><input type="number" name="amount" min="0.01" step="0.01" required></label>
+      <label><span>Repayment months</span><input type="number" name="repaymentMonths" min="1" step="1" required></label>
+      <label><span>Loan purpose</span><input name="purpose" required></label>
+      <label><span>Signed form reference</span><input name="signedFormReference" maxlength="128" required></label>
+      <label><span>Actual disbursement date</span><input type="date" name="signedDisbursementOn" max="${today}" required></label>
+      <label><span>Signing official</span><select name="paperSignerOffice"><option value="chairperson">Chairperson</option>
+        <option value="secretary">Secretary</option><option value="vice-chairperson">Vice Chairperson</option></select></label>
+      <label><span>Channel already used</span><select name="paidChannel"><option value="cash">Cash</option><option value="bank">Bank</option><option value="mobile_money">Mobile money</option></select></label>
+      ${searchFields("guarantor", "Search guarantors who signed")}
+      <div id="signedLoanGuarantors" class="loan-picker-results" aria-live="polite"></div>
+      <label class="check-row"><input name="eligibility" type="checkbox" required> Treasurer signed the eligibility check.</label>
+      <p class="muted">Use the signed paper form for a loan already paid out. The SACCO’s configured interest and charge apply.</p>`,
+    "Record paid loan", async (data, dialogCurrent) => {
+      const { eligibility, ...fields } = Object.fromEntries(data);
+      if (!borrower) throw new Error("Search for and select the borrower.");
+      fields.purpose = fields.purpose.trim();
+      fields.signedFormReference = fields.signedFormReference.trim();
+      if (!fields.purpose || !fields.signedFormReference) throw new Error("Enter the purpose and signed form reference.");
+      await api("/loans", { method: "POST", body: {
+        ...fields, memberId: borrower.memberId, applicationSource: "staff_recorded_paid_form",
+        treasurerConfirmedEligibility: Boolean(eligibility), guarantorMemberIds: [...guarantors.keys()]
+      } });
+      if (!dialogCurrent() || !isCurrent()) return;
+      byId("accountDialog").close();
+      await renderOperations();
+      if (state.currentView === "loans" && byId("loanCaptureFeedback")) {
+        showMessage(byId("loanCaptureFeedback"), "Signed loan recorded.", "success");
+      }
+    });
+    const dialog = byId("accountDialog");
+    const selectedBorrower = byId("signedLoanBorrower");
+    const selectedGuarantors = byId("signedLoanGuarantors");
+    const memberLabel = (member) => escapeHtml(`${member.fullName} · ${member.membershipNo}`);
+    const exposure = (member) => {
+      const metric = (key, title) => `<div><dt>${title}</dt><dd>${member[key] == null ? "Unavailable" : money.format(number(member[key]))}</dd></div>`;
+      return `<dl class="loan-exposure">
+        ${metric("savingsBalance", "Savings")}${metric("sharesBalance", "Shares")}
+      </dl><strong class="loan-liabilities-heading">Liabilities</strong><dl class="loan-exposure">
+        ${metric("openLoanBalance", "Own loan balance")}${metric("committedGuarantees", "Existing guarantees")}
+      </dl>`;
+    };
+    const renderSelection = () => {
+      selectedBorrower.innerHTML = borrower ? `<p><strong>Borrower</strong> · ${memberLabel(borrower)}</p>` : "";
+      selectedGuarantors.innerHTML = guarantors.size ? `<strong>Selected guarantors</strong>
+        ${[...guarantors.values()].map((member) => `<article class="loan-picker-item">
+          <strong>${memberLabel(member)}</strong>${exposure(member)}
+          <button class="button ghost" type="button" data-remove-guarantor="${escapeHtml(member.memberId)}"
+            aria-label="Remove ${escapeHtml(member.fullName)}">Remove</button></article>`).join("")}` : "";
+    };
+    function bindPicker(kind, choose) {
+      const picker = dialog.querySelector(`[data-loan-picker="${kind}"]`);
+      const input = picker.querySelector("input");
+      const results = picker.querySelector(".loan-picker-results");
+      const isGuarantor = kind === "guarantor";
+      let revision = 0;
+      let timer;
+      function search(page = 0) {
+        const id = ++revision;
+        const term = input.value.trim();
+        clearTimeout(timer);
+        if (term.length < 2) {
+          results.textContent = "Enter at least two characters to search.";
+          return;
+        }
+        results.textContent = "Searching…";
+        timer = setTimeout(async () => {
+          const params = new URLSearchParams({ search: term, page, size: 10, guarantorOnly: isGuarantor });
+          if (isGuarantor && borrower) params.set("excludeMemberId", borrower.memberId);
+          try {
+            const response = await api(`/loans/member-candidates?${params}`, { keepEnvelope: true });
+            if (id !== revision || !picker.isConnected || !dialog.open) return;
+            const rows = response.data ?? [];
+            results.innerHTML = rows.length ? rows.map((member, index) => `<article class="loan-picker-item">
+                <strong>${memberLabel(member)}</strong>${isGuarantor ? exposure(member) : ""}
+                <button class="button ghost" type="button" data-loan-choice="${index}"
+                  aria-label="${isGuarantor ? "Add guarantor" : "Select borrower"} ${escapeHtml(member.fullName)}"
+                  ${isGuarantor && guarantors.has(member.memberId) ? "disabled" : ""}>
+                  ${isGuarantor && guarantors.has(member.memberId) ? "Added" : isGuarantor ? "Add guarantor" : "Select borrower"}</button>
+              </article>`).join("") : '<p>No matching members.</p>';
+            if ((response.page?.totalPages ?? 0) > 1) {
+              results.insertAdjacentHTML("beforeend", `<div class="action-row">
+                ${page > 0 ? '<button class="button ghost" type="button" data-loan-page="-1">Previous results</button>' : ""}
+                ${page + 1 < response.page.totalPages ? '<button class="button ghost" type="button" data-loan-page="1">Next results</button>' : ""}
+              </div>`);
+            }
+            results.querySelectorAll("[data-loan-page]").forEach((button) =>
+              button.addEventListener("click", () => search(page + Number(button.dataset.loanPage))));
+            results.querySelectorAll("[data-loan-choice]").forEach((button) => button.addEventListener("click", () => {
+              choose(rows[Number(button.dataset.loanChoice)]);
+              if (isGuarantor) {
+                button.disabled = true;
+                button.textContent = "Added";
+              } else {
+                input.value = "";
+                results.replaceChildren();
+              }
+            }));
+          } catch (error) {
+            if (id === revision && picker.isConnected && dialog.open) results.textContent = error.message;
+          }
+        }, page === 0 ? 250 : 0);
+      }
+      input.addEventListener("input", () => search());
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          search();
+        }
+      });
+      return search;
+    }
+    const searchGuarantors = bindPicker("guarantor", (member) => {
+      if (member.memberId === borrower?.memberId) return;
+      guarantors.set(member.memberId, member);
+      renderSelection();
+    });
+    bindPicker("borrower", (member) => {
+      borrower = member;
+      guarantors.delete(member.memberId);
+      renderSelection();
+      searchGuarantors();
+    });
+    selectedGuarantors.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-remove-guarantor]");
+      if (!button) return;
+      guarantors.delete(button.dataset.removeGuarantor);
+      renderSelection();
+      searchGuarantors();
+    });
+  }
+
+  function memberOutstanding(data) {
+    const outstanding = (data.loans ?? []).reduce((total, loan) =>
+      total + number(loan.balance ?? loan.outstanding ?? loan.loanBalance), 0);
+    return outstanding || number(data.loanBalance ?? data.balances?.loanBalance);
+  }
+
+  function shareCountLabel(shares) {
+    return number(shares.shareCount) === 0 && number(shares.legacyValue) > 0
+      ? "Share count unverified"
+      : `${integer.format(shares.shareCount)} recorded shares`;
+  }
+
+  function renderMemberBalanceCards(balances, outstanding, shares, overview = false) {
+    const categories = ["savings", "shares", "welfare"];
+    const savingsNotes = [
+      balances.availableSavings == null ? "" : `${money.format(balances.availableSavings)} available`,
+      Number(balances.savingsHold) > 0 ? `${money.format(balances.savingsHold)} on hold` : ""
+    ].filter(Boolean).join(" · ");
+    const totals = categories.map((category) => metric(label(category), money.format(balances[category] ?? 0),
+      category === "savings" ? savingsNotes : category === "shares" && shares ? shareCountLabel(shares) : ""));
+    totals.push(metric("Loan balance", money.format(outstanding), "Outstanding"));
+    return `<div class="metric-grid${overview ? " member-overview-cards" : ""}">${totals.join("")}</div>`;
+  }
+
+  function renderMemberFundProducts(balances, funds, selected) {
+    const categories = ["savings", "shares", "welfare"];
+    const minorUnits = (amount) => Math.round(Number(amount ?? 0) * 100);
+    if (!funds) return '<p class="empty-state">Product balances could not be loaded. Use Refresh to try again.</p>';
+    const baseCodes = new Set(categories);
+    const products = funds.filter((fund) => !baseCodes.has(String(fund.fundCode).toLowerCase()));
+    const groups = (selected ? [selected] : categories).map((category) => {
+      const allocated = products.filter((fund) => fund.category === category);
+      const remaining = minorUnits(balances[category]) - allocated.reduce((sum, fund) => sum + minorUnits(fund.balance), 0);
+      const base = funds.find((fund) => fund.fundCode === category);
+      const rows = allocated.map((fund) => [fund.productName || label(fund.fundCode), fund.balance]);
+      if (remaining !== 0) rows.unshift([
+        remaining < 0 ? `Unallocated ${category} adjustment` : base?.productName || `General ${category}`,
+        remaining / 100
+      ]);
+      return [`${label(category)} products`, rows];
+    });
+    if (!selected) groups.push(["Other funds", products.filter((fund) => !baseCodes.has(fund.category))
+      .map((fund) => [fund.productName || label(fund.fundCode), fund.balance])]);
+    const sections = groups.filter(([, rows]) => rows.length).map(([title, rows]) =>
+      `<article class="content-card"><h2>${title}</h2><dl class="detail-list loan-details">${rows.map(([name, amount]) =>
+        `<div class="detail-row"><dt>${escapeHtml(name)}</dt><dd>${money.format(amount)}</dd></div>`).join("")}</dl></article>`);
+    return sections.length ? (selected ? sections : `<div class="content-grid loan-grid">${sections.join("")}</div>`)
+      : '<p class="empty-state">No product allocations to display.</p>';
+  }
+
+  function renderShareCalendar(shares, period) {
+    const [year, month] = shares.month.split("-").map(Number);
+    const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const offset = (new Date(Date.UTC(year, month - 1, 1)).getUTCDay() + 6) % 7;
+    const purchases = new Map();
+    for (const row of shares.purchaseDays ?? []) {
+      const day = Number(row.date.slice(8));
+      const counts = purchases.get(day) ?? { posted: 0, reversed: 0 };
+      counts[row.reversed ? "reversed" : "posted"]++;
+      purchases.set(day, counts);
+    }
+    return `<section class="share-calendar">
+      <h3>Daily share calendar</h3>
+      <p class="share-calendar-legend"><span><strong>✓</strong> Posted share</span><span><strong>−</strong> Reversed share</span></p>
+      <table aria-label="Daily share calendar for ${escapeHtml(period)}">
+        <thead><tr>${["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) => `<th scope="col">${day}</th>`).join("")}</tr></thead>
+        <tbody>${Array.from({ length: Math.ceil((offset + days) / 7) }, (_, week) => `<tr>${
+          Array.from({ length: 7 }, (_, dayOfWeek) => {
+            const day = week * 7 + dayOfWeek - offset + 1;
+            if (day < 1 || day > days) return '<td class="share-calendar-blank"></td>';
+            const purchase = purchases.get(day);
+            const mark = purchase ? `<span class="share-calendar-mark${purchase.posted + purchase.reversed > 1 ? " share-calendar-multiple" : ""}">
+              ${purchase.posted ? `<span role="img" aria-label="Posted share purchase">${purchase.posted === 1 ? "✓" : `✓×${purchase.posted}`}</span>` : ""}
+              ${purchase.reversed ? `<span role="img" aria-label="Reversed share purchase">${purchase.reversed === 1 ? "−" : `−×${purchase.reversed}`}</span>` : ""}
+            </span>` : "";
+            return `<td${purchase ? ` class="${purchase.posted ? "share-calendar-bought" : "share-calendar-reversed"}"` : ""}>
+              <time datetime="${escapeHtml(shares.month)}-${String(day).padStart(2, "0")}">${day}</time>${mark}</td>`;
+          }).join("")}</tr>`).join("")}</tbody>
+      </table>
+    </section>`;
+  }
+
+  async function renderShareRegister(host, { path = "/member-auth/share-register", month = "", product = "", initial } = {}) {
+    const params = new URLSearchParams();
+    if (month) params.set("month", month);
+    if (product) params.set("product", product);
+    const query = params.size ? `?${params}` : "";
+    host.innerHTML = '<p class="loading">Loading shares…</p>';
+    try {
+      const shares = initial ?? await api(`${path}${query}`);
+      if (!host.isConnected) return;
+      const currency = new Intl.NumberFormat("en-UG", { style: "currency", currency: "UGX", maximumFractionDigits: 2 });
+      const amount = (value) => currency.format(value);
+      const period = new Intl.DateTimeFormat("en-UG", { month: "long", year: "numeric", timeZone: "UTC" })
+        .format(new Date(`${shares.month}-01T00:00:00Z`));
+      const entries = [...shares.entries].reverse();
+      const products = path === "/member-auth/share-register" ? (shares.products ?? []) : [];
+      const hasUnverifiedOpening = number(shares.legacyValue) > 0;
+      const mark = (show, reversal = false) => show
+        ? `<span class="share-passbook-slot share-passbook-mark${reversal ? " reversal" : ""}" role="img"
+          aria-label="${reversal ? "One share reversed" : "One share bought"}">${reversal ? "−" : "✓"}</span>`
+        : '<span class="share-passbook-slot" aria-hidden="true"></span>';
+      const totals = [
+        [hasUnverifiedOpening ? "Starting recorded shares" : "Starting number of shares", shares.openingShares],
+        ["Shares bought this period", shares.bought],
+        ["Shares reversed this period", shares.reversed],
+        [hasUnverifiedOpening ? "Recorded shares carried forward" : "Net shares carried forward", shares.closingShares],
+      ];
+      const openingShares = Math.max(0, number(shares.openingShares));
+      const openingPageSize = 50;
+      host.innerHTML = `<div class="share-passbook">
+        <header class="share-passbook-heading">
+          <div><h2>Share Register</h2><p>${escapeHtml(period)}</p></div>
+          <div class="share-passbook-value"><span>Single share value</span>
+            <strong>${shares.unitPrice == null ? "Awaiting setup" : amount(shares.unitPrice)}</strong>
+          </div>
+        </header>
+        <div class="share-passbook-holdings">
+          <div><span>Shares held</span><strong>${shareCountLabel(shares)}</strong></div>
+          <div><span>Total share value</span><strong>${amount(shares.balance)}</strong></div>
+        </div>
+        ${number(shares.legacyValue) ? `<p class="share-passbook-note">Includes ${amount(shares.legacyValue)} in earlier balances without a recorded share count.</p>` : ""}
+        <form class="share-passbook-period${products.length ? " with-products" : ""}">
+          ${products.length ? `<label><span>Share product</span><select name="product"><option value="">All share products</option>
+            ${products.map((row) => `<option value="${escapeHtml(row.code)}"${shares.productCode === row.code ? " selected" : ""}>
+              ${escapeHtml(row.name)}</option>`).join("")}</select></label>` : ""}
+          <label><span>Register period</span><input type="month" name="month" required value="${escapeHtml(shares.month)}"></label>
+          <button class="button ghost compact" type="submit">View period</button>
+        </form>
+        ${openingShares ? `<section class="share-opening" aria-label="Opening shares">
+          <h3>Opening shares</h3>
+          <p>${integer.format(openingShares)} carried forward into ${escapeHtml(period)}. Each box represents one share.</p>
+          <div class="share-opening-grid" aria-hidden="true"></div>
+          ${openingShares > openingPageSize ? `<div class="share-opening-controls">
+            <button class="button ghost compact" type="button" data-opening-page="-1">Previous boxes</button>
+            <span aria-live="polite"></span>
+            <button class="button ghost compact" type="button" data-opening-page="1">Next boxes</button>
+          </div>` : ""}
+        </section>` : ""}
+        ${renderShareCalendar(shares, period)}
+        <table class="share-passbook-grid" aria-label="Share movements for ${escapeHtml(period)}">
+          <colgroup><col class="share-passbook-date-col"><col class="share-passbook-tick-col">
+            <col class="share-passbook-tick-col"><col class="share-passbook-amount-col"></colgroup>
+          <thead><tr><th scope="col">Date</th><th scope="col">Bought</th>
+            <th scope="col">Reversed</th><th scope="col">Value</th></tr></thead>
+          <tbody>${entries.length ? entries.map((entry) => `<tr>
+            <th scope="row"><time datetime="${escapeHtml(entry.date)}">${escapeHtml(date(entry.date))}</time>
+              <small>${escapeHtml([!shares.productCode && entry.productName, entry.reference].filter(Boolean).join(" · "))}</small></th>
+            <td>${mark(entry.units > 0)}</td><td>${mark(entry.units < 0, true)}</td><td>${amount(entry.amount)}</td>
+          </tr>`).join("") : '<tr><td class="share-passbook-empty" colspan="4">No share movements this month.</td></tr>'}</tbody>
+          <tfoot>${totals.map(([name, value]) => `<tr><th scope="row" colspan="3">${name}</th>
+            <td>${integer.format(value)}</td></tr>`).join("")}</tfoot>
+        </table>
+      </div>`;
+      if (openingShares) {
+        const grid = host.querySelector(".share-opening-grid");
+        const controls = host.querySelector(".share-opening-controls");
+        let offset = 0;
+        const showOpeningBoxes = () => {
+          const end = Math.min(offset + openingPageSize, openingShares);
+          grid.innerHTML = '<span class="share-passbook-slot share-passbook-mark">✓</span>'.repeat(end - offset);
+          if (controls) {
+            controls.querySelector("span").textContent = `${integer.format(offset + 1)}–${integer.format(end)} of ${integer.format(openingShares)}`;
+            controls.firstElementChild.disabled = offset === 0;
+            controls.lastElementChild.disabled = end === openingShares;
+          }
+        };
+        controls?.querySelectorAll("button").forEach((button) => button.addEventListener("click", () => {
+          offset += Number(button.dataset.openingPage) * openingPageSize;
+          showOpeningBoxes();
+        }));
+        showOpeningBoxes();
+      }
+      const form = host.querySelector("form");
+      const apply = () => void renderShareRegister(host, {
+        path, month: form.elements.month.value, product: form.elements.product?.value || "",
+      });
+      form.elements.product?.addEventListener("change", apply);
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        apply();
+      });
+    } catch (error) {
+      if (!host.isConnected) return;
+      host.innerHTML = `<h2>Shares</h2>${empty(error.message)}<button type="button" class="button ghost">Retry share register</button>`;
+      host.lastElementChild.addEventListener("click", () => void renderShareRegister(host, { path, month, product }));
+    }
+  }
+
+  async function renderMemberOverview(content) {
+    const request = ++operationsRequest;
+    const session = state.session;
+    const current = () => request === operationsRequest && state.currentView === "overview" && state.session === session;
+    content.innerHTML = '<p class="loading">Loading your balances…</p>';
+    try {
+      const [data, funds] = await Promise.all([
+        api("/member-auth/mobile-dashboard"),
+        api("/member-auth/fund-balances").catch(() => null),
+      ]);
+      if (!current()) return;
+      const balances = data.balances ?? {};
+      const tabs = ["savings", "shares", "welfare", "loans"];
+      const sections = {
+        savings: renderMemberFundProducts(balances, funds, "savings"),
+        shares: '<article class="content-card" id="memberShareRegister" aria-label="Share register"></article>',
+        welfare: renderMemberFundProducts(balances, funds, "welfare"),
+        loans: renderLoanCards(data.loans ?? []),
+      };
+      content.innerHTML = renderMemberBalanceCards(balances, memberOutstanding(data), data.shareRegister, true)
+        + `<div class="settings-tabs member-fund-tabs" role="tablist" aria-label="Account balances">
+          ${tabs.map((tab) => `<button class="settings-tab" type="button" role="tab" id="memberFundTab-${tab}"
+            data-member-fund="${tab}" aria-controls="memberFundPanel-${tab}">${label(tab)}</button>`).join("")}
+        </div>
+        ${tabs.map((tab) => `<section class="member-fund-panel" id="memberFundPanel-${tab}" role="tabpanel"
+          aria-labelledby="memberFundTab-${tab}" tabindex="0" hidden>${sections[tab]}</section>`).join("")}`
+        + renderMemberView();
+      const buttons = Array.from(content.querySelectorAll("[data-member-fund]"));
+      const select = (button, focus = false) => {
+        state.memberOverviewTab = button.dataset.memberFund;
+        for (const tab of buttons) {
+          const active = tab === button;
+          tab.setAttribute("aria-selected", String(active));
+          tab.tabIndex = active ? 0 : -1;
+          byId(tab.getAttribute("aria-controls")).hidden = !active;
+        }
+        if (focus) button.focus();
+        const register = byId("memberShareRegister");
+        if (state.memberOverviewTab === "shares" && !register.hasChildNodes()) {
+          void renderShareRegister(register, { initial: data.shareRegister });
+        }
+      };
+      for (const button of buttons) {
+        button.addEventListener("click", () => select(button));
+        button.addEventListener("keydown", (event) => {
+          const index = buttons.indexOf(button);
+          const next = {
+            ArrowRight: (index + 1) % buttons.length,
+            ArrowLeft: (index + buttons.length - 1) % buttons.length,
+            Home: 0,
+            End: buttons.length - 1,
+          }[event.key];
+          if (next == null) return;
+          event.preventDefault();
+          select(buttons[next], true);
+        });
+      }
+      select(byId(`memberFundTab-${state.memberOverviewTab}`) || buttons[0]);
+    } catch (error) {
+      if (current()) content.innerHTML = empty(error.message) + renderMemberView();
+    }
   }
 
   function renderMemberView() {
     if (state.currentView === "subscriptions") return renderMemberSubscription();
     if (state.currentView === "sms") return renderMemberSms();
-    const membership = state.membership || {};
-    const wallet = state.smsWallet || {};
-    return `
-      <div class="metric-grid">
-        ${metric("Subscription", label(membership.lifecycleState || membership.status || "not active"), membership.expiry ? `Expires ${date(membership.expiry)}` : "Annual member access")}
-        ${metric("Balance due", money.format(number(membership.balanceDue)), "Member app subscription")}
-        ${metric("SMS credits", integer.format(number(wallet.balance)), `${money.format(number(wallet.unitPrice))} per credit`)}
-        ${metric("SACCO", escapeHtml(state.session?.tenant?.name || "-"), escapeHtml(state.session?.member?.membershipNo || "Member"))}
-      </div>
-      <div class="content-grid">
+    return `<div class="content-grid">
         ${memberSubscriptionCard()}
         ${memberSmsCard()}
-        <article class="content-card wide"><div class="card-heading"><div><h3>Payment protection</h3><p class="muted">Tereka activates subscriptions and SMS credits only after Pesapal confirms the transaction.</p></div><span class="pill active">Verified</span></div><div class="detail-list"><div class="detail-row"><span>Beneficiary</span><strong>${escapeHtml(state.session?.member?.fullName || "Member")}</strong></div><div class="detail-row"><span>Membership number</span><strong>${escapeHtml(state.session?.member?.membershipNo || "-")}</strong></div></div></article>
+        <article class="content-card wide payment-protection"><div class="card-heading">${portalIcon("guarantees")}<div><h2>Payment protection</h2><p class="muted">Tereka activates subscriptions and SMS credits only after Pesapal confirms the transaction.</p></div></div><div class="detail-list"><div class="detail-row"><span>Beneficiary</span><strong>${escapeHtml(state.session?.member?.fullName || "Member")}</strong></div><div class="detail-row"><span>Membership number</span><strong>${escapeHtml(state.session?.member?.membershipNo || "-")}</strong></div></div></article>
       </div>`;
   }
 
-  function renderMemberSubscription() { return `<div class="content-grid">${memberSubscriptionCard(true)}</div>`; }
+  function renderMemberSubscription() { return `<div class="content-grid">${memberSubscriptionCard(true)}
+    <article class="content-card wide" id="ownSaccoDues" aria-label="SACCO membership dues"><p class="loading">Loading SACCO dues…</p></article></div>`; }
   function renderMemberSms() { return `<div class="content-grid">${memberSmsCard(true)}</div>`; }
 
   function memberSubscriptionCard(wide = false) {
     const row = state.membership || {};
-    return `<article class="content-card ${wide ? "wide" : ""}"><div class="card-heading"><div><h2>Member subscription</h2><p class="muted">Annual access for yourself or another active member.</p></div>${statusPill(row.lifecycleState || row.status)}</div><div class="detail-list"><div class="detail-row"><span>Plan</span><strong>${escapeHtml(row.planName || "Member annual access")}</strong></div><div class="detail-row"><span>Amount</span><strong>${money.format(number(row.amount))}</strong></div><div class="detail-row"><span>Paid</span><strong>${money.format(number(row.paid))}</strong></div><div class="detail-row"><span>Expiry</span><strong>${date(row.expiry)}</strong></div></div><div class="action-row"><button class="button primary" data-action="member-subscription">Purchase subscription</button></div></article>`;
+    const paid = ownSubscriptionPaid();
+    return `<article class="content-card ${wide ? "wide" : ""}">
+      <div class="card-heading"><div><h2>Member subscription</h2><p class="muted">${paid ? "Your subscription is paid for the current cycle." : "Annual access for yourself or another active member."}</p></div>${wide ? statusPill(row.lifecycleState || row.status) : ""}</div>
+      <div class="detail-list">
+        <div class="detail-row"><span>Plan</span><strong>${escapeHtml(row.planName || "Member annual access")}</strong></div>
+        <div class="detail-row"><span>Amount</span><strong>${money.format(number(row.amount))}</strong></div>
+        <div class="detail-row"><span>Paid</span><strong>${money.format(number(row.paid))}</strong></div>
+        <div class="detail-row"><span>Expiry</span><strong>${date(row.expiry)}</strong></div>
+      </div>
+      <div class="action-row">
+        <button type="button" class="button primary" data-action="member-subscription" ${paid ? "disabled" : ""}>Purchase my subscription</button>
+        <button type="button" class="button ${paid ? "primary" : "ghost"}" data-action="gift-subscription">Subscribe for another member</button>
+      </div>
+    </article>`;
+  }
+
+  function ownSubscriptionPaid() {
+    const subscription = state.membership;
+    if (!subscription) return false;
+    const balanceDue = subscription.balanceDue ?? (
+      subscription.amount == null ? null : Number(subscription.amount) - Number(subscription.paid ?? 0)
+    );
+    return balanceDue != null && Number(balanceDue) <= 0;
   }
 
   function memberSmsCard(wide = false) {
     const wallet = state.smsWallet || {};
-    return `<article class="content-card ${wide ? "wide" : ""}"><div class="card-heading"><div><h2>Personal SMS credits</h2><p class="muted">Credits can be purchased for yourself or another active member.</p></div><span class="pill active">${integer.format(number(wallet.balance))} available</span></div><div class="detail-list"><div class="detail-row"><span>Current balance</span><strong>${integer.format(number(wallet.balance))} SMS</strong></div><div class="detail-row"><span>Price per credit</span><strong>${money.format(number(wallet.unitPrice))}</strong></div></div><div class="action-row"><button class="button primary" data-action="member-sms">Buy SMS credits</button></div></article>`;
+    const actions = `<div class="action-row">
+      <button type="button" class="button primary" data-action="member-sms">Buy SMS credits for myself</button>
+      <button type="button" class="button ghost" data-action="gift-sms">Buy SMS credits for another member</button>
+      ${state.smsWalletRestriction ? '<button type="button" class="button ghost" data-action="view-subscriptions">View subscriptions</button>' : ""}
+    </div>`;
+    if (state.smsWalletRestriction) {
+      return `<article class="content-card ${wide ? "wide" : ""}"><div class="card-heading"><div><h2>Personal SMS credits</h2><p class="muted">An active subscription is required to view your SMS wallet.</p></div></div>${actions}</article>`;
+    }
+    return `<article class="content-card ${wide ? "wide" : ""}"><div class="card-heading"><div><h2>Personal SMS credits</h2><p class="muted">Credits can be purchased for yourself or another active member.</p></div></div><div class="detail-list"><div class="detail-row"><span>Current balance</span><strong>${integer.format(number(wallet.balance))} SMS</strong></div><div class="detail-row"><span>Price per credit</span><strong>${money.format(number(wallet.unitPrice))}</strong></div></div>${actions}</article>`;
+  }
+
+  function renderSubscriptionFleet(content, overview) {
+    const settings = state.subscriptionFleet;
+    const view = state.currentView;
+    const session = state.session;
+    content.innerHTML = `${overview ? '<div id="subscriptionFleetSummary"></div>' : ""}
+      <section class="content-card subscription-fleet" aria-labelledby="subscriptionFleetTitle">
+        <div class="card-heading"><div><h2 id="subscriptionFleetTitle">${overview ? "SACCO subscription fleet" : "SACCO subscriptions"}</h2></div></div>
+        <form class="fleet-search" role="search" aria-label="Search SACCO subscriptions">
+          <label><span>Search SACCO subscriptions</span><input type="search" id="subscriptionFleetSearch" maxlength="120"
+            placeholder="SACCO name, code or invoice" value="${escapeHtml(settings.search)}"></label>
+          <label><span>Renewal status</span><select id="subscriptionFleetRenewal"><option value="">All statuses</option>
+            <option value="expiring">Expiring within 30 days</option><option value="expired">Expired</option></select></label>
+          <label><span>Rows per page</span><select id="subscriptionFleetSize"><option value="10">10</option>
+            <option value="20">20</option><option value="50">50</option></select></label>
+        </form>
+        <div id="subscriptionFleetRows"></div>
+        <div class="fleet-pages" role="navigation" aria-label="Subscription pages">
+          <p id="subscriptionFleetCount" class="muted" role="status"></p>
+          <div>
+            <button class="button ghost compact" type="button" id="subscriptionFleetPrevious" disabled>Previous</button>
+            <button class="button ghost compact" type="button" id="subscriptionFleetNext" disabled>Next</button>
+          </div>
+        </div>
+      </section>`;
+    const search = byId("subscriptionFleetSearch");
+    const size = byId("subscriptionFleetSize");
+    const renewal = byId("subscriptionFleetRenewal");
+    const rows = byId("subscriptionFleetRows");
+    const count = byId("subscriptionFleetCount");
+    const previous = byId("subscriptionFleetPrevious");
+    const next = byId("subscriptionFleetNext");
+    const current = () => view === state.currentView && session === state.session && search.isConnected;
+    let revision = 0;
+    let debounce;
+    size.value = String(settings.size);
+    renewal.value = settings.renewal;
+
+    async function loadPage() {
+      if (!current()) return;
+      const request = ++revision;
+      previous.disabled = next.disabled = true;
+      rows.setAttribute("aria-busy", "true");
+      rows.innerHTML = '<p class="loading">Loading subscriptions…</p>';
+      count.textContent = "";
+      try {
+        const params = new URLSearchParams({ search: settings.search, page: settings.page, size: settings.size, renewal: settings.renewal });
+        const { data, page } = await api(`/subscriptions/fleet?${params}`, { keepEnvelope: true });
+        if (!current() || request !== revision) return;
+        if (page.number >= page.totalPages && page.number > 0) {
+          settings.page = Math.max(0, page.totalPages - 1);
+          await loadPage();
+          return;
+        }
+        settings.page = page.number;
+        rows.innerHTML = data.length ? fleetSubscriptionRows(data)
+          : empty(settings.search || settings.renewal ? "No SACCO subscriptions match your search." : "No SACCO subscriptions found.");
+        const start = page.number * page.size + 1;
+        count.textContent = data.length
+          ? `${integer.format(start)}–${integer.format(start + data.length - 1)} of ${integer.format(page.totalElements)} SACCOs · Page ${integer.format(page.number + 1)} of ${integer.format(page.totalPages)}`
+          : "0 SACCOs";
+        previous.disabled = page.number === 0;
+        next.disabled = page.number + 1 >= page.totalPages;
+      } catch (error) {
+        if (current() && request === revision) {
+          rows.innerHTML = `${empty(error.message)}<button class="button ghost compact" type="button" id="subscriptionFleetRetry">Retry</button>`;
+          byId("subscriptionFleetRetry").addEventListener("click", loadPage);
+        }
+      } finally {
+        if (current() && request === revision) rows.removeAttribute("aria-busy");
+      }
+    }
+
+    search.addEventListener("input", () => {
+      settings.search = search.value.trim();
+      settings.page = 0;
+      revision += 1;
+      previous.disabled = next.disabled = true;
+      rows.setAttribute("aria-busy", "true");
+      clearTimeout(debounce);
+      debounce = setTimeout(loadPage, 250);
+    });
+    search.form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      clearTimeout(debounce);
+      void loadPage();
+    });
+    size.addEventListener("change", () => {
+      settings.size = Number(size.value);
+      settings.page = 0;
+      clearTimeout(debounce);
+      void loadPage();
+    });
+    renewal.addEventListener("change", () => {
+      settings.renewal = renewal.value;
+      settings.page = 0;
+      clearTimeout(debounce);
+      void loadPage();
+    });
+    previous.addEventListener("click", () => { settings.page -= 1; void loadPage(); });
+    next.addEventListener("click", () => { settings.page += 1; void loadPage(); });
+    if (overview) {
+      api("/subscriptions/fleet/summary").then((summary) => {
+        if (!current()) return;
+        byId("subscriptionFleetSummary").innerHTML = `<div class="metric-grid">
+          ${metric("SACCO accounts", integer.format(summary.accounts), "Current subscriptions")}
+          ${metric("Operating access", integer.format(summary.operating), "Active or trial")}
+          ${metric("Balance due", money.format(summary.balanceDue), "Recorded subscription balances")}
+          ${metric("Billable members", integer.format(summary.billableMembers), "Recorded billing figures")}
+        </div>`;
+      }).catch((error) => {
+        if (current()) byId("subscriptionFleetSummary").innerHTML = empty(error.message);
+      });
+    }
+    void loadPage();
+  }
+
+  function fleetSubscriptionRows(entries) {
+    const records = entries.map(({ saccoName, saccoCode, subscription }) => {
+      const name = escapeHtml(saccoName || subscription.tenantId);
+      const code = escapeHtml(saccoCode || subscription.tenantId);
+      const status = statusPill(subscription.lifecycleState || subscription.status);
+      const balance = Math.max(0, number(subscription.amount) - number(subscription.paid));
+      const due = money.format(balance);
+      const expiry = date(subscription.expiry);
+      const members = integer.format(subscription.billableMembers ?? subscription.memberCount);
+      const capacity = integer.format(subscription.paidMemberCapacity);
+      const invoice = escapeHtml(subscription.invoice || "–");
+      const actionLabel = balance > 0 ? "Pay subscription" : "Renew / add capacity";
+      const action = `${platformCan("tenants:view") ? `<button class="button ghost compact" type="button" data-action="sacco-billing"
+        data-id="${escapeHtml(subscription.tenantId)}" data-sacco-name="${name}" data-sacco-code="${code}">Payment history</button>` : ""}
+        ${platformCan("subscriptions:manage") ? `<button class="button ghost compact" type="button" data-action="sacco-subscription"
+        data-id="${escapeHtml(subscription.id)}" aria-label="${actionLabel} for ${name}">${actionLabel}</button>` : ""}`;
+      return { name, code, status, due, expiry, members, capacity, invoice, action };
+    });
+    return `<div class="table-wrap fleet-table"><table aria-label="SACCO subscriptions">
+      <thead><tr>${["SACCO", "Status", "Members", "Paid capacity", "Balance due", "Expiry", "Action"]
+        .map((heading) => `<th scope="col">${heading}</th>`).join("")}</tr></thead>
+      <tbody>${records.map((row) => `<tr><th scope="row">${row.name}<small>${row.code} · ${row.invoice}</small></th>
+        <td>${row.status}</td><td>${row.members}</td><td>${row.capacity}</td><td>${row.due}</td>
+        <td>${row.expiry}</td><td>${row.action}</td></tr>`).join("")}</tbody></table></div>
+      <div class="fleet-mobile">${records.map((row) => `<details class="fleet-record">
+        <summary><span><strong>${row.name}</strong><small>${row.code}</small></span><span class="fleet-record-totals">${row.status}<strong>${row.due}</strong></span></summary>
+        <dl>${[["Invoice", row.invoice], ["Members", row.members], ["Paid capacity", row.capacity], ["Expiry", row.expiry]]
+          .map(([name, value]) => `<div class="detail-row"><dt>${name}</dt><dd>${value}</dd></div>`).join("")}</dl>
+        <div class="action-row">${row.action}</div>
+      </details>`).join("")}</div>`;
   }
 
   function renderStaffView() {
@@ -242,7 +4868,7 @@
     const active = state.subscriptions.filter((row) => ["active", "trial"].includes(String(row.status).toLowerCase())).length;
     const due = state.subscriptions.reduce((sum, row) => sum + Math.max(0, number(row.amount) - number(row.paid)), 0);
     const members = state.subscriptions.reduce((sum, row) => sum + number(row.billableMembers || row.memberCount), 0);
-    return `<div class="metric-grid">${metric(isPlatform() ? "SACCO accounts" : "Subscription", integer.format(state.subscriptions.length), isPlatform() ? "Visible billing accounts" : "Current SACCO plan")}${metric("Operating access", integer.format(active), "Active or trial")}${metric("Balance due", money.format(due), "Verified payment required")}${metric("Billable members", integer.format(members), "Current capacity demand")}</div><div class="content-grid"><article class="content-card wide"><div class="card-heading"><div><h2>${isPlatform() ? "SACCO subscription fleet" : "Your SACCO subscription"}</h2><p class="muted">Review access, capacity and outstanding balances before checkout.</p></div><span class="pill active">Live</span></div>${subscriptionTable(state.subscriptions.slice(0, 8))}<div class="action-row"><button class="button primary" data-action="view-subscriptions">Manage subscriptions</button><button class="button ghost" data-action="view-sms">Buy SMS credits</button></div></article></div>`;
+    return `<div class="metric-grid">${metric("Subscription", integer.format(state.subscriptions.length), "Current SACCO plan")}${metric("Operating access", integer.format(active), "Active or trial")}${metric("Balance due", money.format(due), "Verified payment required")}${metric("Billable members", integer.format(members), "Current capacity demand")}</div><div class="content-grid"><article class="content-card wide"><div class="card-heading"><div><h2>Your SACCO subscription</h2><p class="muted">Review access, capacity and outstanding balances before checkout.</p></div><span class="pill active">Live</span></div>${subscriptionTable(state.subscriptions.slice(0, 8))}<div class="action-row"><button class="button primary" data-action="view-subscriptions">Manage subscriptions</button><button class="button ghost" data-action="view-sms">Buy SMS credits</button></div></article></div>`;
   }
 
   function renderStaffSubscriptions() {
@@ -256,8 +4882,7 @@
   }
 
   function renderStaffSms() {
-    const tenantOptions = state.subscriptions.map((row) => `<option value="${escapeHtml(row.tenantId)}">${escapeHtml(subscriptionName(row))}</option>`).join("");
-    return `<div class="content-grid"><article class="content-card"><div class="card-heading"><div><h2>SACCO SMS wallet</h2><p class="muted">Purchase credits used for official SACCO notifications.</p></div><span class="pill">Prepaid</span></div>${isPlatform() ? `<label><span>SACCO account</span><select id="smsTenant">${tenantOptions}</select></label>` : ""}<div class="action-row"><button class="button primary" data-action="sacco-sms">Buy SACCO SMS credits</button></div></article><article class="content-card"><div class="card-heading"><div><h2>Member SMS wallet</h2><p class="muted">Purchase personal messaging credits for an active member.</p></div><span class="pill">Member owned</span></div>${isPlatform() ? `<label><span>SACCO account</span><select id="memberSmsTenant">${tenantOptions}</select></label>` : ""}<div class="action-row"><button class="button primary" data-action="staff-member-sms">Buy member SMS credits</button></div></article></div>`;
+    return `<div class="content-grid"><article class="content-card"><div class="card-heading"><div><h2>SACCO SMS wallet</h2><p class="muted">Purchase credits used for official SACCO notifications.</p></div><span class="pill">Prepaid</span></div><div class="action-row"><button class="button primary" data-action="sacco-sms">Buy SACCO SMS credits</button></div></article><article class="content-card"><div class="card-heading"><div><h2>Member SMS wallet</h2><p class="muted">Purchase personal messaging credits for an active member.</p></div><span class="pill">Member owned</span></div><div class="action-row"><button class="button primary" data-action="staff-member-sms">Buy member SMS credits</button></div></article></div>`;
   }
 
   function handleWorkspaceAction(event) {
@@ -266,32 +4891,42 @@
     const action = button.dataset.action;
     if (action === "view-subscriptions") return setView("subscriptions");
     if (action === "view-sms") return setView("sms");
-    if (action === "member-subscription") return openPurchase("member_subscription");
+    if (action === "member-subscription" && !ownSubscriptionPaid()) return openPurchase("member_subscription");
+    if (action === "gift-subscription") return openPurchase("member_subscription", "", true);
     if (action === "member-sms") return openPurchase("member_sms");
+    if (action === "gift-sms") return openPurchase("member_sms", "", true);
+    if (action === "sacco-billing") return openAdminSacco({
+      id: button.dataset.id, name: button.dataset.saccoName, saccoCode: button.dataset.saccoCode
+    }, "billing");
     if (action === "sacco-subscription") return openPurchase("sacco_subscription", button.dataset.id);
-    if (action === "sacco-sms") return openPurchase("sacco_sms", byId("smsTenant")?.value || ownTenantId());
-    if (action === "staff-member-sms") return openPurchase("staff_member_sms", byId("memberSmsTenant")?.value || ownTenantId());
+    if (action === "sacco-sms") return openPurchase("sacco_sms", button.dataset.id || ownTenantId());
+    if (action === "staff-member-sms") return openPurchase("staff_member_sms", button.dataset.id || ownTenantId());
   }
 
-  function openPurchase(type, targetId = "") {
-    state.purchase = { type, targetId };
+  function openPurchase(type, targetId = "", forAnotherMember = false) {
+    state.purchase = { type, targetId, forAnotherMember };
     const fields = byId("purchaseFields");
     const definitions = {
-      member_subscription: ["Member subscription", "Purchase annual access for yourself or another active member.", beneficiaryField()],
-      member_sms: ["Personal SMS credits", "Choose the number of credits and beneficiary.", `${smsCountField()}${beneficiaryField()}`],
+      member_subscription: forAnotherMember
+        ? ["Subscribe for another member", "Enter the membership number of an active member in your SACCO whose subscription is unpaid.", beneficiaryField()]
+        : ["Purchase my subscription", "Pay the balance for your current subscription cycle.", ""],
+      member_sms: forAnotherMember
+        ? ["Buy SMS credits for another member", "Enter the membership number of an active member in your SACCO.", `${smsCountField()}${beneficiaryField()}`]
+        : ["Buy SMS credits for myself", "Choose how many credits to add to your SMS wallet.", smsCountField()],
       sacco_sms: ["SACCO SMS credits", "Credits are added only after Pesapal verifies payment.", smsCountField("100")],
-      staff_member_sms: ["Member SMS credits", "Enter an active membership number in the selected SACCO.", `${smsCountField("100")}${beneficiaryField(true)}`],
+      staff_member_sms: ["Member SMS credits", "Enter an active membership number in the selected SACCO.", `${smsCountField("100")}${beneficiaryField()}`],
       sacco_subscription: ["SACCO subscription", "Pay the outstanding balance or add paid member capacity.", `<label><span>Additional member slots (optional)</span><input id="memberSlots" inputmode="numeric" placeholder="Leave blank to pay the balance"></label>`]
     };
     const [title, description, html] = definitions[type];
     byId("purchaseTitle").textContent = title;
     byId("purchaseDescription").textContent = description;
-    fields.innerHTML = html;
+    fields.innerHTML = `${html}<label><span>Payer mobile number</span><input id="checkoutPhone" type="tel"
+      autocomplete="tel" maxlength="24" placeholder="e.g. 0700 123456" required></label>`;
     showMessage(byId("purchaseMessage"), "");
     byId("purchaseDialog").showModal();
   }
 
-  function beneficiaryField(required = false) { return `<label><span>Beneficiary membership number${required ? "" : " (optional)"}</span><input id="beneficiaryMembershipNo" ${required ? "required" : ""} placeholder="${required ? "Enter membership number" : "Leave blank for yourself"}"></label>`; }
+  function beneficiaryField() { return `<label><span>Beneficiary membership number</span><input id="beneficiaryMembershipNo" required placeholder="Enter membership number"></label>`; }
   function smsCountField(value = "20") { return `<label><span>Number of SMS credits</span><input id="smsCount" value="${value}" inputmode="numeric" required></label>`; }
 
   async function submitPurchase(event) {
@@ -300,7 +4935,11 @@
     setBusy(byId("purchaseSubmit"), true, "Preparing checkout...");
     showMessage(byId("purchaseMessage"), "");
     try {
-      const { type, targetId } = state.purchase;
+      const { type, targetId, forAnotherMember } = state.purchase;
+      const suppliedPhone = byId("checkoutPhone").value.trim().replace(/[ ()-]/g, "");
+      const phone = suppliedPhone.replace(/^0(?=7\d{8}$)/, "+256").replace(/^256(?=7\d{8}$)/, "+256");
+      if (!/^\+2567\d{8}$/.test(phone)) throw new Error("Enter a valid Ugandan mobile number for the payer.");
+      const membershipNo = byId("beneficiaryMembershipNo")?.value.trim() || "";
       let path;
       let body;
       if (type === "sacco_subscription") {
@@ -308,8 +4947,14 @@
         const slots = positiveInteger(byId("memberSlots")?.value);
         body = slots ? { memberSlots: slots } : {};
       } else if (state.kind === "member") {
+        if (type === "member_subscription" && !forAnotherMember && ownSubscriptionPaid()) {
+          throw new Error("Your subscription is already paid.");
+        }
+        if (forAnotherMember && (!membershipNo || membershipNo.toUpperCase() === state.session?.member?.membershipNo?.toUpperCase())) {
+          throw new Error("Enter another member’s membership number.");
+        }
         path = "/member-auth/pesapal-checkouts";
-        body = { purchaseType: type, smsCount: positiveInteger(byId("smsCount")?.value), beneficiaryMembershipNo: byId("beneficiaryMembershipNo")?.value.trim() || "" };
+        body = { purchaseType: type, smsCount: positiveInteger(byId("smsCount")?.value), beneficiaryMembershipNo: membershipNo };
       } else {
         path = "/members/pesapal-checkouts";
         body = {
@@ -319,7 +4964,7 @@
           beneficiaryMembershipNo: byId("beneficiaryMembershipNo")?.value.trim() || ""
         };
       }
-      const order = await api(path, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body });
+      const order = await api(path, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: { ...body, phone } });
       if (!order.redirectUrl) throw new Error("The payment provider did not return a checkout address.");
       const checkoutLink = document.createElement("a");
       checkoutLink.href = order.redirectUrl;
@@ -339,20 +4984,89 @@
 
   function ownTenantId() { return state.session?.user?.tenantId || state.session?.tenant?.id || ""; }
   function subscriptionName(row) {
-    const tenant = state.tenants.find((item) => item.id === row.tenantId || item.tenantId === row.tenantId);
-    return row.tenantName || row.saccoName || tenant?.name || row.tenantId || "SACCO subscription";
+    const tenant = state.session?.tenant;
+    return row.tenantName || row.saccoName || (tenant?.id === row.tenantId ? tenant?.name : "") || row.tenantId || "SACCO subscription";
   }
   function subscriptionTable(rows) {
     if (!rows.length) return empty("No subscriptions found.");
-    return `<div class="table-wrap"><table><thead><tr><th>SACCO</th><th>Status</th><th>Members</th><th>Balance due</th><th>Expiry</th></tr></thead><tbody>${rows.map((row) => `<tr><td>${escapeHtml(subscriptionName(row))}</td><td>${escapeHtml(label(row.lifecycleState || row.status))}</td><td>${integer.format(number(row.billableMembers || row.memberCount))}</td><td>${money.format(Math.max(0, number(row.amount) - number(row.paid)))}</td><td>${date(row.expiry)}</td></tr>`).join("")}</tbody></table></div>`;
+    const headings = ["SACCO", "Status", "Members", "Balance due", "Expiry"];
+    const records = rows.map((row) => [
+      escapeHtml(subscriptionName(row)),
+      statusPill(row.lifecycleState || row.status),
+      integer.format(number(row.billableMembers || row.memberCount)),
+      money.format(Math.max(0, number(row.amount) - number(row.paid))),
+      date(row.expiry)
+    ]);
+    return `
+      <div class="table-wrap subscription-table">
+        <table aria-label="SACCO subscriptions">
+          <thead><tr>${headings.map((heading) => `<th scope="col">${heading}</th>`).join("")}</tr></thead>
+          <tbody>${records.map((values) => `<tr>${values.map((value) => `<td>${value}</td>`).join("")}</tr>`).join("")}</tbody>
+        </table>
+      </div>
+      <div class="subscription-details">
+        ${records.map((values) => `<dl>${values.map((value, index) => `
+          <div class="detail-row"><dt>${headings[index]}</dt><dd>${value}</dd></div>`).join("")}</dl>`).join("")}
+      </div>`;
   }
 
-  function metric(name, value, note) { return `<article class="metric-card"><span>${name}</span><strong>${value}</strong><small>${note}</small></article>`; }
+  function metric(name, value, note) {
+    const icon = state.kind === "member" && state.currentView === "overview"
+      ? portalIcon({ Subscription: "meetings", "Balance due": "wallet", "SMS credits": "sms" }[name]) : "";
+    return `<article class="metric-card${name === "Balance due" ? " metric-balance" : ""}">${icon}<span>${name}</span><strong>${value}</strong><small>${note}</small></article>`;
+  }
+
+  function portalIcon(name) {
+    const paths = {
+      overview: "M3 10 12 3l9 7v11h-6v-7H9v7H3z",
+      members: "M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M4 21v-2c0-4 16-4 16 0v2z",
+      "staff-access": "M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M4 21v-2c0-4 16-4 16 0v2z M19 3v6 M16 6h6",
+      "member-dues": "M4 6h16v12H4z M7 12h2 M15 12h2",
+      "chairperson-settings": "M4 6h16 M4 12h16 M4 18h16 M8 4v4 M15 10v4 M10 16v4",
+      balances: "m3 8 9-5 9 5-9 5z M3 12l9 5 9-5 M3 16l9 5 9-5",
+      statement: "M6 3h9l4 4v14H6z M9 11h7 M9 15h7",
+      inbox: "M3 5h18v14H3z m0 1 9 7 9-7",
+      meetings: "M3 6h18v15H3z M7 3v6 M17 3v6 M3 11h18",
+      support: "M4 13v-2a8 8 0 0 1 16 0v2 M4 12h4v6H4z M16 12h4v6h-4z",
+      profile: "M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M4 21v-2c0-4 16-4 16 0v2z",
+      guarantees: "M12 2l8 3v6c0 5-3 8-8 11-5-3-8-6-8-11V5z m-4 9 3 3 5-5",
+      loans: "M4 6h16v12H4z M7 9h10 M7 15h10",
+      payments: "M3 7h18v12H3z M3 11h18 M7 15h3",
+      "loan-follow-up": "M5 4h14v16H5z M8 8h8 M8 12h8 M8 16h4",
+      "cash-closing": "M3 7h18v12H3z M3 11h18 M7 15h3 M15 15h2",
+      collections: "M3 7h18v12H3z M3 11h18 M10 15h4",
+      accounting: "M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h8",
+      registers: "M4 4h16v16H4z M4 9h16 M10 9v11",
+      "bulk-withdrawals": "M4 4h16v6H4z M12 12v8 M8 16l4 4 4-4",
+      "member-audit": "M4 3h12v16H4z M7 7h6 M7 11h4 M14 15a3 3 0 1 0 6 0a3 3 0 0 0-6 0 M19 17l3 3",
+      subscriptions: "M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h5",
+      sms: "M21 11a9 8 0 0 1-9 8H8l-5 2 2-5a9 8 0 1 1 16-5z M8 11h.1 M12 11h.1 M16 11h.1",
+      wallet: "M3 6h17v14H3z M17 11h5v5h-5z M3 6l13-3v3"
+    };
+    return paths[name] ? `<svg class="portal-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>` : "";
+  }
+
+  function addPortalNavigationIcons() {
+    for (const item of document.querySelectorAll(".portal-nav [data-view]")) {
+      if (!item.querySelector(".portal-icon")) item.insertAdjacentHTML("afterbegin", portalIcon(item.dataset.view));
+    }
+  }
   function statusPill(status) { const value = String(status || "pending").toLowerCase(); const tone = ["active", "trial"].includes(value) ? "active" : ["expired", "pending_payment", "expiring", "grace"].includes(value) ? "warning" : ""; return `<span class="pill ${tone}">${escapeHtml(label(value))}</span>`; }
   function empty(message) { return `<div class="empty-state">${escapeHtml(message)}</div>`; }
   function number(value) { const parsed = Number(value); return Number.isFinite(parsed) ? parsed : 0; }
   function positiveInteger(value) { const parsed = Number.parseInt(String(value || "").replaceAll(",", ""), 10); return Number.isFinite(parsed) && parsed > 0 ? parsed : null; }
   function label(value) { return String(value || "-").replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase()); }
+  function webDeviceLabel() {
+    const agent = navigator.userAgent || "";
+    const browser = agent.includes("Edg/") ? "Edge" : agent.includes("Firefox/") ? "Firefox"
+      : agent.includes("Chrome/") ? "Chrome" : agent.includes("Safari/") ? "Safari" : "Web browser";
+    const rawPlatform = navigator.userAgentData?.platform || navigator.platform || "";
+    const platform = /android/i.test(agent) ? "Android" : /iphone|ipad/i.test(agent) ? "iOS"
+      : /win/i.test(rawPlatform) ? "Windows" : /mac/i.test(rawPlatform) ? "macOS"
+      : /linux/i.test(rawPlatform) ? "Linux" : "device";
+    return `${browser} on ${platform}`.slice(0, 80);
+  }
+  function formatDateTime(value) { const parsed = new Date(value); return Number.isNaN(parsed.getTime()) ? "-" : new Intl.DateTimeFormat("en-UG", { dateStyle: "medium", timeStyle: "short" }).format(parsed); }
   function date(value) { if (!value) return "-"; const parsed = new Date(`${value}T00:00:00`); return Number.isNaN(parsed.getTime()) ? escapeHtml(value) : new Intl.DateTimeFormat("en-UG", { day: "numeric", month: "short", year: "numeric" }).format(parsed); }
   function escapeHtml(value) { return String(value ?? "").replace(/[&<>'"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[character]); }
 
@@ -372,13 +5086,14 @@
   }
 
   async function api(path, options = {}, token = state.token) {
+    const { keepEnvelope, ...requestOptions } = options;
     const headers = { Accept: "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(options.headers || {}) };
     let body = options.body;
-    if (body !== undefined && body !== null && typeof body !== "string") {
+    if (body !== undefined && body !== null && typeof body !== "string" && !(body instanceof FormData)) {
       headers["Content-Type"] = "application/json";
       body = JSON.stringify(body);
     }
-    const response = await fetch(`${API}${path}`, { ...options, headers, body });
+    const response = await fetch(`${API}${path}`, { ...requestOptions, headers, body });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
       const error = new Error(payload.error?.message || payload.message || `Request failed (${response.status}).`);
@@ -386,6 +5101,6 @@
       error.code = payload.error?.code || payload.code || "";
       throw error;
     }
-    return payload.data ?? payload;
+    return keepEnvelope ? payload : payload.data ?? payload;
   }
 })();

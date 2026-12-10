@@ -3,21 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0b1739">
-  <meta name="description" content="Tereka Online subscriptions and SMS credits portal">
+  <meta name="theme-color" content="#13221c">
+  <meta name="description" content="Tereka Online SACCO workspace">
   <title>Tereka Online Portal</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/portal/portal.css?v=20261127-1">
+  <link id="portalInstallManifest" rel="manifest">
+  <link id="portalTouchIcon" rel="apple-touch-icon">
+  <link rel="stylesheet" href="/portal/portal.css?v=20261209-prepaid-shares">
 </head>
-<body>
+<body class="portal-sign-in">
   <div class="portal-shell">
     <header class="topbar">
       <a class="brand" href="/portal/" aria-label="Tereka Online portal home">
         <span class="brand-mark">T</span>
-        <span><strong>Tereka Online</strong><small>Subscriptions &amp; messaging</small></span>
+        <span><strong>Tereka Online</strong><small>SACCO workspace</small><small class="mobile-sign-in-subtitle">SACCO portal</small></span>
       </a>
       <div id="sessionActions" class="session-actions" hidden>
         <span id="sessionIdentity"></span>
+        <span id="memberTopIdentity" class="member-top-identity" hidden><span id="memberTopInitial" aria-hidden="true"></span><strong id="memberTopName"></strong></span>
         <button id="logoutButton" class="button ghost compact" type="button">Sign out</button>
       </div>
     </header>
@@ -25,54 +28,90 @@
     <main>
       <section id="loginView" class="login-layout">
         <div class="login-copy">
-          <span class="eyebrow">Secure web payments</span>
-          <h1>Manage access without purchasing inside the mobile apps.</h1>
-          <p>Proprietors, SACCO officials and members can review subscriptions and purchase SMS credits through one protected portal.</p>
-          <div class="trust-list">
-            <span>Tenant-isolated accounts</span>
-            <span>Pesapal verified payments</span>
-            <span>Automatic entitlement updates</span>
+          <div class="login-intro">
+            <p class="login-kicker">SACCO portal</p>
+            <h1>Manage your SACCO account.</h1>
           </div>
+          <p class="login-provider">Payments processed by <strong>Pesapal</strong></p>
         </div>
 
-        <section class="card login-card" aria-labelledby="loginTitle">
+        <section class="login-card" aria-labelledby="loginTitle">
           <div>
-            <span class="eyebrow">Account access</span>
             <h2 id="loginTitle">Sign in</h2>
-            <p class="muted">Use the same credentials issued for your Tereka account.</p>
+            <p class="login-hint">Use your existing Tereka account.</p>
           </div>
           <div class="account-switch" role="group" aria-label="Account type">
-            <button class="active" type="button" data-account-type="staff">Proprietor / SACCO</button>
-            <button type="button" data-account-type="member">Member</button>
+            <button class="active" type="button" data-account-type="staff" aria-pressed="true">Staff</button>
+            <button type="button" data-account-type="member" aria-pressed="false">Member</button>
           </div>
           <form id="loginForm" class="form-stack">
-            <label><span>SACCO or platform code</span><input id="saccoCode" name="saccoCode" autocomplete="organization" required placeholder="e.g. HOIM or PLATFORM"></label>
+            <label id="saccoCodeField"><span>SACCO ID</span><input id="saccoCode" name="saccoCode" autocomplete="organization" required></label>
             <label><span id="identifierLabel">Email, phone or username</span><input id="identifier" name="identifier" autocomplete="username" required></label>
-            <label><span>Password</span><input id="password" name="password" type="password" autocomplete="current-password" required></label>
+            <div class="password-field">
+              <label for="password"><span>Password</span></label>
+              <div class="password-input">
+                <input id="password" name="password" type="password" autocomplete="current-password" required>
+                <button id="passwordToggle" type="button" aria-label="Show password" aria-controls="password" aria-pressed="false">
+                  <span class="password-eye" aria-hidden="true"></span>
+                </button>
+              </div>
+            </div>
             <div id="loginMessage" class="message" role="alert" hidden></div>
-            <button id="loginButton" class="button primary" type="submit">Sign in securely</button>
+            <button id="loginButton" class="button primary" type="submit">Sign in</button>
           </form>
+          <div id="publicAccountActions" class="action-row">
+            <button id="openPasswordReset" class="button ghost" type="button">Forgot password?</button>
+            <button id="openGroupRegistration" class="button ghost" type="button">Register group</button>
+          </div>
         </section>
       </section>
 
       <section id="appView" class="app-layout" hidden>
         <aside class="side-card">
+          <a class="brand member-sidebar-brand" href="/portal/" hidden><span class="brand-mark" aria-hidden="true">T</span><span><strong>Tereka Online</strong><small>SACCO workspace</small></span></a>
           <div class="profile-block">
             <span id="profileInitial" class="profile-initial">T</span>
             <strong id="profileName">Tereka account</strong>
             <small id="profileContext">Subscription portal</small>
+            <small id="profileWorkspace" hidden></small>
           </div>
           <nav class="portal-nav" aria-label="Portal navigation">
-            <button class="active" type="button" data-view="overview"><span>Overview</span><small>Account status</small></button>
-            <button type="button" data-view="subscriptions"><span>Subscriptions</span><small>Access and capacity</small></button>
-            <button type="button" data-view="sms"><span>SMS credits</span><small>Messaging balance</small></button>
+            <button class="active" type="button" data-view="overview" aria-current="page"><span>Overview</span></button>
+            <button type="button" data-view="members" hidden><span>Members</span></button>
+            <button type="button" data-view="staff-access" hidden><span>Staff access</span></button>
+            <button type="button" data-view="member-dues" hidden><span>Member dues</span></button>
+            <button type="button" data-view="chairperson-settings" hidden><span>Settings</span></button>
+            <button type="button" data-view="balances" hidden><span>Balances</span></button>
+            <button type="button" data-view="statement" hidden><span>Statement</span></button>
+            <button type="button" data-view="inbox" hidden><span>Inbox</span></button>
+            <button type="button" data-view="meetings" hidden><span>Meetings</span></button>
+            <button type="button" data-view="support" hidden><span>Support</span></button>
+            <button type="button" data-view="profile" hidden><span>Profile</span></button>
+            <button type="button" data-view="sessions" hidden><span>Active sessions</span></button>
+            <button type="button" data-view="guarantees" hidden><span>Guarantees</span></button>
+            <button type="button" data-view="loans" hidden><span>Loans</span></button>
+            <button type="button" data-view="payments" hidden><span>Payments</span></button>
+            <button type="button" data-view="loan-follow-up" hidden><span>Loan follow-up</span></button>
+            <button type="button" data-view="collections" hidden><span>Collections</span></button>
+            <button type="button" data-view="accounting" hidden><span>Accounting</span></button>
+            <button type="button" data-view="registers" hidden><span>Registers</span></button>
+            <button type="button" data-view="member-audit" hidden><span>Member audit</span></button>
+            <button type="button" data-view="cash-closing" hidden><span>Cash closing</span></button>
+            <button type="button" data-view="bulk-withdrawals" hidden><span>Bulk withdrawals</span></button>
+            <button type="button" data-view="platform-relworx" hidden><span>Relworx mobile money</span></button>
+            <button type="button" data-view="platform-saccos" hidden><span>SACCOs</span></button>
+            <button type="button" data-view="subscriptions"><span>Subscriptions</span></button>
+            <button type="button" data-view="sms"><span>SMS credits</span></button>
+            <button type="button" data-view="platform-security" hidden><span>Security and audit</span></button>
+            <button type="button" data-view="platform-payment-methods" hidden><span>Payment methods</span></button>
+            <button type="button" data-view="platform-deposit-channels" hidden><span>SACCO deposit channels</span></button>
           </nav>
-          <div class="support-note"><strong>Need assistance?</strong><span>Contact Tereka support with your SACCO code and payment reference.</span></div>
+          <footer class="support-note"><strong>Need assistance?</strong><span>Contact Tereka support with your SACCO code and payment reference.</span></footer>
         </aside>
 
         <section class="workspace">
           <div class="workspace-heading">
-            <div><span id="viewEyebrow" class="eyebrow">Account overview</span><h1 id="viewTitle">Welcome back</h1></div>
+            <div><span id="viewEyebrow" class="eyebrow">Account overview</span><h1 id="viewTitle" tabindex="-1">Welcome back</h1></div>
             <button id="refreshButton" class="button ghost" type="button">Refresh</button>
           </div>
           <div id="statusMessage" class="message" role="status" hidden></div>
@@ -84,11 +123,11 @@
 
   <dialog id="purchaseDialog" class="purchase-dialog">
     <form id="purchaseForm" method="dialog" class="form-stack">
-      <div class="dialog-heading"><div><span class="eyebrow">Pesapal checkout</span><h2 id="purchaseTitle">Purchase</h2></div><button class="icon-button" value="cancel" aria-label="Close">&times;</button></div>
+      <div class="dialog-heading"><div><span class="eyebrow">Pesapal checkout</span><h2 id="purchaseTitle">Purchase</h2></div><button class="icon-button" type="button" data-close-purchase aria-label="Close">&times;</button></div>
       <p id="purchaseDescription" class="muted"></p>
       <div id="purchaseFields"></div>
       <div id="purchaseMessage" class="message" role="alert" hidden></div>
-      <div class="dialog-actions"><button class="button ghost" value="cancel">Cancel</button><button id="purchaseSubmit" class="button primary" type="submit" value="default">Continue to Pesapal</button></div>
+      <div class="dialog-actions"><button class="button ghost" type="button" data-close-purchase>Cancel</button><button id="purchaseSubmit" class="button primary" type="submit" value="default">Continue to Pesapal</button></div>
     </form>
   </dialog>
 
@@ -102,6 +141,8 @@
     </form>
   </dialog>
 
-  <script src="/portal/portal.js?v=20261127-1"></script>
+  <dialog id="accountDialog" class="purchase-dialog" aria-labelledby="accountDialogTitle"></dialog>
+  <script src="/portal/admin-workspace.js?v=20261209-deposit-channels"></script>
+  <script src="/portal/portal.js?v=20261209-prepaid-shares"></script>
 </body>
 </html>
