@@ -5101,11 +5101,12 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void financialTransactionPostingUsesMakerCheckerAndUpdatesBalances() throws Exception {
-		String makerToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String adminToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String makerToken = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
 		String checkerEmail = "checker-" + System.currentTimeMillis() + "@greenvalley.local";
 
 		MvcResult createdChecker = mockMvc.perform(post("/api/v1/users")
-						.header("Authorization", "Bearer " + makerToken)
+						.header("Authorization", "Bearer " + adminToken)
 						.contentType("application/json")
 						.content("""
 								{
@@ -5118,11 +5119,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andReturn();
 		String checkerUserId = objectMapper.readTree(createdChecker.getResponse().getContentAsString()).path("data").path("id").asString();
 		mockMvc.perform(put("/api/v1/users/" + checkerUserId + "/roles")
-						.header("Authorization", "Bearer " + makerToken)
+						.header("Authorization", "Bearer " + adminToken)
 						.contentType("application/json")
 						.content("""
 								{
-								  "roleIds": ["role_green_admin"]
+								  "roleIds": ["role_green_treasurer"]
 								}
 								"""))
 				.andExpect(status().isOk());
@@ -5505,7 +5506,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	@Test
 	void closedAccountingPeriodsBlockFinancialPosting() throws Exception {
 		String makerToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
-		String checkerToken = loginAndReturnToken();
+		String checkerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
 		String currentPeriodId = ensureCurrentAccountingPeriod("tenant_green");
 
 		try {
@@ -6105,6 +6106,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void memberCanInitiateMobileMoneyPaymentRequest() throws Exception {
+		jdbcTemplate.update("UPDATE tenants SET mobile_money_collection_active = TRUE WHERE id = 'tenant_green'");
+		entityManager.clear();
 		String memberToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
 		String staffToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
 		String externalReference = "MM-REQUEST-" + System.currentTimeMillis();
@@ -7308,6 +7311,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				"SELECT shares_balance FROM members WHERE id = 'member_green_daniel'", java.math.BigDecimal.class);
 		try {
 			jdbcTemplate.update("UPDATE members SET savings_balance = 10000000 WHERE id = 'member_green_daniel'");
+			entityManager.clear();
 
 			// A high-value transfer (>= 5,000,000) also needs a member authorization (>= 1,000,000).
 			MvcResult created = mockMvc.perform(post("/api/v1/savings-transfers")
@@ -7416,6 +7420,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void memberPaysMembershipDuesViaMobileMoney() throws Exception {
+		jdbcTemplate.update("UPDATE tenants SET mobile_money_collection_active = TRUE WHERE id = 'tenant_green'");
+		entityManager.clear();
 		String staffToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
 		String memberToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
 		String membershipId = null;
@@ -7535,6 +7541,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void memberPaidPlatformFeeUpdatesSaccoSubscriptionCapacity() throws Exception {
+		jdbcTemplate.update("UPDATE tenants SET mobile_money_collection_active = TRUE WHERE id = 'tenant_green'");
+		entityManager.clear();
 		String memberToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
 		String reference = "MM-PLATFORM-FEE-" + System.currentTimeMillis();
 		var originalSubscription = jdbcTemplate.queryForMap("""
@@ -9532,12 +9540,12 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 						.contentType("application/json")
 						.content("""
 								{
-								  "roleIds": ["role_green_admin", "role_green_loans_officer"]
+								  "roleIds": ["role_green_chairperson", "role_green_loans_officer"]
 								}
 								"""))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.roleIds.length()", is(2)))
-				.andExpect(jsonPath("$.data.roleIds", hasItem("role_green_admin")))
+				.andExpect(jsonPath("$.data.roleIds", hasItem("role_green_chairperson")))
 				.andExpect(jsonPath("$.data.roleIds", hasItem("role_green_loans_officer")));
 	}
 
