@@ -2734,6 +2734,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andReturn();
 		String loanId = objectMapper.readTree(created.getResponse().getContentAsString())
 				.path("data").path("id").asString();
+		resetPaidLoanToSubmitted(loanId);
 
 		mockMvc.perform(patch("/api/v1/loans/" + loanId + "/status")
 						.header("Authorization", "Bearer " + admin)
@@ -5214,7 +5215,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.savingsBalance", is(125000.00)))
 				.andExpect(jsonPath("$.data.sharesBalance", is(0)))
-				.andExpect(jsonPath("$.data.welfareBalance", is(0.00)));
+				.andExpect(jsonPath("$.data.welfareBalance", is(0)));
 
 		mockMvc.perform(get("/api/v1/members/" + memberId + "/statement")
 						.header("Authorization", "Bearer " + makerToken))
@@ -7311,6 +7312,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				"SELECT shares_balance FROM members WHERE id = 'member_green_daniel'", java.math.BigDecimal.class);
 		try {
 			jdbcTemplate.update("UPDATE members SET savings_balance = 10000000 WHERE id = 'member_green_daniel'");
+			jdbcTemplate.update("""
+					INSERT INTO member_fund_balances (id, tenant_id, member_id, fund_code, balance)
+					VALUES ('balance_test_high_value', 'tenant_green', 'member_green_daniel', 'savings', 10000000)
+					ON CONFLICT (tenant_id, member_id, fund_code) DO UPDATE SET balance = EXCLUDED.balance
+					""");
 			entityManager.flush();
 			entityManager.clear();
 
@@ -8118,7 +8124,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	}
 
 	@Test
-	void saccoUserCanSubmitLoanForActiveMemberAndAuditIsWritten() throws Exception {
+	void saccoUserCanRecordPaidLoanForActiveMemberAndAuditIsWritten() throws Exception {
 		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
 		FundedMember borrower = newFundedActiveMember(token);
 		jdbcTemplate.update("UPDATE members SET savings_balance = 2000000 WHERE id = ?", borrower.memberId());
@@ -8139,10 +8145,10 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isCreated())
 				.andExpect(jsonPath("$.data.tenantId", is("tenant_green")))
 				.andExpect(jsonPath("$.data.memberId", is(borrower.memberId())))
-				.andExpect(jsonPath("$.data.status", is("submitted")))
-				.andExpect(jsonPath("$.data.stage", is("Credit Appraisal")))
-				.andExpect(jsonPath("$.data.balance", is(0)))
-				.andExpect(jsonPath("$.data.channel", is("staff")))
+				.andExpect(jsonPath("$.data.status", is("active")))
+				.andExpect(jsonPath("$.data.stage", is("Disbursed")))
+				.andExpect(jsonPath("$.data.balance", is(1488000.0)))
+				.andExpect(jsonPath("$.data.channel", is("cash")))
 				.andExpect(jsonPath("$.data.repaymentMonths", is(12)))
 				.andReturn();
 
@@ -8151,7 +8157,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		mockMvc.perform(get("/api/v1/audit-events")
 						.header("Authorization", "Bearer " + token))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[0].action", is("Submitted loan application for " + borrower.membershipNo())))
+				.andExpect(jsonPath("$.data[0].action", is("Recorded signed paid loan form FORM-TEST-APPLICATION for " + borrower.membershipNo())))
 				.andExpect(jsonPath("$.data[0].resourceType", is("loan")))
 				.andExpect(jsonPath("$.data[0].resourceId", is(loanId)));
 	}
@@ -8223,6 +8229,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isCreated())
 				.andReturn();
 		String loanId = objectMapper.readTree(createdLoan.getResponse().getContentAsString()).path("data").path("id").asString();
+		resetPaidLoanToSubmitted(loanId);
 
 		mockMvc.perform(post("/api/v1/loans/" + loanId + "/appraisals")
 						.header("Authorization", "Bearer " + token)
@@ -8382,6 +8389,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 		String loanId = objectMapper.readTree(createdLoan.getResponse().getContentAsString()).path("data").path("id").asString();
 		jdbcTemplate.update("UPDATE members SET savings_balance = 900000 WHERE id = ?", decisionBorrowerId);
+		resetPaidLoanToSubmitted(loanId);
 
 		mockMvc.perform(patch("/api/v1/loans/" + loanId + "/status")
 						.header("Authorization", "Bearer " + chairpersonToken)
@@ -8641,6 +8649,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andReturn();
 
 		String loanId = objectMapper.readTree(createdLoan.getResponse().getContentAsString()).path("data").path("id").asString();
+		resetPaidLoanToSubmitted(loanId);
 
 		MvcResult guarantor = mockMvc.perform(post("/api/v1/loans/" + loanId + "/guarantors")
 						.header("Authorization", "Bearer " + staffToken)
@@ -9712,7 +9721,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		String managedBranchId = objectMapper.readTree(createdBranch.getResponse().getContentAsString()).path("data").path("id").asString();
 		jdbcTemplate.update("""
 				INSERT INTO user_roles (user_id, role_id, tenant_id)
-				VALUES (?, 'role_green_secretary', 'tenant_green')
+				VALUES (?, 'role_green_treasurer', 'tenant_green')
 				ON CONFLICT DO NOTHING
 				""", managerUserId);
 		String branchManagerToken = loginAndReturnToken(managerEmail, "Plain@12345");
@@ -10059,7 +10068,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 		jdbcTemplate.update("""
 				INSERT INTO user_roles (user_id, role_id, tenant_id)
-				VALUES (?, 'role_green_secretary', 'tenant_green')
+				VALUES (?, 'role_green_treasurer', 'tenant_green')
 				ON CONFLICT DO NOTHING
 				""", managerUserId);
 		MvcResult member = mockMvc.perform(post("/api/v1/members")
@@ -10805,6 +10814,19 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		request.put("treasurerConfirmedEligibility", true);
 		request.put("paidChannel", "cash");
 		return objectMapper.writeValueAsString(request);
+	}
+
+	private void resetPaidLoanToSubmitted(String loanId) {
+		jdbcTemplate.update("""
+				UPDATE loans
+				SET status = 'submitted', stage = 'Credit Appraisal', balance = 0,
+				    first_approved_by_user_id = NULL, first_approved_at = NULL,
+				    approved_by_user_id = NULL, approved_at = NULL,
+				    disbursed_by_user_id = NULL, disbursed_at = NULL
+				WHERE id = ?
+				""", loanId);
+		jdbcTemplate.update("DELETE FROM loan_repayment_schedules WHERE loan_id = ?", loanId);
+		entityManager.clear();
 	}
 
 	/**
