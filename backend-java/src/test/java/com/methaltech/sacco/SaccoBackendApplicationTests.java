@@ -1,6 +1,8 @@
 package com.methaltech.sacco;
 
 import com.methaltech.sacco.accounting.MobileMoneyReconciliationJob;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -15,6 +17,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.transaction.annotation.Transactional;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -42,6 +45,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @AutoConfigureMockMvc
+	@Transactional
 	@SpringBootTest(
 		webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
 		properties = {
@@ -59,6 +63,9 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Autowired
 	private JdbcTemplate jdbcTemplate;
+
+	@PersistenceContext
+	private EntityManager entityManager;
 
 	@Autowired
 	private MeterRegistry meterRegistry;
@@ -2768,6 +2775,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andReturn();
 
 		String memberId = objectMapper.readTree(createdMember.getResponse().getContentAsString()).path("data").path("id").asString();
+		entityManager.flush();
 		String storedNationalId = jdbcTemplate.queryForObject(
 				"SELECT national_id FROM members WHERE id = ?",
 				String.class,
@@ -10703,6 +10711,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		// debt-service-ratio and cover gates. 900,000 savings mirrors the standing seed member's profile.
 		jdbcTemplate.update(
 				"UPDATE members SET savings_balance = 900000, shares_balance = 150000 WHERE id = ?", memberId);
+		entityManager.clear();
 
 		return new FundedMember(memberId, membershipNo);
 	}
