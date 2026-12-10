@@ -185,7 +185,17 @@ jobs:
 
       - name: Build Android APK
         working-directory: mobile/${{ matrix.app }}
-        run: flutter build apk --debug
+        run: |
+          for attempt in 1 2 3; do
+            if flutter build apk --debug; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Android dependency/build attempt $attempt failed; retrying in 15 seconds."
+              sleep 15
+            fi
+          done
+          exit 1
 
   staff-ios-build:
     name: Staff iOS compile

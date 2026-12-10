@@ -7099,7 +7099,6 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 					java.sql.Date.valueOf(java.time.LocalDate.now().minusDays(30)), membershipId);
 			entityManager.clear();
 			org.junit.jupiter.api.Assertions.assertTrue(memberSubscriptionService.expireLapsed() >= 1);
-			entityManager.flush();
 			org.junit.jupiter.api.Assertions.assertEquals("expired",
 					jdbcTemplate.queryForObject("SELECT status FROM member_subscriptions WHERE id = ?", String.class, membershipId));
 
@@ -7619,7 +7618,6 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 			jdbcTemplate.update("UPDATE tenants SET status = 'active' WHERE id = 'tenant_green'");
 			entityManager.clear();
 			org.junit.jupiter.api.Assertions.assertTrue(subscriptionLifecycleService.expireLapsed() >= 1);
-			entityManager.flush();
 			org.junit.jupiter.api.Assertions.assertEquals("expired",
 					jdbcTemplate.queryForObject("SELECT status FROM subscriptions WHERE tenant_id = 'tenant_green'", String.class));
 			org.junit.jupiter.api.Assertions.assertEquals("suspended",
