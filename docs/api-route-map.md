@@ -184,10 +184,21 @@ All JSON responses should follow one of these shapes:
 | GET | `/tenants/:id/profile` | Get SACCO legal/contact profile. | Required |
 | PATCH | `/tenants/:id/profile` | Update SACCO legal/contact profile. | SACCO admin or platform admin |
 | GET | `/users` | List users in current tenant. | Required |
+| GET | `/users/platform-accounts` | List non-deleted `tenant_platform` staff accounts only. | Platform `users:view` |
 | POST | `/users` | Create a user with hashed password. | Admin |
 | POST | `/users/official-staff-access` | Create or reuse a staff login for an assigned SACCO official, grant the matching role and link it to the member. | Platform admin |
+| POST | `/users/official-staff-access/resend` | Reissue and deliver an official's temporary password while first-login onboarding is incomplete. | Platform `users:create` |
+| PUT | `/users/:id` | Update a staff profile without changing tenant scope or account status. | Chairperson or platform admin with `users:create` |
+| PATCH | `/users/:id/status` | Activate or suspend a staff account; self-suspension is blocked. | Chairperson or platform admin with `users:create` |
+| DELETE | `/users/:id` | Soft-delete a staff account; self-deletion is blocked. | Chairperson or platform admin with `users:create` |
 | GET | `/users/:id/roles` | List assigned roles for a staff user. | Admin |
 | PUT | `/users/:id/roles` | Replace assigned roles for a staff user. | Admin |
+| GET | `/users/:id/sessions` | List active sessions for an accessible staff account. | Chairperson or platform admin with `users:create` |
+| POST | `/users/:id/sessions/:sessionId/revoke` | Revoke one active session belonging to the selected account. | Chairperson or platform admin with `users:create` |
+| POST | `/users/:id/sessions/revoke` | Revoke every active session for another staff account. | Chairperson or platform admin with `users:create` |
+| PATCH | `/users/:id/mfa` | Enable or disable MFA for an accessible staff account. | Chairperson or platform admin with `users:create` |
+| POST | `/users/:id/password-reset` | Deliver an email reset code, then create a 30-minute reset request; production responses return only a masked destination. | Chairperson or platform admin with `users:create` |
+| GET | `/users/:id/password-resets` | List recent password-reset request status for an accessible staff account. | Chairperson or platform admin with `users:create` |
 | POST | `/auth/login` | Authenticate staff with `saccoCode`, `username`, and `password`; legacy `email` plus `password` remains accepted for automation. | Public |
 | POST | `/auth/logout` | End current session. | Required |
 | GET | `/auth/me` | Get current authenticated user. | Required |
@@ -201,6 +212,7 @@ All JSON responses should follow one of these shapes:
 | POST | `/member-auth/logout` | End current member session. | Member |
 | GET | `/roles` | List roles for current tenant. | Required |
 | POST | `/roles` | Create custom role. | Admin |
+| PATCH | `/roles/:id` | Rename a non-protected custom role and replace its permission set. | Chairperson or platform admin with `roles:create` |
 | GET | `/permissions` | List known permissions. | Required |
 | GET | `/audit-events` | List tenant audit events. | Required |
 | POST | `/audit-events` | Write an audit event. | Internal/admin |

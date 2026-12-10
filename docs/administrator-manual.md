@@ -44,7 +44,7 @@ Subscription billing follows the configured SACCO member-count model:
 
 ### SACCO official onboarding
 
-- Proprietor registration captures a chairperson, treasurer, and secretary as the SACCO's first three verified members.
+- Proprietor registration captures a chairperson, vice chairperson, secretary, and treasurer as the SACCO's initial officials.
 - Every official must have an active email address, an active international-format phone number, or both.
 - The selected email or SMS channel receives a generated temporary password. First login requires a password change before staff access is granted.
 
@@ -73,6 +73,38 @@ Administrators should apply these controls:
 
 Role and permission changes are tenant-scoped and audited.
 
+### Web portal staff access
+
+In `/portal/`, a Chairperson with `users:view` can open **Staff access** and see only staff
+accounts belonging to their SACCO. The `users:create` permission and Chairperson role are both
+required for mutations.
+
+The Chairperson can:
+
+- Invite staff by email; tenant identity comes from the authenticated session and is not entered in the form.
+- Edit a staff name, email, and telephone without changing tenant scope.
+- Suspend or reactivate another account. The signed-in Chairperson cannot suspend their own account.
+- Inspect another staff member's active sessions, revoke one session, or revoke all sessions.
+- Reset another staff member's MFA and send a password-reset code to the masked registered email destination.
+- Assign one or more tenant roles and create or edit non-protected custom roles using only permissions the Chairperson already holds.
+
+Protected roles cannot be edited. Password-reset codes are delivered before reset state is saved;
+failed delivery does not lock the account and production responses never expose the code.
+
+### Proprietor platform staff access
+
+In `/AdminPortal/`, open **Security and audit**. `users:view` grants read-only access to the
+platform staff directory without granting audit, policy, or role access. Platform Admin or Platform
+Super Admin authority plus the corresponding mutation permission is required to:
+
+- Invite, edit, suspend, or reactivate platform staff.
+- Inspect and selectively revoke sessions or revoke all sessions.
+- Reset MFA or send a password-reset code to a masked email destination.
+- Assign platform roles and create or edit non-protected platform roles.
+
+The signed-in platform administrator cannot suspend or force-logout their own account. Platform
+staff operations use `tenant_platform`; no SACCO tenant selector is exposed.
+
 ### Protected Role Matrix
 
 The default seed includes protected roles for platform oversight and SACCO operations. These roles give a safe starting point before creating SACCO-specific custom roles.
@@ -84,8 +116,7 @@ The default seed includes protected roles for platform oversight and SACCO opera
 | Platform Billing Officer | Platform | Dashboard, SACCO Registration view, Subscriptions, Billing reports, Operations |
 | Platform Compliance Officer | Platform | Dashboard, SACCO Registration view, Transactions view, Loans view, Accounting view, Approvals view, Operations, Reports |
 | Platform Support Officer | Platform | Dashboard, SACCO Registration view, Members view, Operations, Reports, Complaints, Notifications |
-| SACCO Administrator | SACCO | Dashboard, Members, Transactions, Loans, Approvals, Operations, Reports, Users/Roles |
-| Chairperson | SACCO | Dashboard, Loans, Approvals, Reports, Operations, Governance |
+| Chairperson | SACCO | Dashboard, Members, Loans, Approvals, Reports, Operations, Governance, Users/Roles, and SACCO settings |
 | Treasurer | SACCO | Dashboard, Transactions, Finance approvals, Reports, Operations, Accounting |
 | Secretary | SACCO | Dashboard, Members, Member approvals, Reports, Governance, Complaints |
 | Accountant | SACCO | Dashboard, Transactions, Accounting, Reconciliation, Reports, Operations |

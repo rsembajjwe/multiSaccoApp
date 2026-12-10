@@ -4,12 +4,10 @@ This manual is for SACCO staff and members using the SACCO Management Platform.
 
 ## Login
 
-1. Open the web app at `http://127.0.0.1:5173`.
-2. Enter the required `Code`, `Username`, and `Password`.
-3. Use `PLATFORM` for platform administration, or the assigned SACCO code for SACCO staff and members.
-4. After login, the app opens the correct workspace based on whether the authenticated account is a member, treasurer, secretary, chairperson, SACCO admin, or platform admin.
-
-The login screen includes demo account buttons for development/demo testing. These fill the login form with seeded local credentials, but the same seeded credentials are blocked when production demo logins are disabled.
+1. Open `/portal/` and choose **Member** or **SACCO Staff**.
+2. Enter your SACCO ID, username, and password.
+3. For platform administration, open `/AdminPortal/` and enter your username and password.
+4. Complete verification if your account requires it, then open the workspace for your role.
 
 Staff users see only records for their SACCO unless they are platform administrators.
 Platform administrators can also be limited by assigned platform roles and permissions.
@@ -22,6 +20,41 @@ Member and staff lifecycle changes are deliberate actions:
 - Activate the membership first before linking or activating its staff account.
 - Deployments and application restarts do not change live membership, staff, or fund records.
 
+## Staff Access
+
+In the SACCO Staff web portal, the **Staff access** menu is visible to accounts with `users:view`.
+Read-only users can inspect their SACCO's staff directory. A Chairperson with `users:create` can:
+
+- Invite staff through their registered email address.
+- Correct staff profile details.
+- Suspend or reactivate another staff account.
+- Inspect active sessions and revoke one session or every session.
+- Reset another staff member's MFA or email a password-reset code.
+- Assign tenant roles.
+
+With `roles:view` and `roles:create`, the Chairperson can also create or edit non-protected custom
+roles. Permission choices are limited to permissions the Chairperson already holds. The current
+Chairperson cannot suspend or force-logout their own account.
+
+Platform administrators use **Security and audit** in `/AdminPortal/` for equivalent platform staff
+controls. Password-reset confirmations show only a masked destination; never ask a staff member to
+share a password, MFA code, or reset code.
+
+## Payment Methods
+
+In the Admin Portal, open **Payment methods** to compare cash, mobile money, and other channels for Tereka subscriptions and SMS purchases. The report requires `subscriptions:view`.
+
+- Choose a Kampala date range. If you can view the SACCO directory, you can also filter to one SACCO.
+- Compare the UGX amount, number of collected payments, and share of total collections for each method.
+- Switch **Records** to **Uncollected attempts** to inspect pending or failed payments separately. Use payment and provider references to trace individual records.
+- A Pesapal payment counts as mobile money when the provider identifies a mobile-money method. Other or unidentified channels appear in a separate category.
+
+## SACCO Deposit Channels
+
+In the Admin Portal, open **SACCO deposit channels** with the `reports:view` permission. Choose a Kampala date range and optional fund product, then apply the filters to compare cash and mobile-money deposit counts and amounts by SACCO.
+
+Select **View deposits** to see each matching posted deposit, its fund product, channel, posting date, and available references. The report excludes pending deposits, posted reversals, bank transfers, and platform billing.
+
 ## Complimentary Access
 
 In the proprietor app, open **Billing** to grant temporary free access. This action requires the
@@ -33,6 +66,24 @@ In the proprietor app, open **Billing** to grant temporary free access. This act
 - A member grant does not mark the UGX 5,000 annual subscription as paid and does not create revenue.
 - Member access cannot continue beyond the SACCO's own active subscription expiry.
 - Suspended, inactive, and exited members are excluded from the member selector.
+
+## Share Purchases
+
+The Chairperson sets **Share price** in SACCO Settings. A new purchase must equal that price, and each member can buy one share per Kampala calendar day. A pending payment reserves the day's purchase while it is open. The price saved on a purchase stays with that purchase when the Chairperson changes the price.
+
+Members can open the **Share register** from their dashboard to see the share price and their recorded share count and ledger value. The monthly passbook grid shows dates, references, a tick for each purchased share, separate reversal marks, and opening and carry-forward counts. Earlier share balances remain part of the total value. An audited opening quantity counts toward holdings and carry-forward without creating a purchase or changing the balance. A balance with no recorded quantity is shown as unverified.
+
+In the Member web portal, **Overview** shows Savings, Shares, Welfare, and Loan balance. Open the tabs below those totals to see Savings and Welfare products, the Shares passbook, or individual loans. Choose a **Share product** to limit the passbook and its counts to that product.
+
+The **Daily share calendar** marks a share on its purchase date in Kampala time after posting. A reversed purchase has a separate mark. **Opening shares** shows one ticked box for each share carried into the selected period.
+
+Under **Settings → Annual deposit split**, the Chairperson sets the policy year, share product, whether a share is required when the daily slot is available, and the Savings or Welfare percentages for the remainder. The percentages must total 100%. A member who already bought or reserved one share that day receives no second share in a split deposit.
+
+In Treasurer **Collections → Split cash deposit**, select the member and enter the amount actually received. Preview the allocations before posting. This workflow records the product amounts together under one split receipt reference.
+
+To accept prepaid shares, enable them in the annual policy and set the share price, daily maximum and Savings overflow product. A cash deposit of UGX 35,000 at UGX 5,000 per share and one share per day funds seven dates with available slots. Only posted shares are ticked. Cash is recorded when received. The system credits future shares as their dates arrive and sends any amount that does not fit through 31 December to the selected Savings product.
+
+In the Staff web portal, open **Member audit**, select a member, and choose **Open share register** under Shares. Staff with transaction-view access can review the same monthly register within their assigned SACCO and branch scope.
 
 ## Member Management
 
@@ -214,3 +265,19 @@ In Staff, the Chairperson can open **Settings → SACCO controls → Withdrawal 
 The Treasurer reviews the payout, fee, and total debit before submitting. The fee stays fixed for the pending request. Approval posts the total to member savings and records the fee as separate income in the journal. Rejection releases the full reservation. For a bulk request, the preview and PDF show the maximum affordable payout and fee for each member, together with the total debit.
 
 The bulk withdrawal PDF menu offers **Fund totals**, **By product**, **Selected products**, and **Withdrawal preview**. Fund totals shows each member's savings, shares, welfare, and combined balance. By product shows product totals and member balances. Selected products limits the report to the checked products. Withdrawal preview lists the maximum payout, fee, and total debit.
+
+## Daily cash closing and loan follow-up
+
+In Staff, open **Daily cash closing** from the dashboard. Choose the cash-book date and compare opening cash, receipts, payouts and expected closing cash. The Treasurer enters the actual amount counted and explains any difference. The Chairperson opens the same date and marks the submitted count as reviewed. Export the A4 PDF from either role. The PDF for a submitted count uses the figures captured at submission. If later cash entries change those figures, the report is marked as stale and the Treasurer can submit a fresh count. Previous counts remain in the audit history.
+
+Each loan in Staff **Loans** and Member **My loans** shows the loan amount, outstanding balance, and disbursement date. Loans without a disbursement date show the date they were recorded.
+
+In Staff **Loans**, select **Loan follow-up and receipts**. Filter outstanding loans by overdue, due within seven days or partially paid. Search an exact receipt reference to see its amount, member, channel, status and date before entering a repayment.
+
+The Staff loan list refreshes its first page every 45 seconds while it is visible, and its refresh button reloads the full list from the first page. The Member app refreshes balances every 45 seconds when Home or Loans is visible. Pull-to-refresh reads the latest data on demand.
+### Portal sign-in
+
+- Open `/portal/` for Member and SACCO Staff access. The site home redirects there.
+- Use **Forgot password?** after selecting your account type to request a reset code and set a new password.
+- Use **Register group** to enter the organization details and its four officials. The portal checks the organization name before submitting the registration.
+- Platform administrators sign in at `/AdminPortal/` with their username and password. A verification code is requested when their account requires it.
