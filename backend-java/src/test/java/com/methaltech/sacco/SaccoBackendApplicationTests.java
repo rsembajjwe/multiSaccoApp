@@ -2526,13 +2526,12 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void savingsHoldBlocksWithdrawalBeyondAvailableSavings() throws Exception {
-		String admin = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
 		String treasurer = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
 		try {
 			// Amina savings 900,000; hold 850,000 leaves only 50,000 available.
 			jdbcTemplate.update("UPDATE members SET savings_hold = 850000 WHERE id = 'member_green_amina'");
 			mockMvc.perform(post("/api/v1/financial-transactions")
-							.header("Authorization", "Bearer " + admin)
+							.header("Authorization", "Bearer " + treasurer)
 							.contentType("application/json")
 							.content("""
 									{ "memberId": "member_green_amina", "type": "withdrawal", "channel": "cash", "amount": 100000, "narration": "Hold test" }
@@ -2644,6 +2643,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	@Test
 	void staffLinkedToMemberCannotApproveTheirOwnLoan() throws Exception {
 		String admin = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String borrowerId = newFundedActiveMember(admin).memberId();
 		try {
 			jdbcTemplate.update("UPDATE sacco_official_assignments SET office = 'vice-chairperson' "
 					+ "WHERE tenant_id = 'tenant_green' AND office = 'secretary'");
@@ -2651,25 +2651,26 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 					+ "SELECT 'role_green_secretary', 'loans:approve-official-conflict' WHERE NOT EXISTS ("
 					+ "SELECT 1 FROM role_permissions WHERE role_id = 'role_green_secretary' "
 					+ "AND permission_id = 'loans:approve-official-conflict')");
-			// Link the chairperson staff user to Amina: they are the same person.
-			mockMvc.perform(patch("/api/v1/members/member_green_amina/staff-link")
+			// Link the chairperson staff user to the borrower: they are the same person.
+			jdbcTemplate.update("UPDATE members SET linked_user_id = NULL WHERE linked_user_id = 'user_green_chairperson'");
+			mockMvc.perform(patch("/api/v1/members/" + borrowerId + "/staff-link")
 							.header("Authorization", "Bearer " + admin)
 							.contentType("application/json")
 							.content("{ \"userId\": \"user_green_chairperson\" }"))
 					.andExpect(status().isOk())
 					.andExpect(jsonPath("$.data.linkedUserId", is("user_green_chairperson")));
 
-			// Amina submits a small self-secured loan.
-			String aminaToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
-			MvcResult created = mockMvc.perform(post("/api/v1/member-auth/mobile-loans")
-							.header("Authorization", "Bearer " + aminaToken)
+			MvcResult created = mockMvc.perform(post("/api/v1/loans")
+							.header("Authorization", "Bearer " + admin)
 							.contentType("application/json")
-							.content("""
-									{ "product": "Emergency Loan", "amount": 100000, "repaymentMonths": 12, "purpose": "COI" }
-									"""))
+							.content(paidLoanRequest("""
+									{ "memberId": "%s", "product": "Emergency Loan", "amount": 100000, "repaymentMonths": 12, "purpose": "COI", "signedFormReference": "FORM-TEST-COI" }
+									""".formatted(borrowerId))))
 					.andExpect(status().isCreated())
 					.andReturn();
 			String loanId = objectMapper.readTree(created.getResponse().getContentAsString()).path("data").path("id").asString();
+			resetPaidLoanToSubmitted(loanId);
+			recordRecommendedAppraisal(loanId);
 
 			// The chairperson (who IS Amina) cannot approve her own loan.
 			String chair = loginAndReturnToken("rsembajjwe@gmail.com", "Chair@123456");
@@ -2710,6 +2711,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 					+ "WHERE tenant_id = 'tenant_green' AND office = 'vice-chairperson'");
 			jdbcTemplate.update("DELETE FROM role_permissions WHERE role_id = 'role_green_secretary' "
 					+ "AND permission_id = 'loans:approve-official-conflict'");
+			jdbcTemplate.update("UPDATE members SET linked_user_id = NULL WHERE id = ?", borrowerId);
 			jdbcTemplate.update("UPDATE members SET linked_user_id = 'user_green_chairperson' WHERE id = 'member_green_amina'");
 		}
 	}
