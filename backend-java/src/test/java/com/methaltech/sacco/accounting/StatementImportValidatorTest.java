@@ -69,7 +69,7 @@ class StatementImportValidatorTest {
     @Test
     void nullStatementDateUsesTodayForClosedPeriodCheck() {
         List<StatementImportValidator.ValidationError> errors = StatementImportValidator.validate(
-                List.of(line("cash", "1000", "CASH-001", null)),
+                List.of(line("bank", "1000", "BNK-001", null)),
                 reference -> false,
                 date -> date.equals(LocalDate.now()),
                 date -> "current");

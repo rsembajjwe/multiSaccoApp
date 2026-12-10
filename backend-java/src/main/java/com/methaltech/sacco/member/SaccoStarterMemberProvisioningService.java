@@ -13,9 +13,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Provisions four starter members (and a main branch) for a freshly created SACCO so its SACCO officials
- * panel can be filled in immediately after creation. These demo-only synthetic members are active,
- * verified, and ready to be
- * assigned to the chairperson/vice-chairperson/secretary/treasurer offices.
+ * panel can be filled in immediately after creation. These demo-only synthetic members remain pending
+ * approval and KYC verification until an authorised user verifies real identity evidence.
  *
  * <p>This is a convenience for demo and testing environments. The caller gates it (behind demo logins) so a
  * real production SACCO is never populated with placeholder members. Lives in the member package to reach
@@ -76,8 +75,8 @@ public class SaccoStarterMemberProvisioningService {
                     nationalId,
                     password.hash(),
                     password.salt(),
-                    "active",
-                    "verified",
+                    "pending_approval",
+                    "pending_verification",
                     LocalDate.now()));
             created.add(member);
         }

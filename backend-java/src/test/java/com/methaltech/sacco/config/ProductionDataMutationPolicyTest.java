@@ -18,7 +18,10 @@ import org.junit.jupiter.api.Test;
  */
 class ProductionDataMutationPolicyTest {
 
-    private static final int LAST_REVIEWED_MIGRATION = 196;
+    // V203 performed the reviewed KYC activation transition and V217 repaired reviewed default-product
+    // allocations. Keep this boundary at the last explicitly reviewed historical migration so any later
+    // operational-data rewrite fails the release gate.
+    private static final int LAST_REVIEWED_MIGRATION = 217;
     private static final Path MIGRATION_ROOT = Path.of("src/main/resources/db/migration");
     private static final Pattern VERSION = Pattern.compile("^V(\\d+)__.*\\.sql$");
     private static final Pattern PROTECTED_DML = Pattern.compile(

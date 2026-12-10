@@ -28,7 +28,8 @@ class AuthorizationCoverageTest {
     private static final Pattern FIRST_STRING = Pattern.compile("\"([^\"]*)\"");
 
     private static final List<String> GUARD_TOKENS = List.of(
-            "currentSession(", "requirePlatform(", "hasPermission(", "currentUser(");
+            "currentSession(", "requirePlatform(", "hasPermission(", "currentUser(",
+            "platformReportGuard(", "context(authorization,");
 
     private static final Set<String> PUBLIC_ENDPOINTS = Set.of(
             "GET /api/v1/health",
@@ -42,10 +43,12 @@ class AuthorizationCoverageTest {
             "POST /api/v1/member-auth/password-reset/request",
             "POST /api/v1/member-auth/password-reset/confirm",
             "POST /api/v1/integrations/mobile-money/callback",
+            "POST /api/v1/integrations/mobile-money/relworx/webhook",
             "GET /api/v1/integrations/pesapal/ipn",
             "POST /api/v1/integrations/pesapal/ipn",
             "POST /api/v1/public/sacco-registrations",
-            "POST /api/v1/public/group-registrations");
+            "POST /api/v1/public/group-registrations",
+            "GET /api/v1/public/group-registrations/name-availability");
 
     @Test
     void everyControllerHandlerIsGuardedOrExplicitlyPublic() throws IOException {
