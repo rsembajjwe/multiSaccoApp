@@ -41,6 +41,10 @@ Test at least:
 
 Record any unavailable assistive technology as an accepted testing limitation with owner and date.
 
+Use [`accessibility-manual-signoff-template.md`](accessibility-manual-signoff-template.md) to record
+the tester, device, browser, assistive-technology version, observed announcements, findings, retest,
+and release decision for the consolidated portal.
+
 ## Automated Evidence To Attach
 
 Attach:
@@ -67,4 +71,5 @@ Production launch must not proceed until:
 - No Critical or High accessibility findings remain open.
 - Any accepted Medium finding has an owner, expiry date, and workaround.
 - The final audit report or internal audit notes are attached to the release evidence pack.
+- The completed manual sign-off record is attached, including any accepted testing limitations.
 - The release owner confirms that login, platform admin, SACCO staff, and member portal journeys were reviewed.

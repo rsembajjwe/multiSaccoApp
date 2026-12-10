@@ -52,7 +52,7 @@
     "backup:evidence": "node scripts/backup-evidence.mjs",
     "db:evidence": "node scripts/db-evidence.mjs",
     "secrets:evidence": "node scripts/secrets-evidence.mjs",
-    "accessibility:browser": "node scripts/check-browser-accessibility.mjs",
+    "accessibility:browser": "node scripts/test-portal-workspace.mjs",
     "accessibility:evidence": "node scripts/accessibility-evidence.mjs",
     "i18n:evidence": "node scripts/i18n-evidence.mjs",
     "type:evidence": "node scripts/type-evidence.mjs",

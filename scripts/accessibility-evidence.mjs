@@ -15,9 +15,9 @@ const checks = [
     args: ["scripts/check-accessibility-contracts.mjs"],
   },
   {
-    name: "Browser accessibility journey",
+    name: "Consolidated portal accessibility journey",
     command: process.execPath,
-    args: ["scripts/check-browser-accessibility.mjs"],
+    args: ["scripts/test-portal-workspace.mjs"],
   },
 ];
 
@@ -75,9 +75,10 @@ function renderReport(results) {
     "- Confirms auth errors use assertive live regions.",
     "- Confirms field helper text is linked to inputs with aria-describedby.",
     "- Confirms visible keyboard focus styling.",
+    "- Confirms the consolidated member, staff, and proprietor portal has named navigation, focus targets, described identity actions, and live session regions.",
     "- Confirms reduced-motion support and coarse-pointer touch target sizing.",
-    "- Runs a browser journey through login, public SACCO registration, platform admin, SACCO admin, and member portal where the active profile allows member login.",
-    "- Confirms live pages expose document language, main landmarks, skip links, labelled controls, image alt text, and alert live regions.",
+    "- Runs responsive browser journeys through public group registration, proprietor administration, SACCO staff workflows, and member self-service.",
+    "- Confirms live portal pages expose labelled controls, keyboard focus, described identity actions, live regions, mobile overflow protection, and representative WCAG contrast thresholds.",
     "- Does not replace a manual WCAG 2.1 AA screen-reader, contrast, and keyboard audit.",
     "",
     "## Checks",

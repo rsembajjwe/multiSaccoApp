@@ -98,7 +98,7 @@ function firstLoginPasswordPanel() {
       <h2>Secure your account</h2>
       <p>Your temporary password verified access to ${escapeHtml(labelize(state.firstLoginVerificationChannel || "your contact"))}. Choose a permanent password before continuing.</p>
     </div>
-    ${state.firstLoginError ? `<div class="notice warning" role="alert"><strong>Password change failed.</strong><span>${escapeHtml(state.firstLoginError)}</span></div>` : ""}
+    ${state.firstLoginError ? `<div class="notice warning" role="alert" aria-live="assertive"><strong>Password change failed.</strong><span>${escapeHtml(state.firstLoginError)}</span></div>` : ""}
     <form id="firstLoginPasswordForm" class="form-grid single">
       <label><span>New password</span><input id="firstLoginNewPassword" type="password" minlength="12" autocomplete="new-password" required></label>
       <label><span>Confirm new password</span><input id="firstLoginConfirmPassword" type="password" minlength="12" autocomplete="new-password" required></label>

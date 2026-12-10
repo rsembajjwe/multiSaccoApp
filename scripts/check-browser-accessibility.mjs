@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { chromium } from "playwright";
 
 const uiBaseUrl = (process.env.ACCESSIBILITY_UI_BASE_URL || `http://127.0.0.1:${process.env.ACCESSIBILITY_UI_PORT || 5185}`).replace(/\/$/, "");
+const legacyUiUrl = new URL("/?workspace=portal", uiBaseUrl).toString();
 const shouldStartUi = process.env.ACCESSIBILITY_UI_BASE_URL ? false : process.env.ACCESSIBILITY_START_SERVER !== "0";
 const headless = process.env.ACCESSIBILITY_HEADLESS !== "0";
 const timeoutMs = Number(process.env.ACCESSIBILITY_TIMEOUT_MS || 20000);
@@ -30,7 +31,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 1366, height: 900 } });
   page.setDefaultTimeout(timeoutMs);
 
-  await page.goto(uiBaseUrl, { waitUntil: "domcontentloaded" });
+  await page.goto(legacyUiUrl, { waitUntil: "domcontentloaded" });
   await clearSession(page);
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator("#loginForm").waitFor({ state: "attached" });
@@ -194,7 +195,7 @@ async function assertKeyboardFocusStarts(page, label) {
 }
 
 async function staffLogin(page, code, username, password, label) {
-  await page.goto(uiBaseUrl, { waitUntil: "domcontentloaded" });
+  await page.goto(legacyUiUrl, { waitUntil: "domcontentloaded" });
   await clearSession(page);
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator("#code").fill(code);
@@ -214,7 +215,7 @@ async function staffLogin(page, code, username, password, label) {
 }
 
 async function memberLogin(page) {
-  await page.goto(uiBaseUrl, { waitUntil: "domcontentloaded" });
+  await page.goto(legacyUiUrl, { waitUntil: "domcontentloaded" });
   await clearSession(page);
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator("#code").fill("GREE");
@@ -241,7 +242,7 @@ async function canMemberLogin() {
 
 async function logout(page) {
   await clearSession(page);
-  await page.goto(uiBaseUrl, { waitUntil: "domcontentloaded" });
+  await page.goto(legacyUiUrl, { waitUntil: "domcontentloaded" });
   await page.locator("#loginForm").waitFor({ state: "attached" });
 }
 
