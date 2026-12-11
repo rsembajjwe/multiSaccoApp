@@ -75,6 +75,7 @@ try {
   $env:SACCO_SMS_PROVIDER = "demo_sms"
   $env:SACCO_EMAIL_PROVIDER = "demo_email"
   $env:SACCO_MOBILE_MONEY_PROVIDER = "demo_mobile_money"
+  $env:SACCO_MOBILE_MONEY_PAYMENTS_ENABLED = "true"
   $env:SACCO_DOCUMENT_STORAGE_PROVIDER = "local_filesystem"
   $env:SACCO_DOCUMENT_STORAGE_LOCAL_ROOT = "$repoRoot\.runtime\readiness-kyc"
   $env:SACCO_MOBILE_MONEY_CALLBACK_SECRET = "readiness_check_callback_secret_2026"
@@ -139,6 +140,7 @@ try {
   Remove-Item Env:\SACCO_SMS_PROVIDER -ErrorAction SilentlyContinue
   Remove-Item Env:\SACCO_EMAIL_PROVIDER -ErrorAction SilentlyContinue
   Remove-Item Env:\SACCO_MOBILE_MONEY_PROVIDER -ErrorAction SilentlyContinue
+  Remove-Item Env:\SACCO_MOBILE_MONEY_PAYMENTS_ENABLED -ErrorAction SilentlyContinue
 
   if ($composeStarted) {
     Write-Host "Stopping production-readiness Docker Compose stack: $ProjectName"
