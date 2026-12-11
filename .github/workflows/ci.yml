@@ -175,13 +175,15 @@ jobs:
       - name: Build Android APK
         working-directory: mobile/${{ matrix.app }}
         run: |
-          for attempt in 1 2 3; do
+          max_attempts=4
+          for attempt in $(seq 1 "$max_attempts"); do
             if flutter build apk --debug; then
               exit 0
             fi
-            if [ "$attempt" -lt 3 ]; then
-              echo "Android dependency/build attempt $attempt failed; retrying in 15 seconds."
-              sleep 15
+            if [ "$attempt" -lt "$max_attempts" ]; then
+              delay_seconds=$((30 * (2 ** (attempt - 1))))
+              echo "Android dependency/build attempt $attempt failed; retrying in ${delay_seconds} seconds."
+              sleep "$delay_seconds"
             fi
           done
           exit 1
