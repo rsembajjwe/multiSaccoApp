@@ -1124,18 +1124,52 @@ async function prepareProductionMobileMoney({ platformToken, saccoToken, tenant 
     officials.length === 4 && officials.every((official) => official.memberId && official.validMember),
     "Production KYC setup requires four valid SACCO officials"
   );
+  const manualAttestation = {
+    verificationMethod: "manual",
+    presenceMethod: "in_person",
+    consentConfirmed: true,
+    originalDocumentSeen: true,
+    identityDetailsMatch: true,
+    photoMatch: true
+  };
   for (const official of officials) {
+    const existingDocuments = (await api("GET", `/members/${official.memberId}/documents`, null, platformToken)).data;
+    const unresolvedIdentityDocuments = existingDocuments.filter((document) =>
+      ["national_id", "passport"].includes(document.documentType) &&
+      document.verificationStatus !== "verified" &&
+      document.retentionStatus !== "disposed"
+    );
+    for (const document of unresolvedIdentityDocuments) {
+      await api("PATCH", `/members/${official.memberId}/documents/${document.id}/retention`, {
+        retentionStatus: "disposed",
+        retentionReason: "Replaced by managed production-readiness identity evidence"
+      }, platformToken);
+    }
+
+    const uploadedIdentity = await multipartApi(
+      "POST",
+      `/members/${official.memberId}/documents/upload?documentType=national_id`,
+      pdfForm(`smoke-${official.office}-national-id.pdf`, `${official.office}-national-id`),
+      saccoToken
+    );
+    const verifiedIdentity = await api(
+      "PATCH",
+      `/members/${official.memberId}/documents/${uploadedIdentity.data.id}/verification`,
+      {
+        status: "verified",
+        reason: "Independent production-readiness identity review",
+        ...manualAttestation
+      },
+      platformToken
+    );
+    assert(verifiedIdentity.data.verificationStatus === "verified", `${official.office} identity evidence should be verified`);
+
     const reviewed = await api("PATCH", `/members/${official.memberId}/kyc-status`, {
       status: "verified",
       reason: "Independent production-readiness review",
       reviewDueAt: "2099-12-31",
       independentReviewConfirmed: true,
-      verificationMethod: "manual",
-      presenceMethod: "in_person",
-      consentConfirmed: true,
-      originalDocumentSeen: true,
-      identityDetailsMatch: true,
-      photoMatch: true
+      ...manualAttestation
     }, platformToken);
     assert(reviewed.data.kycStatus === "verified", `${official.office} KYC should be verified`);
   }
