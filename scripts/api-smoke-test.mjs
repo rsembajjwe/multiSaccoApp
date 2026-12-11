@@ -133,13 +133,11 @@ try {
   const saccoToken = saccoLogin.data.token;
 
   if (productionWorkflow) {
-    await api("PATCH", "/tenants/tenant_green/collection-mode", {
-      allowedCollectionMode: "BOTH"
-    }, platformToken);
-    await api("PATCH", "/tenants/tenant_green/collection-settings", {
-      mobileMoneyActive: true,
-      bankActive: true
-    }, platformToken);
+    await prepareProductionMobileMoney({
+      platformToken,
+      saccoToken,
+      tenant: tenants.data.find((candidate) => candidate.id === "tenant_green")
+    });
   }
 
   const saccoProfile = await api("GET", "/tenants/tenant_green/profile", null, saccoToken);
@@ -1100,6 +1098,138 @@ async function api(method, path, body, token) {
   const json = await response.json();
   if (!response.ok) throw new Error(`${method} ${path} failed: ${JSON.stringify(json)}`);
   return json;
+}
+
+async function prepareProductionMobileMoney({ platformToken, saccoToken, tenant }) {
+  const tenantId = "tenant_green";
+  assert(tenant?.name, "Green Valley tenant should be available for production KYC setup");
+
+  await api("PATCH", `/tenants/${tenantId}/collection-mode`, {
+    allowedCollectionMode: "BOTH"
+  }, platformToken);
+
+  let officials = (await api("GET", `/tenants/${tenantId}/officials`, null, platformToken)).data;
+  const viceChairperson = officials.find((official) => official.office === "vice-chairperson");
+  if (!viceChairperson?.memberId) {
+    const members = (await api("GET", `/members?tenantId=${tenantId}`, null, platformToken)).data;
+    const assignedMemberIds = new Set(officials.map((official) => official.memberId).filter(Boolean));
+    const candidate = members.find((member) => member.status === "active" && !assignedMemberIds.has(member.id));
+    assert(candidate?.id, "Production KYC setup requires an active vice-chairperson candidate");
+    officials = (await api("PATCH", `/tenants/${tenantId}/officials/vice-chairperson`, {
+      memberId: candidate.id
+    }, platformToken)).data;
+  }
+
+  assert(
+    officials.length === 4 && officials.every((official) => official.memberId && official.validMember),
+    "Production KYC setup requires four valid SACCO officials"
+  );
+  for (const official of officials) {
+    const reviewed = await api("PATCH", `/members/${official.memberId}/kyc-status`, {
+      status: "verified",
+      reason: "Independent production-readiness review",
+      reviewDueAt: "2099-12-31",
+      independentReviewConfirmed: true,
+      verificationMethod: "manual",
+      presenceMethod: "in_person",
+      consentConfirmed: true,
+      originalDocumentSeen: true,
+      identityDetailsMatch: true,
+      photoMatch: true
+    }, platformToken);
+    assert(reviewed.data.kycStatus === "verified", `${official.office} KYC should be verified`);
+  }
+
+  const organizationDocuments = [
+    {
+      type: "registration_certificate",
+      filename: "smoke-registration-certificate.pdf",
+      metadata: {
+        certificateNumber: "SMOKE-REG-001",
+        issuingAuthority: "Production Readiness Registrar",
+        issueDate: "2020-01-01",
+        expiryDate: "2099-12-31"
+      }
+    },
+    {
+      type: "bylaws",
+      filename: "smoke-bylaws.pdf",
+      metadata: { issueDate: "2020-01-01", expiryDate: "2099-12-31" }
+    }
+  ];
+  for (const document of organizationDocuments) {
+    const query = new URLSearchParams({
+      tenantId,
+      documentType: document.type,
+      ...document.metadata
+    });
+    const uploaded = await multipartApi(
+      "POST",
+      `/tenant-kyc-documents?${query}`,
+      pdfForm(document.filename, document.type),
+      saccoToken
+    );
+    const verified = await api(
+      "PATCH",
+      `/tenant-kyc-documents/${uploaded.data.id}/verification?tenantId=${tenantId}`,
+      { status: "verified", reason: "Production-readiness evidence verified" },
+      platformToken
+    );
+    assert(verified.data.verificationStatus === "verified", `${document.type} should be verified`);
+  }
+
+  const bankAccount = await api("POST", "/sacco-payment-accounts", {
+    channel: "bank",
+    accountName: tenant.name,
+    accountNumber: `SMOKE-${Date.now()}`,
+    bankName: "Production Readiness Bank",
+    branch: "Main",
+    swiftCode: "SMOKUGKA",
+    instructions: "Production readiness only"
+  }, saccoToken);
+  const submittedBankAccount = await multipartApi(
+    "POST",
+    `/sacco-payment-accounts/${bankAccount.data.id}/bank-document`,
+    pdfForm("smoke-bank-confirmation.pdf", "bank-confirmation"),
+    saccoToken
+  );
+  assert(submittedBankAccount.data.verificationStatus === "pending_review", "Bank evidence should await review");
+  const confirmedBankAccount = await api(
+    "PATCH",
+    `/sacco-payment-accounts/${bankAccount.data.id}/verification?tenantId=${tenantId}`,
+    { status: "confirmed", reason: "Production-readiness bank evidence confirmed" },
+    platformToken
+  );
+  assert(confirmedBankAccount.data.verificationStatus === "confirmed", "Bank evidence should be confirmed");
+
+  const readiness = await api("GET", `/tenant-kyc-documents/readiness?tenantId=${tenantId}`, null, platformToken);
+  assert(readiness.data.ready === true, `Production KYC should be ready: ${readiness.data.missingRequirements?.join(", ")}`);
+
+  await api("PATCH", `/tenants/${tenantId}/collection-settings`, {
+    mobileMoneyActive: true,
+    bankActive: true
+  }, platformToken);
+}
+
+async function multipartApi(method, path, form, token) {
+  const response = await fetch(`${baseUrl}${path}`, {
+    method,
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    body: form
+  });
+  const json = await response.json();
+  if (!response.ok) throw new Error(`${method} ${path} failed: ${JSON.stringify(json)}`);
+  return json;
+}
+
+function pdfForm(filename, marker) {
+  const form = new FormData();
+  form.append(
+    "file",
+    new Blob([`%PDF-1.7\n% production-readiness ${marker}\n%%EOF\n`], { type: "application/pdf" }),
+    filename
+  );
+  return form;
 }
 
 function raw(method, path, body, token) {
