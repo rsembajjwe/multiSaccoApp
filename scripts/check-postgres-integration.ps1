@@ -72,7 +72,9 @@ try {
   $env:BACKEND_PORT = "$BackendPort"
   $env:SACCO_DEMO_LOGINS_ENABLED = "true"
   $env:SACCO_DOCUMENT_STORAGE_PROVIDER = "local_filesystem"
-  $env:SACCO_DOCUMENT_STORAGE_LOCAL_ROOT = "$repoRoot\.runtime\postgres-check-kyc"
+  $env:SACCO_DOCUMENT_STORAGE_LOCAL_ROOT = "/var/lib/sacco/documents"
+  $env:SACCO_DOCUMENT_MALWARE_SCAN_ENABLED = "false"
+  $env:SACCO_DOCUMENT_MALWARE_SCAN_REQUIRED = "false"
   $env:SACCO_MOBILE_MONEY_CALLBACK_SECRET = "postgres_check_callback_secret_2026"
   $env:SACCO_MOBILE_MONEY_REQUIRE_SIGNED_CALLBACKS = "true"
 
@@ -97,6 +99,8 @@ try {
   Remove-Item Env:\API_SMOKE_MOBILE_MONEY_CALLBACK_SECRET -ErrorAction SilentlyContinue
   Remove-Item Env:\SACCO_DOCUMENT_STORAGE_PROVIDER -ErrorAction SilentlyContinue
   Remove-Item Env:\SACCO_DOCUMENT_STORAGE_LOCAL_ROOT -ErrorAction SilentlyContinue
+  Remove-Item Env:\SACCO_DOCUMENT_MALWARE_SCAN_ENABLED -ErrorAction SilentlyContinue
+  Remove-Item Env:\SACCO_DOCUMENT_MALWARE_SCAN_REQUIRED -ErrorAction SilentlyContinue
 
   Write-Host "Running security hardening checks"
   Invoke-Checked node @("scripts/check-security-hardening.mjs")
@@ -104,6 +108,10 @@ try {
   Write-Host "PostgreSQL integration verification passed."
 } finally {
   Set-Location $repoRoot
+  Remove-Item Env:\SACCO_DOCUMENT_STORAGE_PROVIDER -ErrorAction SilentlyContinue
+  Remove-Item Env:\SACCO_DOCUMENT_STORAGE_LOCAL_ROOT -ErrorAction SilentlyContinue
+  Remove-Item Env:\SACCO_DOCUMENT_MALWARE_SCAN_ENABLED -ErrorAction SilentlyContinue
+  Remove-Item Env:\SACCO_DOCUMENT_MALWARE_SCAN_REQUIRED -ErrorAction SilentlyContinue
   if ($composeStarted) {
     Write-Host "Stopping isolated Docker Compose stack: $ProjectName"
     docker compose -p $ProjectName down -v

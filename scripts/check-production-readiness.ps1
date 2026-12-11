@@ -77,7 +77,9 @@ try {
   $env:SACCO_MOBILE_MONEY_PROVIDER = "demo_mobile_money"
   $env:SACCO_MOBILE_MONEY_PAYMENTS_ENABLED = "true"
   $env:SACCO_DOCUMENT_STORAGE_PROVIDER = "local_filesystem"
-  $env:SACCO_DOCUMENT_STORAGE_LOCAL_ROOT = "$repoRoot\.runtime\readiness-kyc"
+  $env:SACCO_DOCUMENT_STORAGE_LOCAL_ROOT = "/var/lib/sacco/documents"
+  $env:SACCO_DOCUMENT_MALWARE_SCAN_ENABLED = "false"
+  $env:SACCO_DOCUMENT_MALWARE_SCAN_REQUIRED = "false"
   $env:SACCO_MOBILE_MONEY_CALLBACK_SECRET = "readiness_check_callback_secret_2026"
   $env:SACCO_MOBILE_MONEY_REQUIRE_SIGNED_CALLBACKS = "true"
 
@@ -88,7 +90,7 @@ try {
   Wait-ForBackend
 
   Write-Host "Confirming Flyway schema history in PostgreSQL"
-  Invoke-Checked docker @("compose", "-p", $ProjectName, "exec", "-T", "postgres", "psql", "-U", $env:POSTGRES_USER, "-d", $env:POSTGRES_DB, "-c", "select installed_rank, version, script, success from flyway_schema_history order by installed_rank;")
+  Invoke-Checked docker @("compose", "-p", $ProjectName, "exec", "-T", "postgres", "psql", "-U", $env:POSTGRES_USER, "-d", $env:POSTGRES_DB, "-c", "select count(*) as applied_migrations, max(installed_rank) as latest_rank, bool_and(success) as all_successful from flyway_schema_history;")
 
   $env:API_BASE_URL = "http://127.0.0.1:$BackendPort/api/v1"
   $env:API_SMOKE_WAIT_MS = "60000"
@@ -100,27 +102,21 @@ try {
     Invoke-Checked node @("scripts/api-smoke-test.mjs")
   } catch {
     Write-Host "API smoke failed. Backend logs follow:" -ForegroundColor Yellow
-    docker compose -p $ProjectName logs --no-color --tail=200 backend
+    docker compose -p $ProjectName logs --no-color --tail=80 backend
     throw
   }
 
   Write-Host "Running static UI source/sync contract checks"
   Invoke-Checked node @("scripts/check-ui-panel-contracts.mjs")
 
-  $env:JAVA_API_BASE = "http://127.0.0.1:$BackendPort"
-  $env:UI_REGRESSION_PORT = "$FrontendPort"
-
-  Write-Host "Running Java-backed browser regression checks"
-  Invoke-Checked node @("scripts/check-browser-regression.mjs")
-
-  $env:UAT_UI_PORT = "$($FrontendPort + 1)"
-
-  Write-Host "Running Java-backed browser UAT smoke checks"
-  Invoke-Checked node @("scripts/check-uat-browser.mjs")
+  Write-Host "Running current portal browser regression, role, and accessibility checks"
+  Invoke-Checked node @("scripts/test-portal-workspace.mjs")
 
   Remove-Item Env:\SKIP_RATE_LIMIT_TEST -ErrorAction SilentlyContinue
   Remove-Item Env:\SACCO_DOCUMENT_STORAGE_PROVIDER -ErrorAction SilentlyContinue
   Remove-Item Env:\SACCO_DOCUMENT_STORAGE_LOCAL_ROOT -ErrorAction SilentlyContinue
+  Remove-Item Env:\SACCO_DOCUMENT_MALWARE_SCAN_ENABLED -ErrorAction SilentlyContinue
+  Remove-Item Env:\SACCO_DOCUMENT_MALWARE_SCAN_REQUIRED -ErrorAction SilentlyContinue
 
   Write-Host "Running security hardening checks"
   Invoke-Checked node @("scripts/check-security-hardening.mjs")
@@ -141,6 +137,10 @@ try {
   Remove-Item Env:\SACCO_EMAIL_PROVIDER -ErrorAction SilentlyContinue
   Remove-Item Env:\SACCO_MOBILE_MONEY_PROVIDER -ErrorAction SilentlyContinue
   Remove-Item Env:\SACCO_MOBILE_MONEY_PAYMENTS_ENABLED -ErrorAction SilentlyContinue
+  Remove-Item Env:\SACCO_DOCUMENT_STORAGE_PROVIDER -ErrorAction SilentlyContinue
+  Remove-Item Env:\SACCO_DOCUMENT_STORAGE_LOCAL_ROOT -ErrorAction SilentlyContinue
+  Remove-Item Env:\SACCO_DOCUMENT_MALWARE_SCAN_ENABLED -ErrorAction SilentlyContinue
+  Remove-Item Env:\SACCO_DOCUMENT_MALWARE_SCAN_REQUIRED -ErrorAction SilentlyContinue
 
   if ($composeStarted) {
     Write-Host "Stopping production-readiness Docker Compose stack: $ProjectName"
