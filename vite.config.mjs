@@ -28,8 +28,32 @@ export default defineConfig({
       input: path.join(root, "vite-entry.html")
     }
   },
-  plugins: [classicScriptAssetBridge()]
+  plugins: [portalEntryRoutes(), classicScriptAssetBridge()]
 });
+
+function portalEntryRoutes() {
+  const portalEntries = new Set(["/portal", "/portal/", "/AdminPortal", "/AdminPortal/"]);
+  const retiredRootEntries = new Set(["/", "/index.html"]);
+  return {
+    name: "tereka-portal-entry-routes",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        const url = new URL(request.url || "/", "http://127.0.0.1");
+        if (retiredRootEntries.has(url.pathname)) {
+          response.statusCode = 404;
+          response.setHeader("Content-Type", "text/plain; charset=utf-8");
+          response.end("Not found");
+          return;
+        }
+        if (portalEntries.has(url.pathname)) {
+          request.url = `/portal/index.html${url.search}`;
+        }
+        next();
+      });
+    }
+  };
+}
 
 function classicScriptAssetBridge() {
   return {
@@ -47,7 +71,8 @@ function classicScriptAssetBridge() {
         "styles.css",
         "portal/index.html",
         "portal/portal.css",
-        "portal/portal.js"
+        "portal/portal.js",
+        "portal/admin-workspace.js"
       ]));
 
       const missing = assets.filter((asset) => !existsSync(path.join(root, asset)));

@@ -37,14 +37,14 @@ async function waitForUi() {
   const deadline = Date.now() + 30000;
   while (Date.now() < deadline) {
     try {
-      const response = await fetch(baseUrl);
+      const response = await fetch(`${baseUrl}/portal`);
       if (response.ok) return;
     } catch {
       // Wait for the local server.
     }
     await delay(300);
   }
-  throw new Error(`Server did not become available at ${baseUrl}`);
+  throw new Error(`Portal did not become available at ${baseUrl}/portal`);
 }
 
 function delay(ms) {

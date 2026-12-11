@@ -29,7 +29,8 @@ const requiredAssets = [
   "service-worker.js",
   "portal/index.html",
   "portal/portal.css",
-  "portal/portal.js"
+  "portal/portal.js",
+  "portal/admin-workspace.js"
 ];
 const indexHtml = await readText("index.html");
 const scriptSources = Array.from(indexHtml.matchAll(/<script\s+[^>]*src=["']([^"']+)["'][^>]*><\/script>/g))

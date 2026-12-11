@@ -277,7 +277,7 @@ In Staff **Loans**, select **Loan follow-up and receipts**. Filter outstanding l
 The Staff loan list refreshes its first page every 45 seconds while it is visible, and its refresh button reloads the full list from the first page. The Member app refreshes balances every 45 seconds when Home or Loans is visible. Pull-to-refresh reads the latest data on demand.
 ### Portal sign-in
 
-- Open `/portal/` for Member and SACCO Staff access. The site home redirects there.
+- Open `/portal/` for Member and SACCO Staff access. The retired site root is unavailable.
 - Use **Forgot password?** after selecting your account type to request a reset code and set a new password.
 - Use **Register group** to enter the organization details and its four officials. The portal checks the organization name before submitting the registration.
 - Platform administrators sign in at `/AdminPortal/` with their username and password. A verification code is requested when their account requires it.

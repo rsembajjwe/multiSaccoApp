@@ -24,7 +24,7 @@ The production backend path is Java/Spring Boot in `backend-java`. The Node serv
 - Audited proprietor grants for a 30-day free month or a custom 1-365 day access extension for a SACCO or active member without recording false payment revenue.
 - Pesapal-only proprietor wallet settings with encrypted merchant credentials, sandbox/live environments, IPN readiness, callback configuration, and consolidated SMS wallet policy access.
 - Pesapal setup and integration boundary: `docs/pesapal-proprietor-wallet.md`.
-- Dedicated responsive billing portal at `/portal` for proprietor, SACCO and member accounts. The portal owns subscription and SMS-credit checkout; mobile apps show status only and do not open an embedded or external checkout.
+- Dedicated responsive user portal at `/portal` for SACCO staff and members, plus the isolated platform administration portal at `/AdminPortal`. The retired site root is intentionally unavailable; the portals own subscription and SMS-credit checkout while mobile apps show status only.
 - A SACCO chairperson can choose whether to require member KYC review and a National Identification Number (NIN) under web **Settings → Membership → Member KYC** or staff app **Settings → SACCO setup**. Both are optional by default. Telephone is required to register and activate members.
 - Reports, compliance snapshot, and audit trail.
 - Proprietor SMS broadcasts to all or selected SACCO leadership, restricted to verified telephone numbers and fully delivery-audited.
@@ -44,10 +44,11 @@ npm.cmd run start:java-api
 Then open:
 
 ```text
-http://127.0.0.1:5173
+http://127.0.0.1:5173/portal
+http://127.0.0.1:5173/AdminPortal
 ```
 
-This keeps the app at `http://127.0.0.1:5173` while proxying `/api/v1/*` requests to `http://127.0.0.1:8080`.
+`/portal` serves SACCO staff and members, while `/AdminPortal` is reserved for platform administrators. The site root returns `404`. Both portals proxy `/api/v1/*` requests to `http://127.0.0.1:8080`.
 
 Legacy demo fallback, for UI demonstrations only:
 

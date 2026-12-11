@@ -6,7 +6,7 @@ Date: 2026-07-17
 
 The Java/Spring Boot backend now covers the web UI route surface that was previously served only by the Node prototype bridge. The remaining migration gap was local frontend routing: `server.mjs` always handled `/api/v1` with the Node API.
 
-That gap is now addressed with `JAVA_API_BASE`. When set, the local web server proxies `/api/v1/*` requests to the Java backend while continuing to serve the static frontend from `http://127.0.0.1:5173`.
+That gap is now addressed with `JAVA_API_BASE`. When set, the local web server proxies `/api/v1/*` requests to the Java backend while serving staff and members from `http://127.0.0.1:5173/portal` and platform administrators from `http://127.0.0.1:5173/AdminPortal`. The retired site root is not served.
 
 ## Covered Route Groups
 

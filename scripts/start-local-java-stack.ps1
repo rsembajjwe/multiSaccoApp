@@ -141,7 +141,8 @@ Test-UiLogin $UiPort
 
 Write-Host ""
 Write-Host "Tereka Online is connected to the Java backend."
-Write-Host "UI:      http://127.0.0.1:$UiPort/"
+Write-Host "Portal:       http://127.0.0.1:$UiPort/portal"
+Write-Host "Admin portal: http://127.0.0.1:$UiPort/AdminPortal"
 Write-Host "Backend: http://127.0.0.1:$BackendPort/api/v1"
 Write-Host "Demo logins enabled: $(-not $DisableDemoLogins)"
 Write-Host "Finance data cleared on startup: $ClearFinanceData"
