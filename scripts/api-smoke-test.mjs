@@ -132,6 +132,16 @@ try {
   });
   const saccoToken = saccoLogin.data.token;
 
+  if (productionWorkflow) {
+    await api("PATCH", "/tenants/tenant_green/collection-mode", {
+      allowedCollectionMode: "BOTH"
+    }, platformToken);
+    await api("PATCH", "/tenants/tenant_green/collection-settings", {
+      mobileMoneyActive: true,
+      bankActive: true
+    }, platformToken);
+  }
+
   const saccoProfile = await api("GET", "/tenants/tenant_green/profile", null, saccoToken);
   assert(saccoProfile.data.tenantId === "tenant_green", "SACCO admin should read own tenant profile");
 
