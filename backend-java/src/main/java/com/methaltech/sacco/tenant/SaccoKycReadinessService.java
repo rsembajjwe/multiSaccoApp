@@ -2,6 +2,7 @@ package com.methaltech.sacco.tenant;
 
 import com.methaltech.sacco.member.Member;
 import com.methaltech.sacco.member.MemberRepository;
+import com.methaltech.sacco.security.PhoneNumberNormalizer;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -56,8 +57,8 @@ class SaccoKycReadinessService {
                     && tenant.getId().equals(member.getTenantId())
                     && "active".equals(member.getStatus())
                     && member.hasCurrentVerifiedKyc(LocalDate.now())
-                    && ((!blank(member.getPhone())) || (!blank(member.getEmail())));
-            if (!ready) missing.add("active, KYC-verified " + office);
+                    && PhoneNumberNormalizer.isUgandanMobile(member.getPhone());
+            if (!ready) missing.add("active, KYC-verified " + office + " with an active Ugandan telephone");
         }
 
         List<SaccoPaymentAccount> confirmedBankAccounts = paymentAccountRepository

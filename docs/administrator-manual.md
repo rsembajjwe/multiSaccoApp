@@ -45,8 +45,8 @@ Subscription billing follows the configured SACCO member-count model:
 ### SACCO official onboarding
 
 - Proprietor registration captures a chairperson, vice chairperson, secretary, and treasurer as the SACCO's initial officials.
-- Every official must have an active email address, an active international-format phone number, or both.
-- The selected email or SMS channel receives a generated temporary password. First login requires a password change before staff access is granted.
+- Every official must have a different active Ugandan mobile number. Email is optional and, when supplied, must be different within that SACCO.
+- Registration SMS messages consume the proprietor SMS account, not the new SACCO wallet. A generated temporary password is sent to the official's telephone; an available email may also be used as an additional delivery route. First login requires a password change before staff access is granted.
 
 ### SMS revenue and credits
 

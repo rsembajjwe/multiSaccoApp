@@ -120,14 +120,14 @@ public class SaccoOfficialOnboardingService {
             String email = normalizeEmail(input.email());
             String phone = normalizePhone(input.phone());
             String channel = input.deliveryChannel() == null ? "" : input.deliveryChannel().trim().toLowerCase(Locale.ROOT);
-            if (input.fullName() == null || input.fullName().isBlank() || (email.isBlank() && phone.isBlank())) {
-                throw new IllegalArgumentException("Every official requires a name and an active email address or phone number.");
+            if (input.fullName() == null || input.fullName().isBlank() || phone.isBlank()) {
+                throw new IllegalArgumentException("Every official requires a name and an active Ugandan mobile number.");
             }
             if (!email.isBlank() && !email.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
                 throw new IllegalArgumentException("Every supplied official email address must be valid.");
             }
-            if (!phone.isBlank() && !PhoneNumberNormalizer.isUgandanMobile(phone)) {
-                throw new IllegalArgumentException("Every supplied official phone must be a valid Ugandan mobile number.");
+            if (!PhoneNumberNormalizer.isUgandanMobile(phone)) {
+                throw new IllegalArgumentException("Every official phone must be an active Ugandan mobile number.");
             }
             if (!Set.of("email", "sms").contains(channel)
                     || ("email".equals(channel) && email.isBlank())

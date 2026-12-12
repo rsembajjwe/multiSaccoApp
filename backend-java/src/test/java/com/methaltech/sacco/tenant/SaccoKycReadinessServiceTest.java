@@ -71,6 +71,30 @@ class SaccoKycReadinessServiceTest {
     }
 
     @Test
+    void emailWithoutAnActiveTelephoneDoesNotSatisfyOfficialReadiness() {
+        Tenant tenant = tenant();
+        SaccoOfficialAssignment chairperson = new SaccoOfficialAssignment(
+                "assignment_chairperson", tenant.getId(), "chairperson", "member_chairperson", "platform");
+        when(officialRepository.findByTenantIdOrderByOfficeAsc(tenant.getId()))
+                .thenReturn(List.of(chairperson));
+        Member member = mock(Member.class);
+        when(member.getTenantId()).thenReturn(tenant.getId());
+        when(member.getStatus()).thenReturn("active");
+        when(member.hasCurrentVerifiedKyc(LocalDate.now())).thenReturn(true);
+        when(member.getEmail()).thenReturn("chairperson@example.com");
+        when(member.getPhone()).thenReturn("");
+        when(memberRepository.findById("member_chairperson")).thenReturn(Optional.of(member));
+        when(paymentAccountRepository.findByTenantIdAndActiveTrueOrderByChannelAscCreatedAtAsc(tenant.getId()))
+                .thenReturn(List.of());
+
+        SaccoKycReadinessService.Readiness readiness = service.assess(tenant);
+
+        assertFalse(readiness.ready());
+        assertTrue(readiness.missingRequirements().contains(
+                "active, KYC-verified chairperson with an active Ugandan telephone"));
+    }
+
+    @Test
     void rejectsSubstituteOrganizationEvidenceAndConfirmedBankWithoutDocument() {
         Tenant tenant = tenant();
         when(documentRepository.findByTenantIdAndDocumentTypeOrderByCreatedAtDesc(

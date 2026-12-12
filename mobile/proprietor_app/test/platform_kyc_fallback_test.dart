@@ -22,11 +22,12 @@ void main() {
     expect(summary.kycStatus, 'attention_required');
     expect(summary.registrationCertificatePresent, isTrue);
     expect(summary.bylawsPresent, isTrue);
-    expect(summary.leadersWithContact, 3);
+    expect(summary.leadersWithContact, 2);
     expect(summary.bankConfirmationDocumentPresent, isTrue);
     expect(summary.bankAccountInGroupName, isTrue);
     expect(summary.missingGroupEvidence, [
-      'Leader contact: vice-chairperson',
+      'Leader active telephone: vice-chairperson',
+      'Leader active telephone: secretary',
       'Member identity or contact evidence',
     ]);
   });

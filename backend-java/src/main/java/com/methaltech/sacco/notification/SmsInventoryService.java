@@ -22,7 +22,7 @@ public class SmsInventoryService {
         jdbcTemplate.queryForObject("SELECT id FROM platform_sms_inventory_settings WHERE id = 1 FOR UPDATE", Integer.class);
         if (summary().reserveCredits() < segments) {
             throw new OnboardingNotificationService.OnboardingDeliveryException(
-                    "The proprietor SMS reserve has insufficient credits for this onboarding message.");
+                    "The proprietor SMS account has insufficient credits for this onboarding message.");
         }
     }
 

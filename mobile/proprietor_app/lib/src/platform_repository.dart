@@ -116,9 +116,7 @@ class PlatformRepository {
         )
         .toList();
     final leadersWithContact = assignedOfficials
-        .where(
-          (official) => official.phone.isNotEmpty || official.email.isNotEmpty,
-        )
+        .where((official) => _hasActiveUgandanMobile(official.phone))
         .length;
     final confirmedBankAccounts = bankAccounts.where(
       (account) =>
@@ -155,9 +153,9 @@ class PlatformRepository {
         else if (!assignedOfficials.any(
           (official) =>
               official.office == office &&
-              (official.phone.isNotEmpty || official.email.isNotEmpty),
+              _hasActiveUgandanMobile(official.phone),
         ))
-          'Leader contact: $office',
+          'Leader active telephone: $office',
       if (!bankConfirmationDocumentPresent)
         'Confirmed bank confirmation document'
       else if (!bankAccountInGroupName)
@@ -224,6 +222,11 @@ class PlatformRepository {
   bool _sameKycName(String left, String right) =>
       left.toLowerCase().replaceAll(RegExp('[^a-z0-9]'), '') ==
       right.toLowerCase().replaceAll(RegExp('[^a-z0-9]'), '');
+
+  bool _hasActiveUgandanMobile(String value) {
+    final compact = value.replaceAll(RegExp(r'[()\s-]'), '');
+    return RegExp(r'^(?:\+256|256|0)7\d{8}$').hasMatch(compact);
+  }
 
   Future<List<PlatformMemberKycItem>> _allLegacyKycMembers(
     String tenantId,

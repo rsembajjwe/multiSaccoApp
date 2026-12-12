@@ -240,9 +240,10 @@
     showAccountDialog("Register group", `
       <label><span>Group name</span><input name="groupName" maxlength="160" required></label>
       <label><span>Address</span><input name="address" maxlength="240" required></label>
+      <p class="muted">Register all four officials. Each official needs a different active Ugandan mobile number. Email is optional. Temporary-password SMS costs are covered by the proprietor SMS account.</p>
       ${officials.map(([name, title]) => `<fieldset class="registration-official"><legend>${title}</legend>
         <label><span>Full name</span><input name="${name}.fullName" maxlength="160" required></label>
-        <label><span>Telephone</span><input name="${name}.phone" type="tel" maxlength="40" placeholder="e.g. 0772123456" required></label>
+        <label><span>Active telephone</span><input name="${name}.phone" type="tel" inputmode="tel" maxlength="40" placeholder="e.g. 0772123456" required></label>
         <label><span>Email (optional)</span><input name="${name}.email" type="email" maxlength="160"></label>
     </fieldset>`).join("")}`, "Register group", async (data, current) => {
       const groupName = data.get("groupName").trim();
@@ -256,7 +257,10 @@
         const phone = data.get(`${key}.phone`).trim();
         const email = data.get(`${key}.email`).trim();
         if (!fullName || !phone) throw new Error(`Enter a name and telephone number for the ${title}.`);
-        const normalizedPhone = phone.replace(/[^\d+]/g, "").replace(/^\+256/, "0").replace(/^256/, "0");
+        const normalizedPhone = phone.replace(/[()\s-]/g, "").replace(/^\+256/, "0").replace(/^256/, "0");
+        if (!/^07\d{8}$/.test(normalizedPhone)) {
+          throw new Error(`Enter an active Ugandan mobile number for the ${title}, such as 0772123456.`);
+        }
         if (phones.has(normalizedPhone)) throw new Error("Each group official must have a different telephone number.");
         phones.add(normalizedPhone);
         const normalizedEmail = email.toLowerCase();
@@ -285,10 +289,10 @@
       <strong class="registration-code">${escapeHtml(code)}</strong>
       <ol>
         <li>Share this SACCO ID with the Chairperson, Vice Chairperson, Secretary, and Treasurer.</li>
-        <li>Each official should check their registered telephone or email for a temporary password.</li>
+        <li>Each official should check their active telephone for a temporary password. Email is an optional additional contact.</li>
         <li>Sign in as Staff and choose a permanent password when prompted.</li>
       </ol>
-      <p class="muted">Each official uses their own contact and password. Do not share temporary passwords.</p>
+      <p class="muted">Registration SMS costs are covered by the proprietor SMS account. Each official uses their own contact and password. Do not share temporary passwords.</p>
       <button class="button primary" type="button" data-continue-login>Continue to sign in</button>
     </section>`;
     const close = () => {

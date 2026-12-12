@@ -61,9 +61,21 @@ public class StaffOnboardingService {
         String temporaryPassword = temporaryPassword();
         PasswordHasher.PasswordHash password = passwordHasher.hash(temporaryPassword);
         user.setTemporaryPassword(password.hash(), password.salt(), "sms");
-        deliverToAvailableContacts(user, "sms", temporaryPassword);
+        deliverSelfRegistrationCredentials(user, temporaryPassword);
         user.markOnboardingSent();
         userRepository.save(user);
+    }
+
+    private void deliverSelfRegistrationCredentials(User user, String temporaryPassword) {
+        // A self-registered official must prove access to the mandatory telephone at first sign-in.
+        // Do not allow an optional email address to hide an SMS delivery failure.
+        sendTemporaryPassword(user, "sms", user.getPhone(), temporaryPassword);
+        if (user.getEmail() == null || user.getEmail().isBlank()) return;
+        try {
+            sendTemporaryPassword(user, "email", user.getEmail(), temporaryPassword);
+        } catch (OnboardingDeliveryException failure) {
+            log.warn("Optional onboarding email delivery failed for self-registered user {}", user.getId());
+        }
     }
 
     private User savePendingUser(String tenantId, String fullName, String email,

@@ -59,6 +59,22 @@ class SaccoOfficialOnboardingServiceTest {
         verify(memberRepository, never()).save(any());
     }
 
+    @Test
+    void rejectsEmailOnlyOfficialBecauseAnActiveTelephoneIsMandatory() {
+        List<SaccoOfficialOnboardingService.OfficialInput> invalid = List.of(
+                new SaccoOfficialOnboardingService.OfficialInput(
+                        "chairperson", "Chair", "chair@example.com", "", "email"),
+                validOfficials().get(1),
+                validOfficials().get(2),
+                validOfficials().get(3));
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> service.onboard(
+                "tenant_new", "NEWC", "Kampala", mock(Branch.class), invalid, "platform_admin"));
+
+        assertEquals("Every official requires a name and an active Ugandan mobile number.", error.getMessage());
+        verify(memberRepository, never()).save(any());
+    }
+
     private List<SaccoOfficialOnboardingService.OfficialInput> validOfficials() {
         return List.of(
                 new SaccoOfficialOnboardingService.OfficialInput("chairperson", "Chair", "chair@example.com", "+256700000001", "email"),

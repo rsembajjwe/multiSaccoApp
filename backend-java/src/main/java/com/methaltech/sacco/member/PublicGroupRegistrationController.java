@@ -92,7 +92,7 @@ class PublicGroupRegistrationController {
         List<OfficialRequest> officials = List.of(body.chairman(), body.secretary(), body.treasurer(), body.viceChairperson());
         if (officials.stream().anyMatch(official -> !PhoneNumberNormalizer.isUgandanMobile(official.phone()))) {
             return ResponseEntity.badRequest().body(ApiErrorResponse.of(
-                    400, "INVALID_OFFICIAL_PHONE", "Enter a valid Ugandan mobile number for each official, such as 0772123456."));
+                    400, "INVALID_OFFICIAL_PHONE", "Enter a different active Ugandan mobile number for each official, such as 0772123456."));
         }
         String chairmanPhone = PhoneNumberNormalizer.normalizeUgandan(body.chairman().phone());
         Set<String> officialPhones = new HashSet<>();
@@ -172,7 +172,7 @@ class PublicGroupRegistrationController {
                 membershipNo,
                 registration.organizationCode(),
                 "active",
-                "Organization is active. Officials can sign in after receiving their temporary password and setting a new one.")));
+                "Organization is active. The proprietor SMS account sends each official a temporary password to their active telephone; email is optional.")));
     }
 
     private boolean canRegister(String address, Set<String> phones) {

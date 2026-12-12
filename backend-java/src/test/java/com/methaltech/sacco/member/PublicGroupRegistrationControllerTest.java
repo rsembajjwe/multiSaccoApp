@@ -68,6 +68,7 @@ class PublicGroupRegistrationControllerTest {
         ordered.verify(onboarding).onboardSelfRegistered(eq("tenant_village"), eq("VIL"), eq("Kampala"),
                 eq(branch), org.mockito.ArgumentMatchers.argThat(inputs -> inputs.size() == 4
                         && inputs.stream().allMatch(official -> "sms".equals(official.deliveryChannel()))
+                        && inputs.stream().allMatch(official -> official.email() == null || official.email().isBlank())
                         && inputs.stream().anyMatch(official -> "vice-chairperson".equals(official.office()))));
         ordered.verify(registrationService).activateSelfRegistered("tenant_village");
     }

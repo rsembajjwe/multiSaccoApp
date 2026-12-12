@@ -42,7 +42,7 @@ class _OfficialOnboardingScreenState
       _names[office] = TextEditingController();
       _emails[office] = TextEditingController();
       _phones[office] = TextEditingController();
-      _channels[office] = 'email';
+      _channels[office] = 'sms';
     }
   }
 
@@ -70,7 +70,7 @@ class _OfficialOnboardingScreenState
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Text(
-                'Create the four member-official records and their Staff App accounts for ${widget.tenantName}. Each official receives a temporary password through the selected channel.',
+                'Create the four member-official records and their Staff App accounts for ${widget.tenantName}. Every official needs an active Ugandan mobile number; email is optional. Registration SMS costs use the proprietor SMS account.',
               ),
             ),
           ),
@@ -115,7 +115,10 @@ class _OfficialOnboardingScreenState
           TextFormField(
             controller: _emails[office],
             keyboardType: TextInputType.emailAddress,
-            decoration: const InputDecoration(labelText: 'Active email'),
+            decoration: const InputDecoration(
+              labelText: 'Email (optional)',
+              helperText: 'Required only when email delivery is selected',
+            ),
             validator: (value) {
               final email = value?.trim() ?? '';
               if (email.isNotEmpty &&
@@ -137,10 +140,9 @@ class _OfficialOnboardingScreenState
               hintText: '+256 700 123456',
             ),
             validator: (value) {
-              final phone = (value ?? '').replaceAll(' ', '').trim();
-              if (_channels[office] == 'sms' &&
-                  !RegExp(r'^\+[1-9]\d{7,14}$').hasMatch(phone)) {
-                return 'Use international format for SMS delivery.';
+              final phone = _normalizeUgandanPhone(value);
+              if (phone == null) {
+                return 'Enter an active Ugandan mobile number, such as 0772 123456.';
               }
               return null;
             },
@@ -156,7 +158,7 @@ class _OfficialOnboardingScreenState
               DropdownMenuItem(value: 'sms', child: Text('SMS')),
             ],
             onChanged: (value) => setState(() {
-              _channels[office] = value ?? 'email';
+              _channels[office] = value ?? 'sms';
             }),
           ),
         ],
@@ -176,7 +178,7 @@ class _OfficialOnboardingScreenState
               'office': office,
               'fullName': _names[office]!.text.trim(),
               'email': _emails[office]!.text.trim(),
-              'phone': _phones[office]!.text.replaceAll(' ', '').trim(),
+              'phone': _normalizeUgandanPhone(_phones[office]!.text)!,
               'deliveryChannel': _channels[office]!,
             },
         ],
@@ -187,7 +189,7 @@ class _OfficialOnboardingScreenState
         builder: (context) => AlertDialog(
           title: const Text('Officials created'),
           content: const Text(
-            'All four Staff App accounts were created. Temporary passwords were sent through the selected channels.',
+            'All four Staff App accounts were created. Their active telephone numbers receive SMS credentials from the proprietor SMS account; email remains optional.',
           ),
           actions: [
             TextButton(
@@ -207,5 +209,17 @@ class _OfficialOnboardingScreenState
     } finally {
       if (mounted) setState(() => _saving = false);
     }
+  }
+
+  String? _normalizeUgandanPhone(String? value) {
+    final compact = (value ?? '').replaceAll(RegExp(r'[()\s-]'), '');
+    final normalized = compact.startsWith('+256')
+        ? compact
+        : compact.startsWith('256')
+        ? '+$compact'
+        : compact.startsWith('0')
+        ? '+256${compact.substring(1)}'
+        : compact;
+    return RegExp(r'^\+2567\d{8}$').hasMatch(normalized) ? normalized : null;
   }
 }

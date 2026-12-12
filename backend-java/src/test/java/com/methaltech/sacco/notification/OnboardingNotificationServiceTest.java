@@ -11,7 +11,7 @@ import org.junit.jupiter.api.Test;
 class OnboardingNotificationServiceTest {
 
     @Test
-    void checksTheProprietorReserveForTheCompactStaffSms() {
+    void chargesTheCompactStaffSmsToTheProprietorAccountReserve() {
         NotificationProvider sms = org.mockito.Mockito.mock(NotificationProvider.class);
         SmsInventoryService inventory = org.mockito.Mockito.mock(SmsInventoryService.class);
         org.mockito.Mockito.when(sms.channel()).thenReturn("sms");

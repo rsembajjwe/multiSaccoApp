@@ -279,5 +279,5 @@ The Staff loan list refreshes its first page every 45 seconds while it is visibl
 
 - Open `/portal/` for Member and SACCO Staff access. The retired site root is unavailable.
 - Use **Forgot password?** after selecting your account type to request a reset code and set a new password.
-- Use **Register group** to enter the organization details and its four officials. The portal checks the organization name before submitting the registration.
+- Use **Register group** to enter the organization details and all four officials: Chairperson, Vice Chairperson, Secretary, and Treasurer. Each official needs a different active Ugandan mobile number; email is optional. The portal checks the organization name before submitting the registration. Temporary-password SMS costs use the proprietor SMS account rather than the new group's wallet.
 - Platform administrators sign in at `/AdminPortal/` with their username and password. A verification code is requested when their account requires it.

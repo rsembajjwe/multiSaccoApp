@@ -11,7 +11,7 @@ The production backend path is Java/Spring Boot in `backend-java`. The Node serv
 - Subscription packages, invoices, and payment activation.
 - Tiered annual subscription billing, with UGX 5,000/member for SACCOs up to 250 members and fixed tiers above that.
 - Tenant switching with tenant-scoped demo data.
-- Platform KYC oversight requiring each SACCO's independently verified registration certificate and bylaws, four leaders with reachable contacts, and a confirmed active bank account in the SACCO name backed by a bank confirmation letter or statement. Member checks require a name, National ID or passport evidence, and telephone or email.
+- Platform KYC oversight requiring each SACCO's independently verified registration certificate and bylaws, four leaders with active Ugandan mobile numbers, and a confirmed active bank account in the SACCO name backed by a bank confirmation letter or statement. Official email is optional. Member checks require a name, National ID or passport evidence, and telephone or email.
 - Savings, shares, and welfare transaction posting.
 - Maker-checker approval queue.
 - Loan application and appraisal queue.
@@ -126,6 +126,8 @@ For hosted staging setup, use [docs/staging-environment.md](docs/staging-environ
 SMS, email, and mobile-money provider IDs are environment-managed through `SACCO_SMS_PROVIDER`, `SACCO_EMAIL_PROVIDER`, and `SACCO_MOBILE_MONEY_PROVIDER`. SMS can run through `afrosms`, email through `gmail_smtp`, and mobile-money collections through `mtn_momo`, `airtel_money`, or `mpesa_daraja` when the matching provider credentials are configured; demo values remain the default for local development. The production profile enables `SACCO_PRODUCTION_READINESS_ENABLED=true` by default so startup fails fast if real provider settings are missing.
 
 SACCO mobile-money payment initiation is temporarily disabled by default while provider configuration is completed. Keep `SACCO_MOBILE_MONEY_PAYMENTS_ENABLED=false`; enabling it later requires an explicit environment override and SACCO collection activation. Provider callbacks remain available for safe reconciliation of any in-flight requests. SACCO fund posting is restricted to users assigned the tenant Treasurer role.
+
+Member-app self-registration with all four officials (Chairperson, Vice Chairperson, Secretary and Treasurer) activates the new SACCO on its initial trial. Every official must provide a different active Ugandan mobile number; email is optional. Temporary staff-password SMS messages are queued after registration commits and consume the proprietor SMS account reserve, never the new SACCO wallet. Officials set a new password at first sign-in in the Staff app.
 
 Staff onboarding is provider-backed. The administrator selects email or SMS, the backend generates and sends a temporary password, and no full session is issued until the recipient replaces it. Successful use of the delivered credential verifies the selected contact. Linking or activating staff never changes membership status implicitly; activate the member separately first. To execute the one-time two-SACCO reseed, both `SACCO_TWO_SACCO_RESEED_ENABLED=true` and `SACCO_TWO_SACCO_RESEED_CONFIRMATION=PURGE_ALL_BUT_TWO_SACCOS` are required; the reseed is database-tracked and will not repeat after completion.
 

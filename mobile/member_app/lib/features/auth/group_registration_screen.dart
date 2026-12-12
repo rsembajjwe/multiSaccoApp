@@ -89,8 +89,10 @@ class _GroupRegistrationScreenState
       final available = await repository.isGroupNameAvailable(name);
       if (!mounted || _groupName.text.trim() != name) return;
       if (!available) {
-        setState(() => _error =
-            'That organization name is too similar to an existing SACCO. Choose a distinctive name.');
+        setState(
+          () => _error =
+              'That organization name is too similar to an existing SACCO. Choose a distinctive name.',
+        );
         return;
       }
       final registration = await repository.registerGroup(
@@ -99,8 +101,11 @@ class _GroupRegistrationScreenState
         chairman: _official(_chairmanName, _chairmanPhone, _chairmanEmail),
         secretary: _official(_secretaryName, _secretaryPhone, _secretaryEmail),
         treasurer: _official(_treasurerName, _treasurerPhone, _treasurerEmail),
-        viceChairPerson:
-            _official(_viceChairName, _viceChairPhone, _viceChairEmail),
+        viceChairPerson: _official(
+          _viceChairName,
+          _viceChairPhone,
+          _viceChairEmail,
+        ),
       );
       if (!mounted) return;
       await showDialog<void>(
@@ -108,9 +113,9 @@ class _GroupRegistrationScreenState
         builder: (context) => AlertDialog(
           title: const Text('Registration submitted'),
           content: Text(
-            '${registration.status == 'active' ? 'Your organization is active. Officials should check their SMS or email for temporary passwords. Mobile money requires proprietor approval. ' : 'Your group is awaiting platform approval. '}'
-                'Your organization code is ${registration.organizationCode}. '
-                'Keep this code for signing in. Reference: ${registration.reference}',
+            '${registration.status == 'active' ? 'Your organization is active. All four officials should check their active telephone for an SMS temporary password. Registration SMS costs are covered by the proprietor account. Email is optional. Mobile money requires proprietor approval. ' : 'Your group is awaiting platform approval. '}'
+            'Your organization code is ${registration.organizationCode}. '
+            'Keep this code for signing in. Reference: ${registration.reference}',
           ),
           actions: [
             FilledButton(
@@ -136,12 +141,15 @@ class _GroupRegistrationScreenState
     }
     setState(() => _checkingName = true);
     try {
-      final available =
-          await ref.read(memberRepositoryProvider).isGroupNameAvailable(name);
+      final available = await ref
+          .read(memberRepositoryProvider)
+          .isGroupNameAvailable(name);
       if (!mounted || _groupName.text.trim() != name) return;
-      setState(() => _nameFeedback = available
-          ? 'Name is available.'
-          : 'Name is already in use or too similar. Choose a distinctive name.');
+      setState(
+        () => _nameFeedback = available
+            ? 'Name is available.'
+            : 'Name is already in use or too similar. Choose a distinctive name.',
+      );
     } catch (error) {
       if (mounted && _groupName.text.trim() == name) {
         setState(() => _nameFeedback = error.toString());
@@ -155,12 +163,11 @@ class _GroupRegistrationScreenState
     TextEditingController name,
     TextEditingController phone,
     TextEditingController email,
-  ) =>
-      {
-        'fullName': name.text.trim(),
-        'phone': normalizeUgandanMobileNumber(phone.text) ?? phone.text.trim(),
-        'email': email.text.trim().toLowerCase(),
-      };
+  ) => {
+    'fullName': name.text.trim(),
+    'phone': normalizeUgandanMobileNumber(phone.text) ?? phone.text.trim(),
+    'email': email.text.trim().toLowerCase(),
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -233,9 +240,12 @@ class _GroupRegistrationScreenState
                   emailValidator: _email,
                 ),
                 if (_error != null) ...[
-                  Text(_error!,
-                      style: TextStyle(
-                          color: Theme.of(context).colorScheme.error)),
+                  Text(
+                    _error!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
                   const SizedBox(height: 12),
                 ],
                 FilledButton.icon(
@@ -293,7 +303,10 @@ class _OfficialFields extends StatelessWidget {
         TextFormField(
           controller: phone,
           keyboardType: TextInputType.phone,
-          decoration: const InputDecoration(labelText: 'Contact number'),
+          decoration: const InputDecoration(
+            labelText: 'Active telephone',
+            helperText: 'Required Ugandan mobile number for the SMS password',
+          ),
           validator: phoneValidator,
         ),
         const SizedBox(height: 12),
@@ -301,8 +314,9 @@ class _OfficialFields extends StatelessWidget {
           controller: email,
           keyboardType: TextInputType.emailAddress,
           autocorrect: false,
-          decoration:
-              const InputDecoration(labelText: 'Email address (optional)'),
+          decoration: const InputDecoration(
+            labelText: 'Email address (optional)',
+          ),
           validator: emailValidator,
         ),
         const SizedBox(height: 20),

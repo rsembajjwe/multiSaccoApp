@@ -399,19 +399,25 @@ try {
   await recovery.getByRole("button", { name: "Register group" }).click();
   await dialog.getByLabel("Group name").fill("Fixture Community Group");
   await dialog.getByLabel("Address").fill("Fixture Town");
+  await dialog.getByText("Temporary-password SMS costs are covered by the proprietor SMS account.").waitFor();
   const registrationOfficials = ["Chairperson", "Vice Chairperson", "Secretary", "Treasurer"];
   for (const [index, role] of registrationOfficials.entries()) {
     const official = dialog.getByRole("group", { name: role, exact: true });
     await official.getByLabel("Full name").fill(`Test ${role}`);
-    await official.getByLabel("Telephone").fill(`077200000${index + 1}`);
+    await official.getByLabel("Active telephone").fill(`077200000${index + 1}`);
   }
+  const chairperson = dialog.getByRole("group", { name: "Chairperson", exact: true });
+  await chairperson.getByLabel("Active telephone").fill("12345");
+  await dialog.getByRole("button", { name: "Register group" }).click();
+  await dialog.getByText("Enter an active Ugandan mobile number for the Chairperson, such as 0772123456.").waitFor();
+  assert.equal(groupRegistrationRequests, 0);
+  await chairperson.getByLabel("Active telephone").fill("0772000001");
   const viceChairperson = dialog.getByRole("group", { name: "Vice Chairperson", exact: true });
-  await viceChairperson.getByLabel("Telephone").fill("+256 772 000 001");
+  await viceChairperson.getByLabel("Active telephone").fill("+256 772 000 001");
   await dialog.getByRole("button", { name: "Register group" }).click();
   await dialog.getByText("Each group official must have a different telephone number.").waitFor();
   assert.equal(groupRegistrationRequests, 0);
-  await viceChairperson.getByLabel("Telephone").fill("0772000002");
-  const chairperson = dialog.getByRole("group", { name: "Chairperson", exact: true });
+  await viceChairperson.getByLabel("Active telephone").fill("0772000002");
   await chairperson.getByLabel("Email (optional)").fill("official@example.test");
   await viceChairperson.getByLabel("Email (optional)").fill("OFFICIAL@example.test");
   await dialog.getByRole("button", { name: "Register group" }).click();
@@ -421,7 +427,7 @@ try {
   await dialog.getByRole("button", { name: "Register group" }).click();
   await dialog.getByRole("heading", { name: "Group registered" }).waitFor();
   await dialog.getByText("FCT", { exact: true }).waitFor();
-  await dialog.getByText("Each official should check their registered telephone or email for a temporary password.").waitFor();
+  await dialog.getByText("Each official should check their active telephone for a temporary password. Email is an optional additional contact.").waitFor();
   await dialog.getByRole("button", { name: "Continue to sign in" }).click();
   await recovery.getByText("Group registered. SACCO ID: FCT.").waitFor();
   assert.equal(await recovery.getByLabel("SACCO ID").inputValue(), "FCT");
