@@ -798,6 +798,27 @@ try {
   assert(bankTransaction.data.status === "pending_approval", "New bank financial transaction should require approval");
   assert(bankTransaction.data.externalReference?.startsWith("SMOKE-BANK-SLIP-"), "Bank transaction should retain deposit-slip evidence");
 
+  const missingBankReference = await raw("POST", "/financial-transactions", {
+    memberId: member.data.id,
+    branchId: branch.data.id,
+    type: "savings_deposit",
+    channel: "bank",
+    amount: 25000,
+    narration: "Smoke test bank deposit without evidence"
+  }, saccoToken);
+  assert(missingBankReference.status === 400, "Bank deposits should require deposit-slip evidence");
+
+  const duplicateBankReference = await raw("POST", "/financial-transactions", {
+    memberId: member.data.id,
+    branchId: branch.data.id,
+    type: "savings_deposit",
+    channel: "bank",
+    amount: 25000,
+    externalReference: bankTransaction.data.externalReference,
+    narration: "Smoke test duplicate bank deposit evidence"
+  }, saccoToken);
+  assert(duplicateBankReference.status === 409, "Bank deposit-slip evidence should be unique within a SACCO");
+
   const makerDecision = await raw("PATCH", `/financial-transactions/${bankTransaction.data.id}/status`, { status: "posted" }, saccoToken);
   assert(makerDecision.status === 409, "Maker should not approve their own non-cash financial transaction");
 

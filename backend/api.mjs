@@ -3560,9 +3560,22 @@ async function createFinancialTransaction(request, response, auth, correlationId
   const type = String(body.type || "");
   const channel = String(body.channel || "");
   const amount = Number(body.amount);
+  const externalReference = String(body.externalReference || "").trim();
   if (!allowedTransactionTypes.has(type)) return sendError(response, 400, "INVALID_TRANSACTION_TYPE", "Unsupported transaction type.", correlationId);
   if (!allowedTransactionChannels.has(channel)) return sendError(response, 400, "INVALID_PAYMENT_CHANNEL", "Unsupported payment channel.", correlationId);
   if (!Number.isFinite(amount) || amount <= 0) return sendError(response, 400, "INVALID_TRANSACTION_AMOUNT", "Amount must be greater than zero.", correlationId);
+  if (type !== "withdrawal" && channel === "bank") {
+    if (!externalReference) {
+      return sendError(response, 400, "DEPOSIT_SLIP_REFERENCE_REQUIRED", "Enter the bank deposit-slip number or transaction reference.", correlationId);
+    }
+    const duplicateReference = db.financialTransactions.some((transaction) =>
+      transaction.tenantId === tenantId
+      && transaction.channel === channel
+      && String(transaction.externalReference || "").toLowerCase() === externalReference.toLowerCase());
+    if (duplicateReference) {
+      return sendError(response, 409, "DUPLICATE_DEPOSIT_SLIP_REFERENCE", "That bank deposit-slip reference has already been recorded for this SACCO.", correlationId);
+    }
+  }
 
   // A withdrawal must never drive savings negative. Checked here (covers cash, which posts
   // immediately) and re-checked at post time for non-cash withdrawals in updateFinancialTransactionStatus.
@@ -3590,6 +3603,7 @@ async function createFinancialTransaction(request, response, auth, correlationId
     amount,
     status: postImmediately ? "posted" : "pending_approval",
     reference,
+    externalReference: externalReference || null,
     narration: String(body.narration || ""),
     makerUserId: auth.user.id,
     checkerUserId: postImmediately ? auth.user.id : null,
