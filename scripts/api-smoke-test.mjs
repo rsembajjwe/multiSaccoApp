@@ -159,9 +159,15 @@ try {
   assert(roles.data.length >= 2, "SACCO admin should list own roles");
   assert(roles.data.every((role) => role.tenantId === "tenant_green"), "Roles must be tenant-scoped");
 
+  const privilegeEscalationRole = await raw("POST", "/roles", {
+    name: `Unauthorized Posting Role ${Date.now()}`,
+    permissionIds: ["tenants:delete"]
+  }, saccoToken);
+  assert(privilegeEscalationRole.status === 403, "SACCO admins should not delegate permissions they do not hold");
+
   const customRole = await api("POST", "/roles", {
-    name: `Smoke Cashier ${Date.now()}`,
-    permissionIds: ["members:view", "transactions:create", "transactions:create"]
+    name: `Smoke Member Reader ${Date.now()}`,
+    permissionIds: ["members:view", "transactions:view", "transactions:view"]
   }, saccoToken);
   assert(customRole.data.tenantId === "tenant_green", "Custom role should be created in authenticated tenant");
   assert(customRole.data.permissionIds.length === 2, "Custom role should deduplicate permissions");
@@ -200,9 +206,10 @@ try {
   assert(crossTenantAssignment.status === 400, "User role assignment should reject cross-tenant roles");
 
   const loanCheckerRole = await api("POST", "/roles", {
+    tenantId: "tenant_green",
     name: `Smoke Loan Checker ${Date.now()}`,
-    permissionIds: ["loans:view", "loans:approve", "loans:disburse", "transactions:approve"]
-  }, saccoToken);
+    permissionIds: ["loans:view", "loans:approve", "loans:disburse"]
+  }, platformToken);
   await api("PUT", `/users/${user.data.id}/roles`, {
     roleIds: [loanCheckerRole.data.id]
   }, saccoToken);

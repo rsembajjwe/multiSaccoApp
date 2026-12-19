@@ -1054,6 +1054,13 @@ async function createRole(request, response, auth, correlationId) {
   const permissionIds = uniqueStrings(body.permissionIds || []);
   const unknown = permissionIds.filter((permissionId) => !db.permissions.some((permission) => permission.id === permissionId));
   if (unknown.length) return sendError(response, 400, "UNKNOWN_PERMISSION", "One or more permissions are unknown.", correlationId);
+  if (!isPlatform(auth)) {
+    const assignablePermissionIds = new Set(permissionIdsForUser(auth.user.id));
+    const elevatedPermissionIds = permissionIds.filter((permissionId) => !assignablePermissionIds.has(permissionId));
+    if (elevatedPermissionIds.length) {
+      return sendError(response, 403, "ROLE_PRIVILEGE_ESCALATION", "A SACCO administrator cannot assign permissions they do not hold.", correlationId);
+    }
+  }
 
   const role = {
     id: newId("role"),
