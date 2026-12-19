@@ -245,15 +245,24 @@ try {
   assert(initialMobileDashboard.data.lastUpdatedAt, "Mobile dashboard should include a last-updated timestamp");
   assert(Number(initialMobileDashboard.data.balances.savings) === initialMemberSavings, "Mobile dashboard should include member balances");
 
-  const mobileLoan = await api("POST", "/member-auth/mobile-loans", {
+  const mobileLoanRequest = {
     product: "Emergency Loan",
     amount: 650000,
     repaymentMonths: 8,
     purpose: "Mobile emergency application"
-  }, memberToken);
-  assert(mobileLoan.data.status === "submitted", "Mobile loan application should start submitted");
-  assert(mobileLoan.data.memberId === memberLogin.data.member.id, "Mobile loan must be submitted for the authenticated member");
-  assert(mobileLoan.data.channel === "mobile", "Mobile loan should be marked as mobile-originated");
+  };
+  let mobileLoan = null;
+  if (productionWorkflow) {
+    const mobileLoanResponse = await raw("POST", "/member-auth/mobile-loans", mobileLoanRequest, memberToken);
+    const mobileLoanError = await mobileLoanResponse.json();
+    assert(mobileLoanResponse.status === 409, "Production should require a signed paper loan requisition");
+    assert(mobileLoanError.error?.code === "SIGNED_LOAN_FORM_REQUIRED", "Rejected mobile loans should explain the signed-form requirement");
+  } else {
+    mobileLoan = await api("POST", "/member-auth/mobile-loans", mobileLoanRequest, memberToken);
+    assert(mobileLoan.data.status === "submitted", "Mobile loan application should start submitted");
+    assert(mobileLoan.data.memberId === memberLogin.data.member.id, "Mobile loan must be submitted for the authenticated member");
+    assert(mobileLoan.data.channel === "mobile", "Mobile loan should be marked as mobile-originated");
+  }
 
   const mobileComplaint = await api("POST", "/member-auth/mobile-complaints", {
     subject: "Offline draft smoke complaint",
@@ -369,7 +378,9 @@ try {
 
   const refreshedMobileDashboard = await api("GET", "/member-auth/mobile-dashboard", null, memberToken);
   assert(Number(refreshedMobileDashboard.data.balances.savings) === expectedSavingsAfterCollection, "Mobile dashboard should refresh after confirmed payment");
-  assert(refreshedMobileDashboard.data.loans.some((loan) => loan.id === mobileLoan.data.id), "Mobile dashboard should include submitted mobile loan");
+  if (mobileLoan) {
+    assert(refreshedMobileDashboard.data.loans.some((loan) => loan.id === mobileLoan.data.id), "Mobile dashboard should include submitted mobile loan");
+  }
   assert(refreshedMobileDashboard.data.notifications.length >= 1, "Mobile dashboard should include latest notifications");
 
   const memberNotifications = await api("GET", "/member-auth/notifications", null, memberToken);
