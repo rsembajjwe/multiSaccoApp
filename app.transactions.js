@@ -510,10 +510,11 @@ function syncTransactionLoanBalance() {
   const amountInput = document.getElementById("newTransactionAmount");
   const transactionType = value("newTransactionType");
   const authorization = document.getElementById("withdrawalAuthorizationReference");
-  if (authorization) {
+  if (authorization instanceof HTMLInputElement) {
     authorization.disabled = transactionType !== "withdrawal";
     authorization.required = !authorization.disabled;
-    document.getElementById("withdrawalAuthorizationField").hidden = authorization.disabled;
+    const authorizationField = document.getElementById("withdrawalAuthorizationField");
+    if (authorizationField) authorizationField.hidden = authorization.disabled;
   }
   const memberId = value("newTransactionMemberId");
   if (!container) return;
