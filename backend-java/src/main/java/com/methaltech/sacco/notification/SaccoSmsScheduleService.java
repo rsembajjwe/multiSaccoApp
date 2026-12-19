@@ -62,9 +62,9 @@ class SaccoSmsScheduleService {
         return scheduleRepository.findByTenantIdOrderByCreatedAtDesc(tenantId);
     }
 
+    @Transactional
     SaccoSmsSchedule cancel(String tenantId, String scheduleId) {
-        SaccoSmsSchedule schedule = scheduleRepository.findById(scheduleId)
-                .filter(item -> tenantId.equals(item.getTenantId()))
+        SaccoSmsSchedule schedule = scheduleRepository.findByIdAndTenantId(scheduleId, tenantId)
                 .orElseThrow(() -> new IllegalArgumentException("Scheduled SMS was not found."));
         if (!"scheduled".equals(schedule.getStatus())) throw new IllegalStateException("Only pending scheduled SMS can be cancelled.");
         schedule.cancel();

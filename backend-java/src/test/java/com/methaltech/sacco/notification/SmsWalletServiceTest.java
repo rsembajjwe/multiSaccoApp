@@ -1,6 +1,8 @@
 package com.methaltech.sacco.notification;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigDecimal;
@@ -36,5 +38,20 @@ class SmsWalletServiceTest {
         assertTrue(service.referenceExists("tenant_new", "CASH-001"));
         assertEquals("Cash SMS credit purchase", jdbcTemplate.queryForObject(
                 "SELECT description FROM sms_wallet_ledger WHERE reference = 'CASH-001'", String.class));
+    }
+
+    @Test
+    void optionalDebitLeavesBalanceAndLedgerIntactWhenCreditsAreInsufficient() {
+        service.creditFromPayment("tenant_new", new BigDecimal("100"), "CREDIT-001");
+
+        assertFalse(service.tryDebit("tenant_new", 3, "OPTIONAL-001", "Subscription reminder"));
+        assertThrows(IllegalStateException.class,
+                () -> service.debit("tenant_new", 3, "REQUIRED-001", "Requested SMS"));
+        assertEquals(2, service.balance("tenant_new"));
+        assertFalse(service.referenceExists("tenant_new", "OPTIONAL-001"));
+        assertFalse(service.referenceExists("tenant_new", "REQUIRED-001"));
+        assertTrue(service.tryDebit("tenant_new", 2, "OPTIONAL-002", "Subscription reminder"));
+        assertEquals(0, service.balance("tenant_new"));
+        assertTrue(service.referenceExists("tenant_new", "OPTIONAL-002"));
     }
 }

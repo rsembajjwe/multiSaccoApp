@@ -31,21 +31,21 @@
 	}
 	header @versioned_assets Cache-Control "public, max-age=31536000, immutable"
 
-	# The retired legacy application must not remain reachable at the site root.
-	@retired_root path / /index.html
-	handle @retired_root {
-		respond 404
+	@html path / /index.html
+	header @html Cache-Control "no-cache, max-age=0"
+
+	@siteHome {
+		path / /index.html
+		not query workspace=portal
 	}
+	redir @siteHome /portal/ 302
 
 	@portal path /portal /portal/ /AdminPortal /AdminPortal/
-	handle @portal {
-		rewrite * /portal/index.html
-		header Cache-Control "no-cache, max-age=0"
-		file_server
-	}
+	rewrite @portal /portal/index.html
+	header @portal Cache-Control "no-cache, max-age=0"
 
 	handle {
-		try_files {path}
+		try_files {path} /index.html
 		file_server
 	}
 }

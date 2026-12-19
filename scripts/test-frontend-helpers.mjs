@@ -423,6 +423,16 @@ assert.equal(sandbox.state.data.users.length, 0);
 assert.equal(sandbox.localStorage.getItem("tereka-staff-token"), null);
 assert.equal(sandbox.localStorage.getItem("tereka-member-token"), null);
 
+const clearedPortalKeys = [];
+let portalRedirect = "";
+sandbox.location = { search: "?workspace=portal", replace: (url) => { portalRedirect = url; } };
+sandbox.sessionStorage = { removeItem: (key) => clearedPortalKeys.push(key) };
+assert.equal(sandbox.exitPortalWorkspace(), true);
+assert.deepEqual(clearedPortalKeys, ["tereka-portal-token", "tereka-portal-kind"]);
+assert.equal(portalRedirect, "/portal/");
+delete sandbox.location;
+delete sandbox.sessionStorage;
+
 sandbox.applyStaffSession({
   token: "staff-super-token",
   user: { id: "user_platform_super", tenantId: "tenant_platform", email: "admin@platform.local" },
@@ -1011,16 +1021,39 @@ sandbox.state.moduleTabs.loans = "application";
 const loanApplicationHtml = sandbox.loansView();
 assert.match(loanApplicationHtml, /Record signed paid loan/);
 assert.match(loanApplicationHtml, /id="loanApplicationForm"/);
-assert.match(loanApplicationHtml, /Enter a signed form that confirms the borrower was paid/);
 assert.match(loanApplicationHtml, /Development Loan/);
 assert.match(loanApplicationHtml, /Emergency Loan/);
-assert.match(loanApplicationHtml, /Signature and payment date/);
 assert.match(loanApplicationHtml, /View only/);
+assert.doesNotMatch(loanApplicationHtml, /Record active loan/);
+const loanViewerRoles = sandbox.state.roleNames;
+sandbox.state.roleNames = ["Treasurer"];
+const paidLoanForm = sandbox.loansView();
+assert.match(paidLoanForm, /Signed form reference/);
+assert.match(paidLoanForm, /Record active loan/);
+sandbox.state.roleNames = loanViewerRoles;
 
 sandbox.state.moduleTabs.loans = "list";
 const loanListHtml = sandbox.loansView();
 assert.match(loanListHtml, /Loan applications/);
-assert.match(loanListHtml, /GREE-/);
+assert.match(loanListHtml, /LN-2026-001/);
+assert.equal(
+  sandbox.loanApplicationCode({ id: "loan_006dd9ab-f709-4c2f-bd89-5e8edbd51a2b" }),
+  "LN-006DD51A2B"
+);
+assert.equal(sandbox.transactionDisplayReference("MYTE-LR-85E8488536"), "LR-85E8488536");
+assert.equal(
+  sandbox.transactionDisplayReference("loan-payout-loan_006dd9ab-f709-4c2f-bd89-5e8edbd51a2b"),
+  "LN-006DD51A2B"
+);
+assert.equal(sandbox.transactionDisplayReference("RCT-LOAN-PAY-FIXTURE"), "RCT-LOAN-PAY-FIXTURE");
+assert.equal(
+  sandbox.transactionDisplayReference("SPLIT-EC075A93794531F68E824B4B-A2"),
+  "SPL-EC07524B4B-A2"
+);
+assert.equal(
+  sandbox.transactionDisplayReference("RCT-SPLIT-EC075A93794531F68E824B4B-A2"),
+  "RCT-SPL-EC07524B4B-A2"
+);
 assert.match(loanListHtml, /Development Loan/);
 assert.match(loanListHtml, /Awaiting approval/);
 assert.match(loanListHtml, /Arrears/);

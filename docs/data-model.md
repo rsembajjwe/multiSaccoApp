@@ -43,6 +43,7 @@ This model defines the Phase 1 and Phase 2 foundation tables. Production storage
 | email | text | Official email. |
 | phone | text | Official telephone. |
 | website | text | Optional website. |
+| expected_member_count | integer | Self-service planning estimate (4-250 people); not used as the financial billable count. |
 
 ### users
 
@@ -243,7 +244,8 @@ Welfare claim control rule: only active members can submit claims, only submitte
 | channel | enum | `mobile_money`, `cash`, `bank`, `payroll_deduction`. |
 | amount | decimal | Fixed-precision monetary value. |
 | status | enum | `pending_approval`, `posted`, `rejected`, `reversed`. |
-| reference | text | Unique per tenant. |
+| reference | text | Backend-generated internal transaction reference, unique per tenant. The stable receipt number is `RCT-<reference>` once posted. |
+| external_payment_reference | text | Optional provider evidence. Required for bank collections as the deposit-slip/bank transaction reference and unique per tenant for bank payments. |
 | narration | text | Transaction narration. |
 | maker_user_id | uuid/string | User who initiated the transaction. |
 | checker_user_id | uuid/string | User who approved or rejected the transaction. |
@@ -254,7 +256,11 @@ Welfare claim control rule: only active members can submit claims, only submitte
 
 Financial transaction decisions follow maker-checker separation: a transaction can move from `pending_approval` to `posted` or `rejected`, and the maker cannot approve or reject their own transaction.
 
-Reversal control rule: posted transactions are not edited directly. A reversal creates a new posted transaction that references the original transaction, moves member balances in the opposite direction, and is blocked if a reversal already exists.
+Receipt identity and payment evidence are deliberately separate. Staff never supply a cash receipt number. Bank slips and provider references remain searchable evidence while the backend-controlled transaction reference determines the internal receipt number.
+
+Split cash receipts are keyed by `(tenant_id, reference)` in `sacco_split_cash_receipts`. Explicit web allocations store a SHA-256 `allocation_fingerprint` alongside the member and total amount. An idempotent retry must match that immutable fingerprint; reusing the receipt reference with different products, loan targets or amounts is rejected. The allocation lines themselves are represented by the posted financial transactions, targeted loan-repayment rows, dated share slots and matching treasury cash entries, all committed in one database transaction.
+
+Reversal control rule: posted transactions are not edited directly. A reversal creates a new posted transaction that references the original transaction, moves member balances in the opposite direction, and is blocked if a reversal already exists. Cash reversals also require one unambiguous original cash-book entry. Bank and mobile-money reversals are SACCO accounting corrections; they do not claim that an external bank or provider refund occurred.
 
 ## Phase 4 Loan Entities
 
@@ -294,13 +300,17 @@ Loan control rule: a loan cannot be disbursed until it is approved. Approval cur
 | member_id | uuid/string | Borrowing member. |
 | amount | decimal | Repayment amount. |
 | channel | enum | `mobile_money`, `cash`, `bank`, `payroll_deduction`. |
-| external_reference | text | Unique idempotency reference for the SACCO tenant. |
+| reference | text | Tenant-unique repayment reference. The backend generates it when a cash caller omits it; a posted repayment exposes receipt `RCT-<reference>`. |
 | received_at | timestamp | Value date or receipt timestamp. |
 | recorded_by_user_id | uuid/string | Staff user who recorded the repayment. |
+| original_repayment_id | uuid/string | Original posted repayment when this row is its immutable reversal. A partial unique index permits at most one reversal per original repayment. |
+| reversal_reason | text | Required correction reason retained on the reversal row. |
+| source_financial_transaction_id | uuid/string | Parent financial transaction when the repayment was one allocation of a financial receipt; that parent must be reversed atomically instead. |
+| security_release_amount | decimal | Exact savings-collateral hold released by this repayment. Zero is explicit; `NULL` identifies historical rows whose release amount is unknown. |
 | created_at | timestamp | Creation timestamp. |
 | updated_at | timestamp | Last update timestamp. |
 
-Repayment control rule: repayments can only be posted to active loans, cannot exceed the outstanding balance, and close the loan once the balance reaches zero.
+Repayment control rule: repayments can only be posted to active loans, cannot exceed the outstanding balance, and close the loan once the balance reaches zero. A repayment reversal is a separate positive correction row linked to the original; repayment totals subtract linked reversal rows. The correction restores the outstanding balance, reopens a paid loan when necessary, restores the exact recorded savings-collateral release or released guarantees, and posts the opposite cash-book movement for cash receipts. A historical repayment with unknown collateral-release history is blocked from automated reversal rather than guessed. Repayments created under one split or financial receipt must be corrected through the parent receipt so all allocations remain atomic.
 
 ### loan_guarantors
 

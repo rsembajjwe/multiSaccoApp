@@ -15,6 +15,23 @@ import lombok.NoArgsConstructor;
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 class MobileMoneyPaymentRequestEntity {
+    @jakarta.persistence.Column(name = "share_purchase_day")
+    private java.time.LocalDate sharePurchaseDay;
+
+    @Column(name = "share_unit_price")
+    private BigDecimal shareUnitPrice;
+
+    @Column(name = "share_units")
+    private Integer shareUnits;
+
+    java.time.LocalDate getSharePurchaseDay() { return sharePurchaseDay; }
+
+    void recordSharePurchaseDay(java.time.LocalDate day) { this.sharePurchaseDay = day; }
+
+    void recordShareDeposit(BigDecimal unitPrice, Integer units) {
+        this.shareUnitPrice = unitPrice;
+        this.shareUnits = units;
+    }
 
     @Id
     private String id;
@@ -108,6 +125,15 @@ class MobileMoneyPaymentRequestEntity {
         this.statusMessage = "Payment received; awaiting approval of " + resourceType + " " + resourceId + ".";
         this.completedAt = null;
         this.updatedAt = Instant.now();
+    }
+
+    void markReversed(String resourceType, String resourceId, String reason) {
+        this.status = "reversed";
+        this.statusMessage = "The SACCO ledger entry for " + resourceType + " " + resourceId
+                + " was reversed. This is an accounting correction, not a provider refund."
+                + (reason == null || reason.isBlank() ? "" : " Reason: " + reason.trim());
+        this.completedAt = Instant.now();
+        this.updatedAt = this.completedAt;
     }
 
     void updateStatus(String status, String reason) {

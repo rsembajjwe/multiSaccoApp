@@ -14,6 +14,7 @@ import com.methaltech.sacco.tenant.SaccoOfficialAssignmentRepository;
 import com.methaltech.sacco.tenant.TenantResponse;
 import com.methaltech.sacco.tenant.TenantService;
 import com.methaltech.sacco.accounting.AccountingPeriodService;
+import com.methaltech.sacco.accounting.MobileMoneyPaymentRequestLifecycleService;
 import com.methaltech.sacco.identity.AuditService;
 import com.methaltech.sacco.identity.AuthService;
 import com.methaltech.sacco.member.Member;
@@ -21,10 +22,13 @@ import com.methaltech.sacco.member.MemberRepository;
 import com.methaltech.sacco.money.Money;
 import com.methaltech.sacco.notification.NotificationService;
 import com.methaltech.sacco.finance.TreasuryCashPostingService;
+import com.methaltech.sacco.finance.LoanProductCatalog;
+import com.methaltech.sacco.finance.ReferenceNumbers;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
@@ -33,6 +37,8 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -60,15 +66,13 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/loans")
 class LoanController {
 
-    private static final Set<String> ALLOWED_PRODUCTS = Set.of(
-            "Development Loan",
-            "Emergency Loan",
-            "Agriculture Loan",
-            "School Fees Loan");
     private static final Set<String> DECISION_STATUSES = Set.of("approved", "rejected");
     private static final Set<String> REPAYMENT_CHANNELS = Set.of("cash", "bank", "mobile_money", "payroll");
     private static final Set<String> IMPORT_STATUSES = Set.of("active", "paid");
     private static final Set<String> OPEN_LOAN_STATUSES = Set.of("active", "overdue");
+    private static final Set<String> LOAN_LIST_STATUSES = Set.of(
+            "open", "submitted", "under_review", "approved", "rejected",
+            "active", "overdue", "paid", "written_off", "cancelled");
     private static final Set<String> GUARANTEE_INACTIVE_STATUSES = Set.of("rejected", "released", "cancelled");
 
     private static final List<String> LOAN_IMPORT_HEADERS = List.of(
@@ -107,6 +111,8 @@ class LoanController {
     private final SaccoSettingsService saccoSettingsService;
     private final NotificationService notificationService;
     private final TreasuryCashPostingService treasuryCashPostingService;
+    private final LoanProductCatalog loanProductCatalog;
+    private final MobileMoneyPaymentRequestLifecycleService mobileMoneyPaymentRequests;
     private final SaccoOfficialAssignmentRepository officialAssignmentRepository;
     private final LoanPayoutRequestRepository payoutRepository;
     private final boolean externalLoanPayoutsEnabled;
@@ -127,6 +133,8 @@ class LoanController {
             SaccoSettingsService saccoSettingsService,
             NotificationService notificationService,
             TreasuryCashPostingService treasuryCashPostingService,
+            LoanProductCatalog loanProductCatalog,
+            MobileMoneyPaymentRequestLifecycleService mobileMoneyPaymentRequests,
             SaccoOfficialAssignmentRepository officialAssignmentRepository,
             LoanPayoutRequestRepository payoutRepository,
             @Value("${sacco.loan-payouts.external-enabled:false}") boolean externalLoanPayoutsEnabled) {
@@ -145,9 +153,26 @@ class LoanController {
         this.saccoSettingsService = saccoSettingsService;
         this.notificationService = notificationService;
         this.treasuryCashPostingService = treasuryCashPostingService;
+        this.loanProductCatalog = loanProductCatalog;
+        this.mobileMoneyPaymentRequests = mobileMoneyPaymentRequests;
         this.officialAssignmentRepository = officialAssignmentRepository;
         this.payoutRepository = payoutRepository;
         this.externalLoanPayoutsEnabled = externalLoanPayoutsEnabled;
+    }
+
+    @GetMapping("/products")
+    ResponseEntity<?> listLoanProducts(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @RequestParam(name = "tenantId", required = false) String requestedTenantId) {
+        AuthService.CurrentSession currentSession = authService.currentSession(authorization);
+        if (currentSession == null) return authService.authRequired();
+        if (!authService.hasPermission(currentSession.user(), "loans:view")
+                && !authService.hasPermission(currentSession.user(), "loans:create")) {
+            return authService.permissionRequired("loans:view or loans:create");
+        }
+        String tenantId = tenantScope(currentSession, requestedTenantId);
+        if (tenantId == null) return tenantAccessDenied();
+        return ResponseEntity.ok(ApiResponse.of(loanProductCatalog.activeLoanProducts(tenantId)));
     }
 
     @GetMapping
@@ -155,6 +180,7 @@ class LoanController {
             @RequestHeader(name = "Authorization", required = false) String authorization,
             @RequestParam(name = "tenantId", required = false) String requestedTenantId,
             @RequestParam(name = "search", required = false) String search,
+            @RequestParam(name = "status", required = false) String requestedStatus,
             @RequestParam(name = "sort", required = false) String sortBy,
             @RequestParam(name = "direction", required = false) String direction,
             @RequestParam(name = "page", required = false) Integer page,
@@ -170,6 +196,13 @@ class LoanController {
 
         boolean platformAll = authService.isPlatform(currentSession.user()) && requestedTenantId == null;
         String searchTerm = searchTerm(search);
+        String statusFilter = requestedStatus == null ? "" : requestedStatus.trim().toLowerCase(Locale.ROOT);
+        if (!statusFilter.isEmpty() && !LOAN_LIST_STATUSES.contains(statusFilter)) {
+            return ResponseEntity.badRequest().body(ApiErrorResponse.of(
+                    400, "INVALID_LOAN_STATUS", "Loan status must be open, submitted, under review, approved, rejected, active, overdue, paid, written off or cancelled."));
+        }
+        boolean openOnly = "open".equals(statusFilter);
+        String exactStatus = openOnly ? "" : statusFilter;
         List<String> branchScope = branchScope(currentSession, tenantId);
 
         if (PageParams.requested(page, size)) {
@@ -185,17 +218,18 @@ class LoanController {
                     "memberId", "memberId",
                     "tenantId", "tenantId"), "createdAt", Sort.Direction.DESC);
             Pageable pageable = PageParams.toPageable(page, size, sort);
-            Page<Loan> result = platformAll
-                    ? (searchTerm == null ? loanRepository.findAll(pageable) : loanRepository.searchAll(searchTerm, pageable))
-                    : (!branchScope.isEmpty()
-                            ? (searchTerm == null
-                                    ? loanRepository.findByTenantIdAndMemberBranchIds(tenantId, branchScope, pageable)
-                                    : loanRepository.searchByTenantIdAndMemberBranchIds(tenantId, branchScope, searchTerm, pageable))
-                            : (searchTerm == null
-                                    ? loanRepository.findByTenantId(tenantId, pageable)
-                                    : loanRepository.searchByTenantId(tenantId, searchTerm, pageable)));
+            Page<Loan> result = loanRepository.searchRegister(
+                    tenantId,
+                    platformAll,
+                    !branchScope.isEmpty(),
+                    branchScope.isEmpty() ? List.of("__UNSCOPED__") : branchScope,
+                    openOnly,
+                    OPEN_LOAN_STATUSES,
+                    exactStatus,
+                    searchTerm == null ? "" : searchTerm,
+                    pageable);
             return ResponseEntity.ok(PagedResponse.of(
-                    result.getContent().stream().map(this::loanResponse).toList(),
+                    loanResponses(result.getContent()),
                     result.getNumber(), result.getSize(), result.getTotalElements(), result.getTotalPages()));
         }
 
@@ -204,14 +238,30 @@ class LoanController {
                 : (!branchScope.isEmpty()
                         ? loanRepository.findByTenantIdAndMemberBranchIds(tenantId, branchScope)
                         : loanRepository.findByTenantIdOrderByCreatedAtDesc(tenantId));
+        if (openOnly) {
+            loans = loans.stream()
+                    .filter(loan -> OPEN_LOAN_STATUSES.contains(loan.getStatus()))
+                    .filter(loan -> zeroIfNull(loan.getBalance()).signum() > 0)
+                    .toList();
+        } else if (!exactStatus.isEmpty()) {
+            loans = loans.stream().filter(loan -> exactStatus.equals(loan.getStatus())).toList();
+        }
+        Map<String, Member> membersById = loanMembers(loans);
         if (searchTerm != null) {
             String needle = searchTerm.toLowerCase(Locale.ROOT);
             loans = loans.stream()
-                    .filter(loan -> searchable(loan.getProduct(), loan.getStatus(), loan.getStage(), loan.getPurpose(), loan.getChannel(), loan.getMemberId()).contains(needle))
+                    .filter(loan -> {
+                        Member member = matchingLoanMember(loan, membersById);
+                        return searchable(
+                                loan.getProduct(), loan.getStatus(), loan.getStage(), loan.getPurpose(),
+                                loan.getChannel(), loan.getMemberId(),
+                                member == null ? null : member.getFullName(),
+                                member == null ? null : member.getMembershipNo()).contains(needle);
+                    })
                     .toList();
         }
 
-        return ResponseEntity.ok(ApiResponse.of(loans.stream().map(this::loanResponse).toList()));
+        return ResponseEntity.ok(ApiResponse.of(loanResponses(loans, membersById)));
     }
 
     /**
@@ -219,6 +269,67 @@ class LoanController {
      * loan the same way the loan list does and sums the results, so Reports no
      * longer needs to pull every loan to the client to compute these totals.
      */
+    @GetMapping("/follow-up")
+    @Transactional(readOnly = true)
+    ResponseEntity<?> loanFollowUp(
+            @RequestHeader(name = "Authorization", required = false) String authorization) {
+        var session = authService.currentSession(authorization);
+        if (session == null) return authService.authRequired();
+        if (!authService.hasPermission(session.user(), "loans:view")) return authService.permissionRequired("loans:view");
+        String tenantId = session.user().getTenantId();
+        if (tenantId == null) return tenantAccessDenied();
+        LocalDate today = LocalDate.now(java.time.ZoneId.of("Africa/Kampala"));
+        var branches = branchScope(session, tenantId);
+        var loans = branches.isEmpty() ? loanRepository.findByTenantIdOrderByCreatedAtDesc(tenantId)
+                : loanRepository.findByTenantIdAndMemberBranchIds(tenantId, branches);
+        var openLoans = loans.stream()
+                .filter(loan -> loan.getDisbursedAt() != null && loan.getBalance().signum() > 0
+                        && OPEN_LOAN_STATUSES.contains(loan.getStatus()))
+                .toList();
+        var rows = loanResponses(openLoans).stream()
+                .map(loan -> followUp(loan, today))
+                .sorted(Comparator.comparing(LoanFollowUp::overdue).reversed()
+                        .thenComparing(row -> row.loan().nextDueDate(), Comparator.nullsLast(Comparator.naturalOrder())))
+                .toList();
+        return ResponseEntity.ok(ApiResponse.of(rows));
+    }
+
+    static LoanFollowUp followUp(LoanResponse loan, LocalDate today) {
+        boolean overdue = zeroIfNull(loan.arrearsAmount()).signum() > 0
+                || (loan.nextDueDate() != null && loan.nextDueDate().isBefore(today));
+        boolean dueSoon = !overdue && loan.nextDueDate() != null && !loan.nextDueDate().isAfter(today.plusDays(7));
+        boolean partiallyPaid = zeroIfNull(loan.repaymentTotal()).signum() > 0 && loan.balance().signum() > 0;
+        return new LoanFollowUp(loan, overdue, dueSoon, partiallyPaid);
+    }
+
+    @GetMapping("/repayment-receipts")
+    @Transactional(readOnly = true)
+    ResponseEntity<?> loanRepaymentReceipts(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @RequestParam(name = "reference") String reference) {
+        var session = authService.currentSession(authorization);
+        if (session == null) return authService.authRequired();
+        if (!authService.hasPermission(session.user(), "loans:view")) return authService.permissionRequired("loans:view");
+        String tenantId = session.user().getTenantId();
+        if (tenantId == null) return tenantAccessDenied();
+        if (reference.isBlank() || reference.trim().length() > 96) {
+            return ResponseEntity.badRequest().body(ApiErrorResponse.of(400, "INVALID_RECEIPT_REFERENCE", "Enter a receipt reference."));
+        }
+        var rows = repaymentRepository.findByTenantIdAndReferenceIgnoreCaseOrderByReceivedAtDesc(tenantId, reference.trim())
+                .stream()
+                .filter(payment -> loanRepository.findById(payment.getLoanId())
+                        .filter(loan -> tenantId.equals(loan.getTenantId()) && canAccessLoan(session, loan)).isPresent())
+                .map(payment -> LoanRepaymentResponse.from(
+                        payment,
+                        payment.isReversal()
+                                ? null
+                                : repaymentRepository.findByOriginalRepaymentId(payment.getId()).orElse(null)))
+                .toList();
+        return ResponseEntity.ok(ApiResponse.of(rows));
+    }
+
+    record LoanFollowUp(LoanResponse loan, boolean overdue, boolean dueSoon, boolean partiallyPaid) {}
+
     @GetMapping("/portfolio-summary")
     ResponseEntity<?> loanPortfolioSummary(
             @RequestHeader(name = "Authorization", required = false) String authorization,
@@ -245,8 +356,7 @@ class LoanController {
         BigDecimal outstandingOpen = BigDecimal.ZERO;
         BigDecimal arrearsAmount = BigDecimal.ZERO;
         BigDecimal interestTotal = BigDecimal.ZERO;
-        for (Loan loan : loans) {
-            LoanResponse r = loanResponse(loan);
+        for (LoanResponse r : loanResponses(loans)) {
             boolean open = OPEN_LOAN_STATUSES.contains(r.status());
             if (open) {
                 openCount++;
@@ -305,7 +415,8 @@ class LoanController {
         }
         // Validate the payload (product, amount, repayment period) before applying business-state rules so
         // callers receive the most specific error for malformed requests rather than a generic conflict.
-        if (!ALLOWED_PRODUCTS.contains(body.product())) {
+        var selectedProduct = loanProductCatalog.resolveActiveLoanProduct(tenantId, body.product()).orElse(null);
+        if (selectedProduct == null) {
             return ResponseEntity.badRequest()
                     .body(ApiErrorResponse.of(400, "INVALID_LOAN_PRODUCT", "Unsupported loan product."));
         }
@@ -388,7 +499,7 @@ class LoanController {
         if (affordabilityScore > creditPolicy.maxDsrPercent()) {
             return loanCaptureError("LOAN_DSR_EXCEEDED", "The loan exceeds the SACCO affordability limit.");
         }
-        Loan loan = Loan.submitted("loan_" + UUID.randomUUID(), tenantId, member.getId(), body.product(),
+        Loan loan = Loan.submitted("loan_" + UUID.randomUUID(), tenantId, member.getId(), selectedProduct.name(),
                 amount, interestRate, chargeFee, affordabilityScore, body.repaymentMonths(),
                 body.purpose() == null ? "" : body.purpose().trim(), "staff", null);
         loan.applyInterestMethod(creditPolicy.interestMethod());
@@ -551,9 +662,11 @@ class LoanController {
         if (tenantId == null) return tenantAccessDenied();
 
         Member sampleMember = memberRepository.findFirstByTenantIdOrderByMembershipNoAsc(tenantId).orElse(null);
+        String sampleProduct = loanProductCatalog.activeLoanProducts(tenantId).stream()
+                .findFirst().map(LoanProductCatalog.LoanProductOption::name).orElse("General Loan");
         LoanImportRow sample = new LoanImportRow(
                 sampleMember == null ? "" : sampleMember.getMembershipNo(),
-                "Development Loan",
+                sampleProduct,
                 "1000000",
                 "750000",
                 "12",
@@ -635,7 +748,7 @@ class LoanController {
                     "loan_" + UUID.randomUUID(),
                     tenantId,
                     member.getId(),
-                    row.product().trim(),
+                    loanProductCatalog.resolveActiveLoanProduct(tenantId, row.product()).orElseThrow().name(),
                     originalAmount,
                     outstandingBalance,
                     dsr(originalAmount, member.getSavingsBalance()),
@@ -1183,7 +1296,7 @@ class LoanController {
                     payoutRepository.save(payout);
                     if ("cash".equals(payout.getChannel())) {
                         treasuryCashPostingService.recordLoanDisbursement(
-                                saved.getTenantId(), saved.getMemberId(), saved.getAmount(), payout.getIdempotencyKey(),
+                                saved.getTenantId(), saved.getMemberId(), saved.getAmount(), saved.getId(),
                                 currentSession.user(), request.getRemoteAddr());
                     }
                     createRepaymentSchedule(saved);
@@ -1382,9 +1495,9 @@ class LoanController {
      * Releases the savings collateral hold on a savings-secured loan as it is repaid: by the repayment
      * amount normally, or the full residual once the loan is fully settled.
      */
-    private void releaseSecuredHoldForRepayment(Loan loan, BigDecimal repaymentAmount) {
+    private BigDecimal releaseSecuredHoldForRepayment(Loan loan, BigDecimal repaymentAmount) {
         if (loan.getSecuredHoldAmount().compareTo(BigDecimal.ZERO) <= 0) {
-            return;
+            return BigDecimal.ZERO;
         }
         BigDecimal toRelease = "paid".equals(loan.getStatus()) ? loan.getSecuredHoldAmount() : repaymentAmount;
         BigDecimal released = loan.reduceSecuredHold(toRelease);
@@ -1394,6 +1507,7 @@ class LoanController {
                 memberRepository.save(borrower);
             });
         }
+        return released;
     }
 
     private void releaseGuaranteesIfLoanCleared(Loan loan) {
@@ -1410,6 +1524,56 @@ class LoanController {
         acceptedGuarantors.forEach(LoanGuarantor::release);
         guarantorRepository.saveAll(acceptedGuarantors);
         loan.refreshGuarantors(0);
+    }
+
+    private void restoreRepaymentSecurity(
+            Loan loan,
+            LoanRepayment original,
+            List<LoanGuarantor> guarantors,
+            boolean wasPaid) {
+        boolean guarantorBacked = guarantors.stream()
+                .anyMatch(guarantor -> Set.of("accepted", "released").contains(guarantor.getStatus()));
+        if (wasPaid && guarantorBacked) {
+            guarantors.stream()
+                    .filter(guarantor -> "released".equals(guarantor.getStatus()))
+                    .forEach(LoanGuarantor::reinstateAfterRepaymentReversal);
+            guarantorRepository.saveAll(guarantors);
+            loan.refreshGuarantors((int) guarantors.stream()
+                    .filter(guarantor -> "accepted".equals(guarantor.getStatus()))
+                    .count());
+        }
+
+        BigDecimal securityRelease = original.getSecurityReleaseAmount();
+        if (securityRelease == null || securityRelease.compareTo(BigDecimal.ZERO) <= 0) return;
+        Member borrower = memberRepository.lockWithdrawalMember(loan.getMemberId(), loan.getTenantId())
+                .orElseThrow(() -> new IllegalStateException("Loan borrower no longer exists."));
+        loan.restoreSecuredHold(securityRelease);
+        borrower.placeSavingsHold(securityRelease);
+        memberRepository.save(borrower);
+    }
+
+    private boolean repaymentSecurityHistoryMissing(LoanRepayment original) {
+        return original.getSecurityReleaseAmount() == null;
+    }
+
+    private List<LoanRepaymentResponse> repaymentResponses(List<LoanRepayment> repayments) {
+        Map<String, LoanRepayment> reversals = new java.util.HashMap<>();
+        repayments.stream()
+                .filter(LoanRepayment::isReversal)
+                .forEach(reversal -> reversals.put(reversal.getOriginalRepaymentId(), reversal));
+        return repayments.stream()
+                .map(repayment -> LoanRepaymentResponse.from(repayment, reversals.get(repayment.getId())))
+                .toList();
+    }
+
+    private String repaymentReversalReference(LoanRepayment original) {
+        for (int attempt = 0; attempt < 10; attempt++) {
+            String candidate = ReferenceNumbers.newShortReference("LRV");
+            if (!repaymentRepository.existsByTenantIdAndReferenceIgnoreCase(original.getTenantId(), candidate)) {
+                return candidate;
+            }
+        }
+        throw new IllegalStateException("Unable to generate a unique repayment reversal reference.");
     }
 
     private LoanCoverResponse buildLoanCover(Loan loan) {
@@ -1542,10 +1706,8 @@ class LoanController {
         return loanRepository.findById(loanId)
                 .<ResponseEntity<?>>map(loan -> {
                     if (!canAccessLoan(currentSession, loan)) return loanAccessDenied(currentSession, loan);
-                    return ResponseEntity.ok(ApiResponse.of(repaymentRepository.findByLoanIdOrderByReceivedAtDesc(loanId)
-                            .stream()
-                            .map(LoanRepaymentResponse::from)
-                            .toList()));
+                    return ResponseEntity.ok(ApiResponse.of(repaymentResponses(
+                            repaymentRepository.findByLoanIdOrderByReceivedAtDesc(loanId))));
                 })
                 .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
                         .body(ApiErrorResponse.of(404, "LOAN_NOT_FOUND", "Loan not found.")));
@@ -1568,6 +1730,124 @@ class LoanController {
                 .<ResponseEntity<?>>map(loan -> createRepayment(loan, body, currentSession, request))
                 .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
                         .body(ApiErrorResponse.of(404, "LOAN_NOT_FOUND", "Loan not found.")));
+    }
+
+    @PostMapping("/{loanId}/repayments/{repaymentId}/reversal")
+    @Transactional
+    ResponseEntity<?> reverseRepayment(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @PathVariable String loanId,
+            @PathVariable String repaymentId,
+            @Valid @RequestBody ReverseRepaymentRequest body,
+            HttpServletRequest request) {
+        AuthService.CurrentSession currentSession = authService.currentSession(authorization);
+        if (currentSession == null) return authService.authRequired();
+        if (!authService.canPostSaccoFunds(currentSession.user())) {
+            return authService.fundPostingOfficialRequired();
+        }
+        if (!authService.hasPermission(currentSession.user(), "transactions:create")) {
+            return authService.permissionRequired("transactions:create");
+        }
+        if (!authService.hasPermission(currentSession.user(), "transactions:approve")) {
+            return authService.permissionRequired("transactions:approve");
+        }
+
+        LoanRepayment original = repaymentRepository.lockById(repaymentId).orElse(null);
+        if (original == null || !loanId.equals(original.getLoanId())) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(ApiErrorResponse.of(404, "REPAYMENT_NOT_FOUND", "Loan repayment not found."));
+        }
+        Loan loan = loanRepository.lockById(loanId).orElse(null);
+        if (loan == null || !loan.getTenantId().equals(original.getTenantId())) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(ApiErrorResponse.of(404, "LOAN_NOT_FOUND", "Loan not found."));
+        }
+        if (!canAccessLoan(currentSession, loan)) return loanAccessDenied(currentSession, loan);
+        if (isSelfDecision(currentSession, loan.getMemberId())) return conflictOfInterest("reverse a repayment on");
+        if (!LoanRepayment.STATUS_POSTED.equals(original.getStatus())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409, "REPAYMENT_REVERSAL_NOT_AVAILABLE", "Only posted loan repayments can be reversed."));
+        }
+        if (original.isReversal()) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409, "REPAYMENT_REVERSAL_NOT_AVAILABLE", "A loan repayment reversal cannot itself be reversed."));
+        }
+        if (original.getSourceFinancialTransactionId() != null) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409,
+                    "PARENT_TRANSACTION_REVERSAL_REQUIRED",
+                    "Reverse the parent financial receipt so every linked allocation is corrected together."));
+        }
+        if (!REPAYMENT_CHANNELS.contains(original.getChannel())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409,
+                    "REPAYMENT_REVERSAL_NOT_AVAILABLE",
+                    "This repayment was posted by a controlled recovery workflow and must be corrected there."));
+        }
+        if (repaymentRepository.existsByOriginalRepaymentId(original.getId())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409, "REPAYMENT_ALREADY_REVERSED", "This loan repayment already has a reversal."));
+        }
+        if (!Set.of("active", "paid").contains(loan.getStatus())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409,
+                    "LOAN_STATE_BLOCKS_REPAYMENT_REVERSAL",
+                    "A repayment cannot be reversed while the loan is " + loan.getStatus() + "."));
+        }
+        List<LoanGuarantor> guarantors = guarantorRepository.findByLoanIdOrderByCreatedAtDesc(loan.getId());
+        if (repaymentSecurityHistoryMissing(original)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409,
+                    "REPAYMENT_SECURITY_HISTORY_MISSING",
+                    "This historical repayment has no exact collateral-release record. Reconcile it before reversal."));
+        }
+        Instant postingDate = Instant.now();
+        if (periodService.isClosed(loan.getTenantId(), postingDate)) {
+            return accountingPeriodClosed(postingDate);
+        }
+
+        String reversalReference = repaymentReversalReference(original);
+        if ("cash".equals(original.getChannel()) && !treasuryCashPostingService.recordCollectionReversal(
+                original.getTenantId(),
+                original.getMemberId(),
+                original.getReference(),
+                reversalReference,
+                currentSession.user(),
+                request.getRemoteAddr())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409,
+                    "CASH_REPAYMENT_ENTRY_MISSING",
+                    "The original cash-book entry is missing or ambiguous. No reversal was posted."));
+        }
+
+        boolean wasPaid = "paid".equals(loan.getStatus());
+        loan.restoreReversedRepayment(original.getAmount());
+        restoreRepaymentSecurity(loan, original, guarantors, wasPaid);
+        loanRepository.save(loan);
+
+        LoanRepayment reversal = repaymentRepository.save(LoanRepayment.reversalOf(
+                original,
+                "repayment_" + UUID.randomUUID(),
+                reversalReference,
+                body.reason(),
+                currentSession.user().getId()));
+        if ("mobile_money".equals(original.getChannel())) {
+            mobileMoneyPaymentRequests.markReversed(
+                    original.getTenantId(),
+                    original.getReference(),
+                    "loan repayment",
+                    original.getId(),
+                    body.reason());
+        }
+        auditService.record(
+                original.getTenantId(),
+                currentSession.user(),
+                "Reversed loan repayment " + original.getReference(),
+                "loan_repayment",
+                reversal.getId(),
+                request.getRemoteAddr());
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(ApiResponse.of(LoanRepaymentResponse.from(reversal)));
     }
 
     @GetMapping("/repayments/pending")
@@ -1652,12 +1932,18 @@ class LoanController {
             if (periodService.isClosed(loan.getTenantId(), postingDate)) {
                 return accountingPeriodClosed(postingDate);
             }
-            if (repayment.getAmount().compareTo(loan.getBalance()) > 0) {
+            if (LoanRepaymentRules.exceedsOutstanding(repayment.getAmount(), loan.getBalance())) {
                 return ResponseEntity.status(HttpStatus.CONFLICT)
                         .body(ApiErrorResponse.of(409, "REPAYMENT_EXCEEDS_BALANCE", "Repayment amount cannot exceed the outstanding loan balance."));
             }
+            if (LoanRepaymentRules.belowMinimum(repayment.getAmount(), loan.getBalance())) {
+                return ResponseEntity.badRequest().body(ApiErrorResponse.of(
+                        400,
+                        "REPAYMENT_BELOW_MINIMUM",
+                        LoanRepaymentRules.minimumMessage(loan.getBalance())));
+            }
             loan.recordRepayment(repayment.getAmount());
-            releaseSecuredHoldForRepayment(loan, repayment.getAmount());
+            repayment.recordSecurityRelease(releaseSecuredHoldForRepayment(loan, repayment.getAmount()));
             releaseGuaranteesIfLoanCleared(loan);
             loanRepository.save(loan);
             repayment.approve(currentSession.user().getId());
@@ -1766,7 +2052,16 @@ class LoanController {
     }
 
     private ScheduleSummary scheduleSummary(Loan loan, BigDecimal repaymentTotal) {
-        List<LoanRepaymentSchedule> schedules = scheduleRepository.findByLoanIdOrderByInstallmentNoAsc(loan.getId());
+        return scheduleSummary(
+                loan,
+                repaymentTotal,
+                scheduleRepository.findByLoanIdOrderByInstallmentNoAsc(loan.getId()));
+    }
+
+    private ScheduleSummary scheduleSummary(
+            Loan loan,
+            BigDecimal repaymentTotal,
+            List<LoanRepaymentSchedule> schedules) {
         if (schedules.isEmpty()) {
             String status = "active".equals(loan.getStatus()) ? "not_generated" : "waiting";
             return new ScheduleSummary(
@@ -2114,9 +2409,15 @@ class LoanController {
             return ResponseEntity.badRequest()
                     .body(ApiErrorResponse.of(400, "INVALID_REPAYMENT_AMOUNT", "Repayment amount must be greater than zero."));
         }
-        if (amount.compareTo(loan.getBalance()) > 0) {
+        if (LoanRepaymentRules.exceedsOutstanding(amount, loan.getBalance())) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiErrorResponse.of(409, "REPAYMENT_EXCEEDS_BALANCE", "Repayment amount cannot exceed the outstanding loan balance."));
+        }
+        if (LoanRepaymentRules.belowMinimum(amount, loan.getBalance())) {
+            return ResponseEntity.badRequest().body(ApiErrorResponse.of(
+                    400,
+                    "REPAYMENT_BELOW_MINIMUM",
+                    LoanRepaymentRules.minimumMessage(loan.getBalance())));
         }
 
         String channel = body.channel() == null ? "cash" : body.channel().trim();
@@ -2156,9 +2457,10 @@ class LoanController {
                     request.getRemoteAddr());
         }
         loan.recordRepayment(repayment.getAmount());
-        releaseSecuredHoldForRepayment(loan, repayment.getAmount());
+        repayment.recordSecurityRelease(releaseSecuredHoldForRepayment(loan, repayment.getAmount()));
         releaseGuaranteesIfLoanCleared(loan);
         loanRepository.save(loan);
+        repaymentRepository.save(repayment);
 
         auditService.record(
                 loan.getTenantId(),
@@ -2187,8 +2489,10 @@ class LoanController {
             int rowNumber = index + 1;
             LoanImportRow row = rows.get(index);
             Member member = validateLoanImportMember(tenantId, rowNumber, row, errors);
-            String product = row.product() == null ? "" : row.product().trim();
-            if (!ALLOWED_PRODUCTS.contains(product)) {
+            String submittedProduct = row.product() == null ? "" : row.product().trim();
+            var configuredProduct = loanProductCatalog.resolveActiveLoanProduct(tenantId, submittedProduct).orElse(null);
+            String product = configuredProduct == null ? "" : configuredProduct.name();
+            if (configuredProduct == null) {
                 errors.add(new LoanImportError(rowNumber, "product", "INVALID_LOAN_PRODUCT", "Unsupported loan product."));
             }
 
@@ -2537,20 +2841,81 @@ class LoanController {
     }
 
     private String repaymentReferenceForTenant(String tenantId) {
-        String abbreviation = tenantService.findById(tenantId)
-                .map(TenantResponse::abbreviation)
-                .filter(value -> value != null && !value.isBlank())
-                .orElse("SACCO");
-        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 10).toUpperCase(Locale.ROOT);
-        return abbreviation + "-LR-" + suffix;
+        for (int attempt = 0; attempt < 10; attempt++) {
+            String candidate = ReferenceNumbers.newShortReference("LR");
+            if (!repaymentRepository.existsByTenantIdAndReferenceIgnoreCase(tenantId, candidate)) {
+                return candidate;
+            }
+        }
+        throw new IllegalStateException("Could not allocate a unique loan repayment reference.");
+    }
+
+    private List<LoanResponse> loanResponses(List<Loan> loans) {
+        return loanResponses(loans, loanMembers(loans));
+    }
+
+    private List<LoanResponse> loanResponses(List<Loan> loans, Map<String, Member> membersById) {
+        if (loans.isEmpty()) return List.of();
+        List<String> loanIds = loans.stream().map(Loan::getId).toList();
+        Map<String, LoanRepaymentRepository.LoanRepaymentAggregate> repaymentsByLoan = new HashMap<>();
+        repaymentRepository.summarizeByLoanIdIn(loanIds)
+                .forEach(aggregate -> repaymentsByLoan.put(aggregate.getLoanId(), aggregate));
+        Map<String, List<LoanRepaymentSchedule>> schedulesByLoan = new HashMap<>();
+        scheduleRepository.findByLoanIdInOrderByLoanIdAscInstallmentNoAsc(loanIds).forEach(schedule -> schedulesByLoan
+                .computeIfAbsent(schedule.getLoanId(), ignored -> new ArrayList<>())
+                .add(schedule));
+        return loans.stream()
+                .map(loan -> {
+                    LoanRepaymentRepository.LoanRepaymentAggregate repayments = repaymentsByLoan.get(loan.getId());
+                    return loanResponse(
+                            loan,
+                            matchingLoanMember(loan, membersById),
+                            repayments == null ? 0 : repayments.getRepaymentCount().intValue(),
+                            repayments == null ? BigDecimal.ZERO : repayments.getRepaymentTotal(),
+                            schedulesByLoan.getOrDefault(loan.getId(), List.of()));
+                })
+                .toList();
+    }
+
+    private Map<String, Member> loanMembers(List<Loan> loans) {
+        Set<String> memberIds = loans.stream()
+                .map(Loan::getMemberId)
+                .filter(memberId -> memberId != null && !memberId.isBlank())
+                .collect(java.util.stream.Collectors.toSet());
+        Map<String, Member> membersById = new HashMap<>();
+        memberRepository.findAllById(memberIds).forEach(member -> membersById.put(member.getId(), member));
+        return membersById;
+    }
+
+    private Member matchingLoanMember(Loan loan, Map<String, Member> membersById) {
+        Member member = membersById.get(loan.getMemberId());
+        return member != null && loan.getTenantId().equals(member.getTenantId()) ? member : null;
     }
 
     private LoanResponse loanResponse(Loan loan) {
+        return loanResponse(loan, null);
+    }
+
+    private LoanResponse loanResponse(Loan loan, Member member) {
         BigDecimal repaymentTotal = repaymentRepository.totalAmountByLoanId(loan.getId());
-        ScheduleSummary summary = scheduleSummary(loan, repaymentTotal);
+        return loanResponse(
+                loan,
+                member,
+                repaymentRepository.countByLoanId(loan.getId()),
+                repaymentTotal,
+                scheduleRepository.findByLoanIdOrderByInstallmentNoAsc(loan.getId()));
+    }
+
+    private LoanResponse loanResponse(
+            Loan loan,
+            Member member,
+            int repaymentCount,
+            BigDecimal repaymentTotal,
+            List<LoanRepaymentSchedule> schedules) {
+        ScheduleSummary summary = scheduleSummary(loan, repaymentTotal, schedules);
         return LoanResponse.from(
                 loan,
-                repaymentRepository.countByLoanId(loan.getId()),
+                repaymentCount,
                 repaymentTotal,
                 summary.scheduledInstallments(),
                 summary.paidInstallments(),
@@ -2563,7 +2928,9 @@ class LoanController {
                 summary.arrearsOver90Amount(),
                 summary.oldestArrearsDays(),
                 summary.nextDueDate(),
-                summary.status());
+                summary.status(),
+                member == null ? null : member.getFullName(),
+                member == null ? null : member.getMembershipNo());
     }
 
     private String tenantScope(AuthService.CurrentSession currentSession, String requestedTenantId) {
@@ -2715,6 +3082,10 @@ class LoanController {
     record RepaymentDecisionRequest(
             String status,
             String reason) {
+    }
+
+    record ReverseRepaymentRequest(
+            @NotBlank @Size(min = 8, max = 240) String reason) {
     }
 
     private record ScheduleSummary(

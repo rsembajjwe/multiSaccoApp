@@ -12,7 +12,8 @@ import org.springframework.stereotype.Service;
 public class SubscriptionService {
 
     public static final int MINIMUM_ACTIVE_MEMBER_COVERAGE = 1;
-    private static final BigDecimal PER_MEMBER_PRICE = BigDecimal.valueOf(5000);
+    public static final BigDecimal COMMUNITY_ANNUAL_MEMBER_PRICE = BigDecimal.valueOf(5000);
+    private static final BigDecimal PER_MEMBER_PRICE = COMMUNITY_ANNUAL_MEMBER_PRICE;
     /** Newly registered SACCOs get this many months of free access before payment is required. */
     private static final int FREE_TRIAL_MONTHS = 1;
 
@@ -27,7 +28,7 @@ public class SubscriptionService {
     public Subscription refreshBilling(Subscription subscription) {
         subscription.refreshBilling(calculateBilling(
                 subscription.getPackageId(),
-                (int) memberRepository.countByTenantId(subscription.getTenantId())));
+                (int) memberRepository.countSubscriptionBillablePeopleByTenantId(subscription.getTenantId())));
         return subscription;
     }
 

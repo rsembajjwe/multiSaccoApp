@@ -120,7 +120,8 @@ Rehearse a restore monthly — see `deploy/RESTORE.md`.
   `SACCO_REDIS_URL`).
 
 ## Redeploying later
-Use the helper (rebuilds the bundle and the stack):
+Use the helper. It builds the frontend in a temporary directory, waits for backend readiness,
+then publishes the bundle and checks the served portal pages and assets against the build.
 ```bash
 ./deploy/redeploy.sh
 ```
@@ -135,9 +136,3 @@ groups and their branches/subscriptions, and emails fresh temporary passwords to
 the backend log contains `Two-SACCO reseed completed`, then immediately set the variable back to `false` and
 redeploy. The database event prevents the same reseed version from running twice. Clear the confirmation
 and disable the reseed immediately after completion.
-or manually:
-```bash
-git pull --ff-only
-npm ci && npm run build:vite
-docker compose --env-file deploy/hetzner.env -f docker-compose.yml -f docker-compose.prod.yml up -d --build
-```

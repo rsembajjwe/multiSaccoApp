@@ -33,6 +33,8 @@ public class Member {
     @Column(name = "member_type")
     private String memberType;
 
+    private String gender;
+
     private String phone;
 
     private String email;
@@ -287,6 +289,7 @@ public class Member {
             String branchId,
             String fullName,
             String memberType,
+            String gender,
             String phone,
             String email,
             String address,
@@ -296,12 +299,18 @@ public class Member {
         this.branchId = branchId;
         this.fullName = fullName;
         this.memberType = memberType;
+        this.gender = gender;
         this.phone = phone;
         this.email = email;
         this.address = address;
         this.nationalId = nationalId;
         this.status = status;
         this.joiningDate = joiningDate;
+        this.updatedAt = Instant.now();
+    }
+
+    void updateGender(String gender) {
+        this.gender = gender;
         this.updatedAt = Instant.now();
     }
 
@@ -354,6 +363,7 @@ public class Member {
         this.phone = "";
         this.email = "";
         this.address = "";
+        this.gender = null;
         this.nationalId = "";
         this.passwordHash = "";
         this.passwordSalt = "";
@@ -464,6 +474,10 @@ public class Member {
 
     public String getMemberType() {
         return memberType;
+    }
+
+    public String getGender() {
+        return gender;
     }
 
     public String getPhone() {

@@ -37,6 +37,12 @@ class AuthSession {
     @Column(name = "created_at")
     private Instant createdAt;
 
+    @Column(name = "device_label", length = 80)
+    private String deviceLabel;
+
+    @Column(length = 20)
+    private String platform;
+
     protected AuthSession() {
     }
 
@@ -45,6 +51,11 @@ class AuthSession {
     }
 
     AuthSession(String id, String userId, String tenantId, String tokenHash, Instant expiresAt, String ipAddress, String userAgent) {
+        this(id, userId, tenantId, tokenHash, expiresAt, ipAddress, userAgent, "Unknown device", "unknown");
+    }
+
+    AuthSession(String id, String userId, String tenantId, String tokenHash, Instant expiresAt,
+            String ipAddress, String userAgent, String deviceLabel, String platform) {
         this.id = id;
         this.userId = userId;
         this.tenantId = tenantId;
@@ -53,6 +64,8 @@ class AuthSession {
         this.ipAddress = ipAddress;
         this.userAgent = userAgent;
         this.createdAt = Instant.now();
+        this.deviceLabel = deviceLabel;
+        this.platform = platform;
     }
 
     String getId() {
@@ -61,6 +74,10 @@ class AuthSession {
 
     String getUserId() {
         return userId;
+    }
+
+    String getTenantId() {
+        return tenantId;
     }
 
     Instant getExpiresAt() {
@@ -77,6 +94,14 @@ class AuthSession {
 
     String getUserAgent() {
         return userAgent;
+    }
+
+    String getDeviceLabel() {
+        return deviceLabel;
+    }
+
+    String getPlatform() {
+        return platform;
     }
 
     void extendTo(Instant expiresAt) {

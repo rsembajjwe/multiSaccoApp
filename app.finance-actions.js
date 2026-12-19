@@ -246,28 +246,45 @@ async function createTransactionFromForm(event) {
   }
   const channel = value("newTransactionChannel");
   const provider = channel === "mobile_money" ? value("newTransactionProvider") : "";
+  const type = value("newTransactionType");
+  const amount = Number(value("newTransactionAmount"));
+  const authorizationReference = value("withdrawalAuthorizationReference").trim();
+  const submit = event.submitter;
+  if (submit?.disabled) return;
+  if (submit) submit.disabled = true;
   try {
+    let withdrawalFields = {};
+    if (type === "withdrawal") {
+      if (!authorizationReference) throw new Error("Enter the signed withdrawal authorization reference.");
+      const quote = await api(`/financial-transactions/withdrawals/quote?amount=${encodeURIComponent(amount)}`);
+      if (!confirm(`Payout: ${money.format(amount)}. Fee: ${money.format(quote.fee)}. Total reserved: ${money.format(amount + Number(quote.fee))}. Submit for Chairperson review?`)) return;
+      withdrawalFields = { authorizationReference, expectedFee: quote.fee };
+    }
     const transaction = await api("/financial-transactions", {
       method: "POST",
       body: JSON.stringify({
         tenantId: value("newTransactionTenantId"),
         branchId: value("newTransactionBranchId"),
         memberId: value("newTransactionMemberId"),
-        type: value("newTransactionType"),
+        type,
         channel,
         provider,
         paymentProvider: provider,
-        amount: Number(value("newTransactionAmount")),
-        narration: value("newTransactionNarration")
+        amount,
+        narration: value("newTransactionNarration"),
+        ...withdrawalFields
       })
     });
     state.transactionFormMessage = normal(transaction.status) === "posted"
-      ? `Cash transaction ${transaction.reference} posted. Receipt is ready.`
-      : `Submitted transaction ${transaction.reference} for verification.`;
+      ? `Cash transaction ${transactionDisplayReference(transaction.reference)} posted. Receipt is ready.`
+      : type === "withdrawal" ? `Withdrawal ${transactionDisplayReference(transaction.reference)} submitted for Chairperson review.`
+        : `Submitted transaction ${transactionDisplayReference(transaction.reference)} for verification.`;
     await refreshAll();
   } catch (error) {
     state.transactionFormError = error.message;
     renderShell();
+  } finally {
+    if (submit) submit.disabled = false;
   }
 }
 
@@ -325,7 +342,7 @@ async function decidePlatformPayment(transactionId, status) {
       method: "PATCH",
       body: JSON.stringify({ status, reason })
     });
-    state.platformPaymentApprovalMessage = `Payment ${transaction.reference || transaction.id} ${status === "posted" ? "approved and posted" : "rejected"}.`;
+    state.platformPaymentApprovalMessage = `Payment ${transactionDisplayReference(transaction.reference || transaction.id)} ${status === "posted" ? "approved and posted" : "rejected"}.`;
     state.selectedPaymentApprovalId = "";
     await loadPlatformPaymentApprovals(state.platformPaymentApprovalPage);
   } catch (error) {
@@ -481,7 +498,7 @@ async function runTransactionAction(action) {
         body: JSON.stringify({ reason: value("transactionDecisionReason") || "Reversal requested from Tereka Online" })
       });
       state.selectedTransactionId = reversal.id;
-      state.selectedTransactionMessage = `Reversal created: ${reversal.reference}.`;
+      state.selectedTransactionMessage = `Reversal created: ${transactionDisplayReference(reversal.reference)}.`;
       await refreshAll();
     } else {
       const status = action === "post" ? "posted" : "rejected";
@@ -490,7 +507,7 @@ async function runTransactionAction(action) {
         body: JSON.stringify({ status, reason: value("transactionDecisionReason") || "Reviewed in Tereka Online" })
       });
       state.selectedTransactionId = transaction.id;
-      state.selectedTransactionMessage = `Transaction ${transaction.reference} ${status}.`;
+      state.selectedTransactionMessage = `Transaction ${transactionDisplayReference(transaction.reference)} ${status}.`;
       await refreshAll();
     }
     renderShell();
@@ -523,6 +540,8 @@ async function createLoanFromForm(event) {
         amount: Number(value("newLoanAmount")),
         repaymentMonths: Number(value("newLoanRepaymentMonths")),
         purpose: value("newLoanPurpose"),
+        ...(value("newLoanInterestRate") ? { interestRate: Number(value("newLoanInterestRate")) } : {}),
+        ...(value("newLoanChargeFee") ? { chargeFee: Number(value("newLoanChargeFee")) } : {}),
         signedFormReference: value("newLoanSignedFormReference"),
         signedDisbursementOn: value("newLoanSignedDisbursementOn"),
         paperSignerOffice: value("newLoanPaperSigner"),
@@ -678,8 +697,8 @@ async function runLoanAction(action) {
     if (action === "disburse") {
       const loan = await api(`/loans/${encodeURIComponent(loanId)}/disburse`, { method: "POST" });
       state.selectedLoanMessage = normal(loan.stage) === "awaiting disbursement approval"
-        ? `Disbursement initiated for loan ${loan.applicationNo || loan.id}. A second, different officer must confirm before funds move.`
-        : `Loan ${loan.applicationNo || loan.id} disbursed.`;
+        ? `Disbursement initiated for loan ${loanApplicationCode(loan)}. A second, different officer must confirm before funds move.`
+        : `Loan ${loanApplicationCode(loan)} disbursed.`;
     } else {
       const status = action === "approve" ? "approved" : "rejected";
       const loan = await api(`/loans/${encodeURIComponent(loanId)}/status`, {
@@ -697,10 +716,10 @@ async function runLoanAction(action) {
         })
       });
       state.selectedLoanMessage = normal(loan.stage) === "awaiting second approval"
-        ? `First approval recorded for loan ${loan.applicationNo || loan.id}. A second, different approver must confirm.`
+        ? `First approval recorded for loan ${loanApplicationCode(loan)}. A second, different approver must confirm.`
         : status === "approved"
-          ? `Paper approval recorded for loan ${loan.applicationNo || loan.id}.`
-          : `Loan ${loan.applicationNo || loan.id} ${status}.`;
+          ? `Paper approval recorded for loan ${loanApplicationCode(loan)}.`
+          : `Loan ${loanApplicationCode(loan)} ${status}.`;
     }
     const message = state.selectedLoanMessage;
     await refreshAll();

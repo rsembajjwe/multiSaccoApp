@@ -1,11 +1,19 @@
 package com.methaltech.sacco.governance;
 
 import jakarta.persistence.Column;
+import jakarta.persistence.CollectionTable;
+import jakarta.persistence.ElementCollection;
+import jakarta.persistence.Embeddable;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.MapKeyColumn;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.HashMap;
+import java.util.Map;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -53,6 +61,16 @@ class GovernanceResolution {
 
     @Column(name = "updated_at")
     private Instant updatedAt;
+
+    @ElementCollection(fetch = FetchType.EAGER)
+    @CollectionTable(name = "governance_resolution_confirmations", joinColumns = @JoinColumn(name = "resolution_id"))
+    @MapKeyColumn(name = "user_id")
+    private Map<String, Confirmation> confirmations = new HashMap<>();
+
+    @Embeddable
+    record Confirmation(
+            @Column(name = "confirmed_by_name") String name,
+            @Column(name = "confirmed_at") Instant confirmedAt) {}
 
     GovernanceResolution(
             String id,

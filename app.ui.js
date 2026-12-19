@@ -68,14 +68,6 @@ function rowAction(row) {
       </div>
     `;
   }
-  if (row.action === "member-guarantor" && row.actionId) {
-    return `
-      <div class="table-actions">
-        <button class="table-action" type="button" data-member-guarantor-action="accepted" data-row-id="${escapeHtml(row.actionId)}">${t("accept")}</button>
-        <button class="table-action danger" type="button" data-member-guarantor-action="rejected" data-row-id="${escapeHtml(row.actionId)}">${t("reject")}</button>
-      </div>
-    `;
-  }
   if (row.action === "member-loan-history" && row.actionId) {
     return `<button class="table-action" type="button" data-member-loan-history="${escapeHtml(row.actionId)}">${t("history")}</button>`;
   }

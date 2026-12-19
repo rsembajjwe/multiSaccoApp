@@ -7,6 +7,7 @@ record MobileMoneyPaymentRequestResponse(
         String id,
         String tenantId,
         String memberId,
+        String memberName,
         String loanId,
         String purpose,
         BigDecimal amount,
@@ -19,16 +20,23 @@ record MobileMoneyPaymentRequestResponse(
         String statusMessage,
         String checkoutPrompt,
         boolean callbackPosting,
+        BigDecimal shareUnitPrice,
+        Integer shareUnits,
         Instant requestedAt,
         Instant completedAt,
         Instant createdAt,
         Instant updatedAt) {
 
     static MobileMoneyPaymentRequestResponse from(MobileMoneyPaymentRequestEntity request) {
+        return from(request, null);
+    }
+
+    static MobileMoneyPaymentRequestResponse from(MobileMoneyPaymentRequestEntity request, String memberName) {
         return new MobileMoneyPaymentRequestResponse(
                 request.getId(),
                 request.getTenantId(),
                 request.getMemberId(),
+                memberName,
                 request.getLoanId(),
                 request.getPurpose(),
                 request.getAmount(),
@@ -41,6 +49,8 @@ record MobileMoneyPaymentRequestResponse(
                 request.getStatusMessage(),
                 request.getCheckoutPrompt(),
                 request.isCallbackPosting(),
+                request.getShareUnitPrice(),
+                request.getShareUnits(),
                 request.getRequestedAt(),
                 request.getCompletedAt(),
                 request.getCreatedAt(),

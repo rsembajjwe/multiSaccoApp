@@ -34,7 +34,7 @@ for (const marker of [
   "clamav/clamav:1.4.7",
   "clamav_data:/var/lib/clamav",
   "no-new-privileges:true",
-  "mem_limit: 1536m",
+  "mem_limit: 3g",
   "pids_limit: 256",
   "condition: service_healthy",
 ]) {

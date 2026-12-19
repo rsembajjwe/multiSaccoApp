@@ -280,6 +280,7 @@ function renderShell() {
         </div>
         <nav class="nav-list" aria-label="${escapeHtml(portal)} navigation">
           ${shellNavigationItems(modules, module[0])}
+          ${new URLSearchParams(location.search).get("workspace") === "portal" ? '<a class="nav-link" href="/portal/"><span class="nav-text">Subscriptions and SMS credits</span></a>' : ""}
         </nav>
         <button class="logout-button" type="button" data-action="logout">${t("logout")}</button>
       </aside>
@@ -615,7 +616,7 @@ function quickSearchIndex() {
     results.push(...dataRows("transactions").map((transaction) => buildQuickSearchResult("Transactions", transaction.id, "transactions", transaction.reference || transaction.id, `${memberName(transaction.memberId)} ${money.format(transaction.amount || 0)} ${transaction.status || ""}`)));
   }
   if (visible.has("loans")) {
-    results.push(...dataRows("loans").map((loan) => buildQuickSearchResult("Loans", loan.id, "loans", loan.applicationNo || loan.id, `${loan.memberName || memberName(loan.memberId)} ${money.format(loan.requestedAmount || loan.outstandingBalance || 0)} ${loan.status || ""}`, { selectedLoanId: loan.id, moduleTabView: "loans", moduleTab: "detail" })));
+    results.push(...dataRows("loans").map((loan) => buildQuickSearchResult("Loans", loan.id, "loans", loanApplicationCode(loan), `${loan.memberName || memberName(loan.memberId)} ${money.format(loan.requestedAmount || loan.outstandingBalance || 0)} ${loan.status || ""}`, { selectedLoanId: loan.id, moduleTabView: "loans", moduleTab: "detail" })));
   }
   if (visible.has("users")) {
     results.push(...dataRows("users").map((user) => buildQuickSearchResult(isPlatform() ? "Platform Users" : "SACCO Users", user.id, "users", user.fullName || user.email, `${user.email || ""} ${user.status || ""}`, { selectedUserId: user.id, userAdminTab: "detail" })));

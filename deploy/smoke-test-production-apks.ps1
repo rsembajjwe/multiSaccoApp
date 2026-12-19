@@ -8,9 +8,9 @@ $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
 $evidenceDirectory = Join-Path $repo "reports\mobile-acceptance"
 $allApps = @(
-    @{ Name = "Member"; Package = "com.methaltech.sacco_member_app"; Version = "0.1.14"; Code = "15" },
-    @{ Name = "Staff"; Package = "com.methaltech.sacco_staff_app"; Version = "0.1.37"; Code = "38" },
-    @{ Name = "Proprietor"; Package = "com.methaltech.tereka.proprietor"; Version = "1.0.37"; Code = "38" }
+    @{ Name = "Member"; Package = "com.methaltech.sacco_member_app"; Version = "0.1.32"; Code = "33" },
+    @{ Name = "Staff"; Package = "com.methaltech.sacco_staff_app"; Version = "0.1.65"; Code = "66" },
+    @{ Name = "Proprietor"; Package = "com.methaltech.tereka.proprietor"; Version = "1.0.45"; Code = "46" }
 )
 $appsToTest = @($allApps | Where-Object { $Apps -contains $_.Name })
 if ($appsToTest.Count -eq 0) { throw "At least one application must be selected." }

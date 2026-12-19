@@ -7,6 +7,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.methaltech.sacco.member.Member;
+import com.methaltech.sacco.member.MemberRepository;
+import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 class FcmPushNotificationProviderTest {
@@ -23,13 +26,11 @@ class FcmPushNotificationProviderTest {
     }
 
     @Test
-    void rejectsMissingRecipientsAndTopicsWithoutInitialisingFirebase() {
+    void rejectsMissingRecipientsAndDeviceTokensWithoutInitialisingFirebase() {
         FcmPushNotificationProvider provider = provider();
 
         assertFailed(provider.sendTo(null, "Title", "Message"), "No member id");
         assertFailed(provider.sendTo("  ", "Title", "Message"), "No member id");
-        assertFailed(provider.sendToTopic(null, "Title", "Message"), "No topic");
-        assertFailed(provider.sendToTopic("  ", "Title", "Message"), "No topic");
         assertFailed(provider.sendToToken(null, "Title", "Message"), "No device token");
         assertFailed(provider.sendToToken("  ", "Title", "Message"), "No device token");
     }
@@ -50,7 +51,16 @@ class FcmPushNotificationProviderTest {
     }
 
     private FcmPushNotificationProvider provider() {
-        return new FcmPushNotificationProvider("fcm", "firebase-test-credentials-missing.json");
+        MemberRepository members = mock(MemberRepository.class);
+        PushDeviceRegistrationService registrations = mock(PushDeviceRegistrationService.class);
+        Member member = mock(Member.class);
+        when(member.getId()).thenReturn("member_green_001");
+        when(member.getTenantId()).thenReturn("tenant_green");
+        when(members.findById("member_green_001")).thenReturn(Optional.of(member));
+        when(registrations.memberTokens("tenant_green", "member_green_001"))
+                .thenReturn(List.of("device-token"));
+        return new FcmPushNotificationProvider(
+                "fcm", "firebase-test-credentials-missing.json", members, registrations);
     }
 
     private void assertFailed(NotificationSendResult result, String expectedMessage) {

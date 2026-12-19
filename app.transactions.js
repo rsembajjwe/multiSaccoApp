@@ -418,9 +418,9 @@ function transactionFormPanel(options = {}) {
   const paymentChannelOptions = paymentOnly
     ? `<option value="cash">Cash</option><option value="mobile_money">Mobile money</option>`
     : `<option value="cash">Cash</option><option value="mobile_money">Mobile money</option><option value="bank">Bank</option><option value="payroll_deduction">Payroll deduction</option>`;
-  const transactionTypeOptions = paymentOnly
-    ? `<option value="savings_deposit">Savings deposit</option><option value="share_purchase">Share purchase</option><option value="welfare_contribution">Welfare contribution</option><option value="loan_repayment">Loan repayment</option>`
-    : `<option value="savings_deposit">Savings deposit</option><option value="share_purchase">Share purchase</option><option value="welfare_contribution">Welfare contribution</option><option value="loan_repayment">Loan repayment</option><option value="withdrawal">Withdrawal</option>`;
+  const canWithdraw = (state.roleNames || []).some(role =>
+    ["treasurer", "sacco treasurer"].includes(normal(role)));
+  const transactionTypeOptions = `<option value="savings_deposit">Savings deposit</option><option value="share_purchase">Share purchase</option><option value="welfare_contribution">Welfare contribution</option><option value="loan_repayment">Loan repayment</option>${canWithdraw ? '<option value="withdrawal">Withdrawal</option>' : ""}`;
   return `
     <section class="panel">
       <div class="panel-heading">
@@ -441,6 +441,7 @@ function transactionFormPanel(options = {}) {
         <div id="newTransactionLoanBalance" class="loan-balance-panel wide" aria-live="polite">${transactionLoanBalanceHtml(selectedMemberId, "savings_deposit")}</div>
         <label><span>Amount</span><input id="newTransactionAmount" type="number" min="1" step="1" required value="10000" ${canCreate ? "" : "disabled"}></label>
         <label><span>Payment note</span><input id="newTransactionNarration" placeholder="Cash receipt note or mobile money reference" ${canCreate ? "" : "disabled"}></label>
+        <label id="withdrawalAuthorizationField" hidden><span>Signed withdrawal authorization reference</span><input id="withdrawalAuthorizationReference" maxlength="128" disabled></label>
         <div class="form-actions inline">${canCreate ? `<button class="button primary" type="submit">${paymentOnly ? "Initiate / post transaction" : "Submit transaction"}</button>` : `<span class="status pending">View only</span>`}</div>
       </form>
     </section>
@@ -475,7 +476,7 @@ function transactionLoanBalanceHtml(memberId, transactionType) {
     <div class="loan-balance-list">
       ${loans.map((loan) => `
         <div class="loan-balance-row">
-          <strong>${escapeHtml(loan.product || loan.applicationNo || loan.id || "Active loan")}</strong>
+          <strong>${escapeHtml(loan.product || loanApplicationCode(loan) || "Active loan")}</strong>
           <span>Outstanding ${money.format(transactionLoanOutstandingBalance(loan))}</span>
           <em>${escapeHtml(loan.nextDueDate || loan.scheduleStatus || loan.status || "active")}</em>
         </div>
@@ -508,6 +509,12 @@ function syncTransactionLoanBalance() {
   const container = document.getElementById("newTransactionLoanBalance");
   const amountInput = document.getElementById("newTransactionAmount");
   const transactionType = value("newTransactionType");
+  const authorization = document.getElementById("withdrawalAuthorizationReference");
+  if (authorization) {
+    authorization.disabled = transactionType !== "withdrawal";
+    authorization.required = !authorization.disabled;
+    document.getElementById("withdrawalAuthorizationField").hidden = authorization.disabled;
+  }
   const memberId = value("newTransactionMemberId");
   if (!container) return;
   container.innerHTML = transactionLoanBalanceHtml(memberId, transactionType);

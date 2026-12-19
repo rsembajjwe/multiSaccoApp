@@ -27,6 +27,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -174,7 +176,8 @@ class AuthController {
                             challenge.getExpiresAt())));
         }
 
-        return ResponseEntity.ok(ApiResponse.of(loginResponseFor(user, servletRequest)));
+        return ResponseEntity.ok(ApiResponse.of(loginResponseFor(
+                user, servletRequest, request.deviceLabel(), request.platform())));
     }
 
     @PostMapping("/first-login-password")
@@ -309,10 +312,12 @@ class AuthController {
                 "mfa",
                 challenge.getId(),
                 request.getRemoteAddr());
-        return ResponseEntity.ok(ApiResponse.of(loginResponseFor(user, request)));
+        return ResponseEntity.ok(ApiResponse.of(loginResponseFor(
+                user, request, body.deviceLabel(), body.platform())));
     }
 
-    private LoginResponse loginResponseFor(User user, HttpServletRequest request) {
+    private LoginResponse loginResponseFor(
+            User user, HttpServletRequest request, String deviceLabel, String platform) {
         String token = tokenGenerator.createToken();
         Instant expiresAt = Instant.now().plus(Duration.ofHours(8));
         authSessionRepository.save(new AuthSession(
@@ -322,7 +327,9 @@ class AuthController {
                 tokenGenerator.hashToken(token),
                 expiresAt,
                 request.getRemoteAddr(),
-                truncate(request.getHeader("User-Agent"), 500)));
+                truncate(request.getHeader("User-Agent"), 500),
+                sessionDeviceLabel(deviceLabel),
+                sessionPlatform(platform)));
 
         UserAccessResponse access = accessFor(user);
         return new LoginResponse(
@@ -341,16 +348,24 @@ class AuthController {
         return trimmed.length() <= maxLength ? trimmed : trimmed.substring(0, maxLength);
     }
 
+    private String sessionDeviceLabel(String value) {
+        String label = truncate(value, 80).replaceAll("[\\p{Cntrl}]", "").trim();
+        return label.isBlank() ? "Unknown device" : label;
+    }
+
+    private String sessionPlatform(String value) {
+        String platform = truncate(value, 20).toLowerCase(java.util.Locale.ROOT);
+        return java.util.Set.of("android", "ios").contains(platform) ? platform : "unknown";
+    }
+
     private boolean isPrivileged(User user) {
-        if (authService.isPlatform(user)) return true;
+        if (authService.isPlatform(user) || authService.isChairperson(user)) return true;
         List<String> roleIds = userRoleRepository.findByIdUserIdAndTenantId(user.getId(), user.getTenantId()).stream()
                 .map(userRole -> userRole.getId().getRoleId())
                 .toList();
         if (roleIds.isEmpty()) return false;
         return roleRepository.findAllById(roleIds).stream()
-                .anyMatch(role -> role.isProtectedRole()
-                        && (role.getName().toLowerCase().contains("administrator")
-                        || role.getName().equalsIgnoreCase("chairperson")));
+                .anyMatch(role -> role.isProtectedRole() && role.getName().toLowerCase().contains("administrator"));
     }
 
     private String mfaCode() {
@@ -491,17 +506,68 @@ class AuthController {
         if (currentSession == null) return authService.authRequired();
 
         Instant now = Instant.now();
-        List<AuthSession> sessions = authSessionRepository.findByUserIdAndRevokedAtIsNull(currentSession.user().getId()).stream()
-                .filter(session -> session.getExpiresAt().isAfter(now))
-                .toList();
+        List<AuthSession> sessions = authSessionRepository
+                .findByTenantIdAndUserIdAndRevokedAtIsNullAndExpiresAtAfterOrderByCreatedAtDesc(
+                        currentSession.user().getTenantId(), currentSession.user().getId(), now);
         List<PasswordResetRequest> resetRequests = passwordResetRequestRepository.findByUserIdOrderByCreatedAtDesc(currentSession.user().getId());
         return ResponseEntity.ok(ApiResponse.of(new SecuritySummaryResponse(
                 currentSession.user().isMfaEnabled(),
                 currentSession.session().getExpiresAt(),
                 sessions.size(),
-                sessions.stream().map(SessionSummaryResponse::from).toList(),
+                sessions.stream()
+                        .map(session -> SessionSummaryResponse.from(
+                                session, session.getId().equals(currentSession.session().getId())))
+                        .toList(),
                 resetRequests.size(),
                 resetRequests.stream().limit(5).map(PasswordResetSummaryResponse::from).toList())));
+    }
+
+    @DeleteMapping("/sessions/{sessionId}")
+    ResponseEntity<?> revokeOwnSession(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @PathVariable String sessionId,
+            HttpServletRequest request) {
+        AuthService.CurrentSession currentSession = authService.currentSession(authorization);
+        if (currentSession == null) return authService.authRequired();
+        if (currentSession.session().getId().equals(sessionId)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409, "CURRENT_SESSION_REVOKE_NOT_ALLOWED", "Use sign out to end the current session."));
+        }
+        User user = currentSession.user();
+        AuthSession session = authSessionRepository
+                .findByIdAndTenantIdAndUserIdAndRevokedAtIsNullAndExpiresAtAfter(
+                        sessionId, user.getTenantId(), user.getId(), Instant.now())
+                .orElse(null);
+        if (session == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiErrorResponse.of(
+                    404, "AUTH_SESSION_NOT_FOUND", "The active staff session was not found."));
+        }
+        session.revoke();
+        authSessionRepository.save(session);
+        auditService.record(user.getTenantId(), user, "Revoked another staff session",
+                "auth_session", session.getId(), request.getRemoteAddr());
+        return ResponseEntity.ok(ApiResponse.of(new SessionRevocationResponse(1)));
+    }
+
+    @PostMapping("/sessions/revoke-others")
+    ResponseEntity<?> revokeOtherSessions(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            HttpServletRequest request) {
+        AuthService.CurrentSession currentSession = authService.currentSession(authorization);
+        if (currentSession == null) return authService.authRequired();
+        User user = currentSession.user();
+        List<AuthSession> sessions = authSessionRepository
+                .findByTenantIdAndUserIdAndRevokedAtIsNullAndExpiresAtAfterOrderByCreatedAtDesc(
+                        user.getTenantId(), user.getId(), Instant.now())
+                .stream()
+                .filter(session -> !session.getId().equals(currentSession.session().getId()))
+                .toList();
+        sessions.forEach(AuthSession::revoke);
+        authSessionRepository.saveAll(sessions);
+        auditService.record(user.getTenantId(), user,
+                "Revoked " + sessions.size() + " other staff sessions",
+                "auth_session", user.getId(), request.getRemoteAddr());
+        return ResponseEntity.ok(ApiResponse.of(new SessionRevocationResponse(sessions.size())));
     }
 
     @PostMapping("/logout")
@@ -684,7 +750,13 @@ class AuthController {
         return ResponseEntity.ok(ApiResponse.of(new PasswordResetConfirmResponse(true)));
     }
 
-    record LoginRequest(String saccoCode, String username, @Email String email, @NotBlank String password) {
+    record LoginRequest(
+            String saccoCode,
+            String username,
+            @Email String email,
+            @NotBlank String password,
+            String deviceLabel,
+            String platform) {
     }
 
     record LoginResponse(String token, String tokenType, UserResponse user, List<String> roleIds, List<String> roleNames, List<String> permissionIds, Instant expiresAt) {
@@ -706,7 +778,11 @@ class AuthController {
     record MfaEnableResponse(boolean mfaEnabled) {
     }
 
-    record MfaVerifyRequest(@NotBlank String challengeId, @NotBlank String code) {
+    record MfaVerifyRequest(
+            @NotBlank String challengeId,
+            @NotBlank String code,
+            String deviceLabel,
+            String platform) {
     }
 
     record CurrentUserResponse(UserResponse user, TenantResponse tenant, List<String> roleIds, List<String> roleNames, List<String> permissionIds, Instant expiresAt) {
@@ -727,10 +803,21 @@ class AuthController {
             List<PasswordResetSummaryResponse> recentPasswordResets) {
     }
 
-    record SessionSummaryResponse(String id, Instant expiresAt, Instant createdAt) {
-        static SessionSummaryResponse from(AuthSession session) {
-            return new SessionSummaryResponse(session.getId(), session.getExpiresAt(), session.getCreatedAt());
+    record SessionSummaryResponse(
+            String id,
+            Instant expiresAt,
+            Instant createdAt,
+            String deviceLabel,
+            String platform,
+            boolean current) {
+        static SessionSummaryResponse from(AuthSession session, boolean current) {
+            return new SessionSummaryResponse(
+                    session.getId(), session.getExpiresAt(), session.getCreatedAt(),
+                    session.getDeviceLabel(), session.getPlatform(), current);
         }
+    }
+
+    record SessionRevocationResponse(int revokedCount) {
     }
 
     record PasswordResetSummaryResponse(String id, String status, Instant expiresAt, Instant usedAt, Instant createdAt) {

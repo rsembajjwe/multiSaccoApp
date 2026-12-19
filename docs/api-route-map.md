@@ -57,7 +57,7 @@ Java-backed routes currently implemented:
 - `POST /api/v1/platform-billing/complimentary-access/members/:memberId` (audited 1-365 day active-member access grant without payment posting; platform `subscriptions:manage`)
 - `GET /api/v1/branches`
 - `POST /api/v1/branches`
-- `GET /api/v1/members`
+- `GET /api/v1/members` (optional pagination/search/sorting; finance-authorized summaries include tenant-scoped guarantee borrower, posted demand, and remaining exposure data)
 - `GET /api/v1/members/import-template`
 - `POST /api/v1/members/import`
 - `GET /api/v1/members/metadata-import-template`
@@ -91,6 +91,8 @@ Java-backed routes currently implemented:
 - `GET /api/v1/financial-transactions/approval-queue`
 - `GET /api/v1/financial-transactions/approval-summary`
 - `POST /api/v1/financial-transactions`
+- `GET /api/v1/financial-transactions/split-cash-deposits`
+- `POST /api/v1/financial-transactions/split-cash-deposits/:reference/reversal`
 - `GET /api/v1/financial-transactions/:id/receipt`
 - `POST /api/v1/financial-transactions/:id/reversal`
 - `PATCH /api/v1/financial-transactions/:id/status`
@@ -124,7 +126,8 @@ Java-backed routes currently implemented:
 - `POST /api/v1/complaints`
 - `PATCH /api/v1/complaints/:id/status`
 - `POST /api/v1/member-auth/mobile-complaints`
-- `GET /api/v1/loans`
+- `GET /api/v1/loans` (optional pagination, member/product search, exact status such as `status=paid`, or `status=open`; paginated rows include member name and membership number)
+- `GET /api/v1/loans/portfolio-summary`
 - `GET /api/v1/loans/import-template`
 - `POST /api/v1/loans/import`
 - `GET /api/v1/loans/repayments/import-template`
@@ -229,14 +232,14 @@ All JSON responses should follow one of these shapes:
 | --- | --- | --- | --- |
 | GET | `/branches` | List tenant branches. | Required |
 | POST | `/branches` | Create branch. | SACCO admin |
-| GET | `/members` | List tenant members. | Required |
+| GET | `/members` | List tenant members. Finance-authorized rows include guaranteed borrowers, posted guarantor demand and remaining exposure; branch scope masks out-of-scope borrower identity. | Required |
 | GET | `/members/import-template` | Return CSV headers, sample rows, and content for bulk member import. | Required |
-| POST | `/members/import` | Validate or create tenant-scoped member import rows with all-or-nothing save behavior. | Required |
+| POST | `/members/import` | Validate or create tenant-scoped member import rows with all-or-nothing save behavior. | Assigned Secretary + `members:create` |
 | GET | `/members/metadata-import-template` | Return CSV headers, sample rows, and content for profile metadata import. | Required |
 | POST | `/members/metadata-import` | Validate or create KYC status, document, next-of-kin, and beneficiary metadata rows. | Required |
 | PATCH | `/members/{memberId}/documents/{documentId}/verification` | Independently verify, reject, or expire pending KYC evidence; uploader cannot review own evidence. | `members:approve` |
 | PATCH | `/members/{memberId}/kyc-status` | Make the final evidence-backed KYC decision; registrar cannot approve own member. | `members:approve` |
-| POST | `/members` | Register member. | SACCO staff |
+| POST | `/members` | Register a member after the four founding officials have been provisioned. | Assigned Secretary + `members:create` |
 | GET | `/members/:id` | Get member profile. | Required |
 | GET | `/members/:id/statement` | Get posted member movements with running savings/share/welfare balances and CSV export text. | Required |
 | PATCH | `/members/:id/status` | Approve, suspend, activate, or exit member. | Authorized approver |
@@ -258,9 +261,11 @@ All JSON responses should follow one of these shapes:
 | GET | `/financial-transactions` | List tenant financial transactions. | Required |
 | GET | `/financial-transactions/approval-queue` | List the oldest platform-wide pending financial decisions with organization and member context. | Platform transaction viewer |
 | GET | `/financial-transactions/approval-summary` | Return platform queue counts, pending value, oldest item and decision capability. | Platform transaction viewer |
-| POST | `/financial-transactions` | Submit a pending financial transaction. | SACCO staff |
-| GET | `/financial-transactions/:id/receipt` | Generate a receipt projection for a posted financial transaction. | Required |
-| POST | `/financial-transactions/:id/reversal` | Create a posted reversal that references the original transaction. | Authorized staff |
+| POST | `/financial-transactions` | Record a cash transaction immediately or submit a non-cash transaction for approval. Bank collections require a tenant-unique `externalReference` from the deposit slip; the internal reference and posted receipt number are backend-generated. | SACCO staff |
+| GET | `/financial-transactions/split-cash-deposits` | List a member's recent split cash receipts with posted or reversed status. | Treasurer |
+| POST | `/financial-transactions/split-cash-deposits/:reference/reversal` | Atomically reverse every allocation, cash-book entry and unposted share date in a split receipt while preserving the original audit record. | Treasurer with transaction approval |
+| GET | `/financial-transactions/:id/receipt` | Generate the stable internal receipt projection for a posted financial transaction, including separate bank/provider evidence when present. | Required |
+| POST | `/financial-transactions/:id/reversal` | Create an immutable posted correction for an eligible cash, bank, or mobile-money transaction and expose the link/reason to the member. This is an accounting reversal, not an external bank/provider refund. | Fund-posting official with transaction create and approval permissions |
 | PATCH | `/financial-transactions/:id/status` | Post or reject a pending financial transaction. | Authorized checker |
 | GET | `/financial-transactions/opening-balances/import-template` | Return CSV headers, sample rows, and content for opening balance imports. | Required |
 | POST | `/financial-transactions/opening-balances/import` | Validate or post all-or-nothing opening balance ledger transactions. | Authorized checker |
@@ -302,7 +307,7 @@ All JSON responses should follow one of these shapes:
 | GET | `/complaints` | List member or service complaints. | Required |
 | POST | `/complaints` | Capture a complaint. | SACCO staff |
 | PATCH | `/complaints/:id/status` | Update complaint status and resolution notes. | SACCO staff |
-| GET | `/loans` | List tenant loan applications and files. | Required |
+| GET | `/loans` | List tenant loan applications and files; use `status=open` for active/overdue balances or `status=paid` for closed, fully repaid accounts. | Required |
 | GET | `/loans/import-template` | Return CSV headers, sample rows, and content for loan book import. | Required |
 | POST | `/loans/import` | Validate or create all-or-nothing migrated active/closed loan book records. | Authorized checker |
 | GET | `/loans/repayments/import-template` | Return CSV headers, sample rows, and content for migrated repayment history. | Required |
@@ -311,7 +316,8 @@ All JSON responses should follow one of these shapes:
 | PATCH | `/loans/:id/status` | Approve or reject a loan application. | Authorized approver |
 | POST | `/loans/:id/disburse` | Disburse an approved loan. | Authorized disbursement officer |
 | GET | `/loans/:id/repayments` | List repayments recorded against a loan. | Required |
-| POST | `/loans/:id/repayments` | Record an active loan repayment and reduce balance. | SACCO staff |
+| POST | `/loans/:id/repayments` | Record an active loan repayment and reduce balance; voluntary payments are UGX 500 minimum (except an exact smaller final balance) and cannot exceed the outstanding balance. | SACCO staff |
+| POST | `/loans/:id/repayments/:repaymentId/reversal` | Post an immutable repayment correction, restore the loan balance and applicable security, and reverse the exact cash-book collection when the original channel was cash. | Fund-posting official with transaction create and approval permissions |
 | GET | `/loans/:id/guarantors` | List guarantor requests for a loan. | Required |
 | POST | `/loans/:id/guarantors` | Request a member to guarantee a loan. | SACCO staff |
 | GET | `/member-auth/guarantor-requests` | List current member guarantee requests. | Member |
@@ -398,7 +404,8 @@ Implemented in the no-dependency development server:
 - `GET /api/v1/complaints`
 - `POST /api/v1/complaints`
 - `PATCH /api/v1/complaints/:id/status`
-- `GET /api/v1/loans`
+- `GET /api/v1/loans` (optional pagination, member/product search, exact status or `status=open`; paginated rows include member name and membership number)
+- `GET /api/v1/loans/portfolio-summary`
 - `GET /api/v1/loans/import-template`
 - `POST /api/v1/loans/import`
 - `GET /api/v1/loans/repayments/import-template`

@@ -14,6 +14,8 @@ import com.methaltech.sacco.api.ApiResponse;
 import com.methaltech.sacco.identity.AuditService;
 import com.methaltech.sacco.identity.AuthService;
 import com.methaltech.sacco.identity.User;
+import com.methaltech.sacco.member.MemberNameView;
+import com.methaltech.sacco.member.MemberRepository;
 import jakarta.servlet.http.HttpServletRequest;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -27,12 +29,14 @@ import org.springframework.http.ResponseEntity;
 class TreasuryCashControllerTest {
 
     private final TreasuryCashEntryRepository repository = mock(TreasuryCashEntryRepository.class);
+    private final MemberRepository memberRepository = mock(MemberRepository.class);
     private final AuthService authService = mock(AuthService.class);
     private final AuditService auditService = mock(AuditService.class);
     private final HttpServletRequest request = mock(HttpServletRequest.class);
     private final User saccoUser = user("user_green", "tenant_green", "Green Treasurer");
     private final User platformUser = user("user_platform", "tenant_platform", "Platform Admin");
-    private final TreasuryCashController controller = new TreasuryCashController(repository, authService, auditService);
+    private final TreasuryCashController controller = new TreasuryCashController(
+            repository, memberRepository, authService, auditService);
 
     @BeforeEach
     void configureDefaults() {
@@ -81,9 +85,14 @@ class TreasuryCashControllerTest {
     @Test
     void listsEntriesAndCalculatesCashOnHand() {
         allow("Bearer sacco", saccoUser, "accounting:view");
+        MemberNameView memberName = mock(MemberNameView.class);
+        when(memberName.getId()).thenReturn("member_one");
+        when(memberName.getFullName()).thenReturn("Amina Nakitende");
+        when(memberRepository.findNamesByTenantIdAndIds("tenant_green", List.of("member_one")))
+                .thenReturn(List.of(memberName));
         when(repository.findByTenantIdOrderByEntryDateDescCreatedAtDesc("tenant_green"))
                 .thenReturn(List.of(
-                        entry("cash_in", TreasuryCashEntry.IN, "bank_withdrawal", "100.50"),
+                        entry("cash_in", TreasuryCashEntry.IN, "collection", "100.50", "member_one"),
                         entry("cash_out", TreasuryCashEntry.OUT, "expense", "40.25")));
 
         ResponseEntity<?> response = controller.list("Bearer sacco", null);
@@ -93,7 +102,10 @@ class TreasuryCashControllerTest {
         assertEquals(new BigDecimal("60.25"), body.get("cashOnHand"));
         assertEquals(new BigDecimal("100.50"), body.get("totalIn"));
         assertEquals(new BigDecimal("40.25"), body.get("totalOut"));
-        assertEquals(2, ((List<?>) body.get("entries")).size());
+        @SuppressWarnings("unchecked")
+        List<TreasuryCashEntryResponse> entries = (List<TreasuryCashEntryResponse>) body.get("entries");
+        assertEquals(2, entries.size());
+        assertEquals("Amina Nakitende", entries.get(0).memberName());
     }
 
     @Test
@@ -162,8 +174,12 @@ class TreasuryCashControllerTest {
     }
 
     private TreasuryCashEntry entry(String id, String direction, String purpose, String amount) {
+        return entry(id, direction, purpose, amount, null);
+    }
+
+    private TreasuryCashEntry entry(String id, String direction, String purpose, String amount, String memberId) {
         return new TreasuryCashEntry(id, "tenant_green", direction, purpose, new BigDecimal(amount),
-                null, null, null, LocalDate.of(2026, 11, 10), "user_green");
+                null, null, memberId, LocalDate.of(2026, 11, 10), "user_green");
     }
 
     private void assertError(ResponseEntity<?> response, String code) {

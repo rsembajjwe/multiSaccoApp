@@ -1893,11 +1893,36 @@ paths:
           description: Staff authentication is required.
         '403':
           description: Only the SACCO chairperson can update these settings.
+
+  /treasurer-overview:
+    get:
+      tags: [Operations]
+      summary: Treasurer SACCO-wide overview totals
+      description: >
+        Returns tenant-scoped member savings, shares and welfare totals, registered-person gender
+        counts, outstanding active/overdue loan balances, and the current platform subscription
+        amount due. Only the authenticated SACCO Treasurer can access this endpoint.
+      responses:
+        "200":
+          description: Current Treasurer overview totals
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/TreasurerOverview" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
   /members:
     get:
       tags: [Members]
       summary: List members for the caller's tenant
-      description: Pagination is opt-in via `page`/`size` (see the financial-transactions endpoint).
+      description: >
+        Pagination is opt-in via `page`/`size`. Financially authorized rows include balances and
+        accepted guarantee liabilities; posted guarantor recoveries are reported as demanded amounts.
+        Tenant and assigned-branch scope are always enforced, and an out-of-scope guaranteed
+        borrower's identity is masked.
       parameters:
         - name: tenantId
           in: query
@@ -1905,6 +1930,13 @@ paths:
           schema: { type: string }
         - { name: page, in: query, required: false, schema: { type: integer, minimum: 0 } }
         - { name: size, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - name: search
+          in: query
+          required: false
+          description: Match membership number, member name, telephone, email, KYC status or member status.
+          schema: { type: string }
+        - { name: sort, in: query, required: false, schema: { type: string, enum: [membershipNo, fullName, phone, email, kycStatus, status, joiningDate, tenantId] } }
+        - { name: direction, in: query, required: false, schema: { type: string, enum: [asc, desc] } }
       responses:
         "200":
           description: Members (paginated when page/size supplied)
@@ -1913,7 +1945,7 @@ paths:
               schema:
                 type: object
                 properties:
-                  data: { type: array, items: { type: object } }
+                  data: { type: array, items: { $ref: "#/components/schemas/MemberResponse" } }
                   page: { $ref: "#/components/schemas/PageMeta" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
@@ -1933,6 +1965,7 @@ paths:
                 membershipNo: { type: string }
                 fullName: { type: string }
                 memberType: { type: string }
+                gender: { type: string, nullable: true, enum: [male, female, other, prefer_not_to_say] }
                 phone: { type: string }
                 email: { type: string, format: email }
                 nationalId: { type: string }
@@ -1946,7 +1979,10 @@ paths:
     get:
       tags: [Loans]
       summary: List loans for the caller's tenant
-      description: Pagination is opt-in via `page`/`size` (see the financial-transactions endpoint).
+      description: >
+        Pagination is opt-in via `page`/`size`. Paginated rows include the tenant-matched member name
+        and membership number. Use `status=open` for active or overdue loans with a positive balance,
+        or `status=paid` for closed, fully repaid loans. Tenant and assigned-branch scope are enforced.
       parameters:
         - name: tenantId
           in: query
@@ -1954,6 +1990,20 @@ paths:
           schema: { type: string }
         - { name: page, in: query, required: false, schema: { type: integer, minimum: 0 } }
         - { name: size, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - name: search
+          in: query
+          required: false
+          description: Match member name, membership number, loan product, status, stage, purpose, channel or member ID.
+          schema: { type: string }
+        - name: status
+          in: query
+          required: false
+          description: Use `open` for active/overdue loans with a positive balance, or an exact loan status.
+          schema:
+            type: string
+            enum: [open, submitted, under_review, approved, rejected, active, overdue, paid, written_off, cancelled]
+        - { name: sort, in: query, required: false, schema: { type: string, enum: [product, amount, balance, monthlyInstallment, status, stage, createdAt, disbursedAt, memberId, tenantId] } }
+        - { name: direction, in: query, required: false, schema: { type: string, enum: [asc, desc] } }
       responses:
         "200":
           description: Loans (paginated when page/size supplied)
@@ -1986,6 +2036,30 @@ paths:
       responses:
         "201": { description: Loan application created }
         "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /loans/products:
+    get:
+      tags: [Loans]
+      summary: List the caller's active SACCO loan products
+      parameters:
+        - name: tenantId
+          in: query
+          required: false
+          description: Platform administrators may select a tenant; SACCO staff remain tenant-scoped.
+          schema: { type: string }
+      responses:
+        "200":
+          description: Active loan products configured for the selected SACCO
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/LoanProductOption" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
 
@@ -2132,7 +2206,10 @@ paths:
     post:
       tags: [Loans]
       summary: Post a staff-captured loan repayment
-      description: Requires `transactions:create`; cash posting immediately reduces the active loan balance.
+      description: >
+        Requires `transactions:create`; cash posting immediately reduces the active loan balance.
+        A voluntary repayment must be at least UGX 500 and cannot exceed the outstanding balance.
+        When the full remaining balance is below UGX 500, that exact final balance is accepted.
       parameters:
         - { name: loanId, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -2143,13 +2220,53 @@ paths:
               type: object
               required: [amount]
               properties:
-                amount: { type: number, format: double, minimum: 0.01 }
+                amount:
+                  type: number
+                  format: double
+                  minimum: 0.01
+                  description: Minimum UGX 500, except an exact final settlement below UGX 500.
                 channel: { type: string, enum: [cash, bank, mobile_money] }
                 reference: { type: string }
                 narration: { type: string }
       responses:
         "201":
           description: Repayment posted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/LoanRepayment" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /loans/{loanId}/repayments/{repaymentId}/reversal:
+    post:
+      tags: [Loans]
+      summary: Reverse a posted standalone loan repayment
+      description: >
+        Creates an immutable linked correction, restores the loan balance and applicable released
+        security, and posts the opposite cash-book movement for cash receipts. Repayments belonging
+        to a parent financial receipt must be reversed through that parent. A bank or mobile-money
+        correction does not itself perform an external refund.
+      parameters:
+        - { name: loanId, in: path, required: true, schema: { type: string } }
+        - { name: repaymentId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 8, maxLength: 240 }
+      responses:
+        "201":
+          description: Repayment reversal posted
           content:
             application/json:
               schema:
@@ -2236,14 +2353,18 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
     post:
       tags: [Financial transactions]
-      summary: Create a pending financial transaction for maker-checker posting
+      summary: Record cash or submit a non-cash member transaction
+      description: >
+        Cash collections post immediately and return a backend-generated receipt number. Bank
+        collections remain pending for maker-checker approval and require the member's deposit-slip
+        or bank transaction reference in `externalReference`.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [memberId, type, amount]
+              required: [memberId, type, channel, amount]
               properties:
                 tenantId: { type: string }
                 branchId: { type: string }
@@ -2253,12 +2374,174 @@ paths:
                   enum: [savings_deposit, withdrawal, share_purchase, welfare_contribution]
                 channel: { type: string, example: "cash" }
                 amount: { type: number }
-                reference: { type: string }
+                narration: { type: string, maxLength: 240 }
+                externalReference:
+                  type: string
+                  maxLength: 120
+                  description: Required bank deposit-slip or bank transaction reference when channel is `bank`.
       responses:
-        "201": { description: Pending transaction created }
+        "201":
+          description: Cash transaction posted or non-cash transaction submitted for approval
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/FinancialTransaction" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+
+  /financial-transactions/split-cash-deposits/options:
+    get:
+      tags: [Financial transactions]
+      summary: List every split-cash product for a member
+      description: >
+        Treasurer-only. Returns all configured Savings, Shares, Welfare and Loan products. Inactive
+        products and loan products without an outstanding member balance remain visible but are marked
+        ineligible with a reason. Outstanding loans are returned as individually selectable targets.
+      parameters:
+        - name: memberId
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Tenant-scoped allocation targets
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/SplitCashDepositOptions" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /financial-transactions/split-cash-deposits/quote:
+    post:
+      tags: [Financial transactions]
+      summary: Validate and preview an explicit cash distribution
+      description: >
+        Re-derives every target from the caller's SACCO, requires allocations to equal the cash received,
+        validates outstanding loan limits and exact share multiples, and reserves non-overlapping preview
+        dates in the signed quote token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SplitCashDepositRequest" }
+      responses:
+        "200":
+          description: Validated atomic allocation preview
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/SplitCashDepositQuote" }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /financial-transactions/split-cash-deposits:
+    get:
+      tags: [Financial transactions]
+      summary: List a member's recent split cash receipts
+      description: Treasurer-only tenant and branch scoped receipt history, including reversal status and reason.
+      parameters:
+        - name: memberId
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Up to 25 recent split cash receipts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/SplitCashReceiptSummary" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [Financial transactions]
+      summary: Post one cash receipt across explicitly selected products
+      description: >
+        Treasurer-only atomic posting. The reference and quote token from the preview are required.
+        Every product transaction, targeted loan repayment, share-date reservation and cash-book entry
+        commits together or is rolled back together. A retry is idempotent only when the allocation
+        fingerprint is identical.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/SplitCashDepositRequest" }
+                - type: object
+                  required: [reference, quoteToken]
+      responses:
+        "200":
+          description: Matching idempotent retry
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/SplitCashDepositReceipt" }
+        "201":
+          description: Split cash receipt posted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/SplitCashDepositReceipt" }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /financial-transactions/split-cash-deposits/{reference}/reversal:
+    post:
+      tags: [Financial transactions]
+      summary: Reverse every allocation in a split cash receipt
+      description: >
+        Treasurer-only atomic correction. Posts linked reversal transactions, restores member and loan
+        balances, writes cash-book out entries, cancels unposted share dates and marks the immutable
+        source receipt reversed. Nothing is changed if any allocation cannot be safely reversed.
+      parameters:
+        - name: reference
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^(?:SPL-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{10}|SPLIT-[A-F0-9]{16,32})$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 8, maxLength: 240 }
+      responses:
+        "201":
+          description: Full split cash reversal posted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/SplitCashReversalReceipt" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
 
   /financial-transactions/approval-queue:
     get:
@@ -2364,6 +2647,43 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+
+  /financial-transactions/{transactionId}/reversal:
+    post:
+      tags: [Financial transactions]
+      summary: Reverse an eligible posted financial transaction
+      description: >
+        Creates an immutable posted correction linked to the original cash, bank, or mobile-money
+        transaction. Cash corrections use the exact original cash-book entry. Bank and mobile-money
+        corrections update the SACCO ledger but do not themselves perform an external refund.
+      parameters:
+        - name: transactionId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 8, maxLength: 240 }
+      responses:
+        "201":
+          description: Financial reversal posted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/FinancialTransaction" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
 
   /notifications/provider-evidence:
     get:
@@ -3424,6 +3744,20 @@ components:
           type: string
           description: Export-ready CSV text including finance and data-protection evidence columns.
 
+    TreasurerOverview:
+      type: object
+      required: [totalSavings, totalShares, totalWelfare, totalMembers, maleMembers, femaleMembers, genderNotSpecified, loanBalance, platformAmountDue]
+      properties:
+        totalSavings: { type: number, format: double }
+        totalShares: { type: number, format: double }
+        totalWelfare: { type: number, format: double }
+        totalMembers: { type: integer, format: int64 }
+        maleMembers: { type: integer, format: int64 }
+        femaleMembers: { type: integer, format: int64 }
+        genderNotSpecified: { type: integer, format: int64 }
+        loanBalance: { type: number, format: double }
+        platformAmountDue: { type: number, format: double }
+
     MemberResponse:
       type: object
       properties:
@@ -3433,6 +3767,7 @@ components:
         membershipNo: { type: string }
         fullName: { type: string }
         memberType: { type: string }
+        gender: { type: string, nullable: true, enum: [male, female, other, prefer_not_to_say] }
         phone:
           type: string
           description: Masked in list/search responses; full only in authorized member detail/session responses.
@@ -3445,13 +3780,50 @@ components:
         status: { type: string }
         kycStatus: { type: string }
         joiningDate: { type: string, format: date }
-        savingsBalance: { type: number }
-        sharesBalance: { type: number }
-        welfareBalance: { type: number }
+        savingsBalance: { type: number, nullable: true }
+        sharesBalance: { type: number, nullable: true }
+        welfareBalance: { type: number, nullable: true }
+        loanBalance: { type: number, nullable: true }
+        loanStatus: { type: string, nullable: true }
+        guaranteeCount:
+          type: integer
+          nullable: true
+          description: Number of current guarantee exposures plus historical guarantees with a posted demand.
+        guaranteeExposureAmount:
+          type: number
+          nullable: true
+          description: Current remaining guarantee exposure, capped by each open loan balance.
+        guaranteeDemandedAmount:
+          type: number
+          nullable: true
+          description: Total actually posted against the member through guarantor loan recovery.
+        guarantees:
+          type: array
+          nullable: true
+          items: { $ref: "#/components/schemas/MemberGuaranteeExposure" }
         privacyScope:
           type: string
           enum: [summary_masked, detail_full]
         consentPreferences: { $ref: "#/components/schemas/MemberConsentPreferences" }
+
+    MemberGuaranteeExposure:
+      type: object
+      properties:
+        guaranteeId: { type: string }
+        loanId: { type: string }
+        borrowerName:
+          type: string
+          description: Borrower name, or `Restricted member` when assigned-branch scope hides the identity.
+        borrowerMembershipNo: { type: string, nullable: true }
+        product: { type: string }
+        guaranteedAmount: { type: number }
+        demandedAmount:
+          type: number
+          description: Amount actually posted against this guarantee through loan recovery.
+        remainingExposure: { type: number }
+        loanBalance: { type: number }
+        loanStatus: { type: string }
+        guaranteeStatus: { type: string, enum: [accepted, released] }
 
     GroupOfficialRequest:
       type: object
@@ -3677,6 +4049,10 @@ components:
         id: { type: string }
         tenantId: { type: string }
         memberId: { type: string }
+        memberName:
+          type: string
+          nullable: true
+          description: Tenant-scoped member name included when the request is listed for staff or the member.
         purpose: { type: string }
         amount: { type: number }
         externalReference: { type: string }
@@ -3731,7 +4107,13 @@ components:
         currencyCode: { type: string, example: "UGX" }
         provider: { type: string }
         externalReference: { type: string }
-        status: { type: string, example: "pending_demo_callback" }
+        status:
+          type: string
+          enum: [initiated, pending_demo_callback, pending_provider_callback, paid_pending_callback, pending_approval, posted, failed, cancelled, reversed]
+          example: "pending_provider_callback"
+        statusMessage:
+          type: string
+          description: Member-visible provider/posting state; a reversed state explicitly distinguishes the SACCO correction from an external refund.
         callbackPosting: { type: boolean }
 
     PaymentProviderOption:
@@ -3750,6 +4132,111 @@ components:
           type: boolean
           example: true
 
+    SplitCashDepositOption:
+      type: object
+      properties:
+        target: { type: string, example: "product:product_savings" }
+        productId: { type: string, nullable: true }
+        loanId: { type: string, nullable: true }
+        purpose: { type: string, nullable: true }
+        name: { type: string }
+        category: { type: string, enum: [savings, shares, welfare, loan] }
+        status: { type: string }
+        eligible: { type: boolean }
+        unavailableReason: { type: string, nullable: true }
+        maximumAmount: { type: number, nullable: true }
+        unitPrice: { type: number, nullable: true }
+
+    SplitCashDepositOptions:
+      type: object
+      properties:
+        products:
+          type: array
+          items: { $ref: "#/components/schemas/SplitCashDepositOption" }
+
+    SplitCashAllocationRequest:
+      type: object
+      required: [target, amount]
+      properties:
+        target: { type: string, maxLength: 160 }
+        amount: { type: number, minimum: 0.01 }
+
+    SplitCashDepositRequest:
+      type: object
+      required: [memberId, amount, allocations]
+      properties:
+        memberId: { type: string }
+        amount: { type: number, minimum: 0.01 }
+        allocations:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { $ref: "#/components/schemas/SplitCashAllocationRequest" }
+        reference:
+          type: string
+          pattern: '^(?:SPL-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{10}|SPLIT-[A-F0-9]{16,32})$'
+        quoteToken:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+
+    SplitCashDepositAllocation:
+      type: object
+      properties:
+        target: { type: string }
+        productId: { type: string, nullable: true }
+        loanId: { type: string, nullable: true }
+        purpose: { type: string }
+        name: { type: string }
+        category: { type: string, enum: [savings, shares, welfare, loan] }
+        amount: { type: number }
+        maximumAmount: { type: number, nullable: true }
+        unitPrice: { type: number, nullable: true }
+        shareSlots:
+          type: array
+          items:
+            type: object
+            properties:
+              date: { type: string, format: date }
+
+    SplitCashDepositQuote:
+      type: object
+      properties:
+        amount: { type: number }
+        allocated: { type: number }
+        unallocated: { type: number, example: 0 }
+        allocations:
+          type: array
+          items: { $ref: "#/components/schemas/SplitCashDepositAllocation" }
+        quoteToken: { type: string, pattern: '^[a-f0-9]{64}$' }
+
+    SplitCashDepositReceipt:
+      type: object
+      properties:
+        reference: { type: string }
+        receiptNo: { type: string }
+        amount: { type: number }
+
+    SplitCashReceiptSummary:
+      type: object
+      properties:
+        reference: { type: string }
+        receiptNo: { type: string }
+        amount: { type: number }
+        createdAt: { type: string, format: date-time }
+        status: { type: string, enum: [posted, reversed] }
+        reversedAt: { type: string, format: date-time, nullable: true }
+        reversalReason: { type: string, nullable: true }
+
+    SplitCashReversalReceipt:
+      type: object
+      properties:
+        reference: { type: string }
+        receiptNo: { type: string }
+        amount: { type: number }
+        reversedAt: { type: string, format: date-time }
+        reversedTransactions: { type: integer, minimum: 0 }
+        cancelledShareSlots: { type: integer, minimum: 0 }
+
     FinancialTransaction:
       type: object
       properties:
@@ -3766,9 +4253,28 @@ components:
           type: string
           enum: [pending_approval, posted, rejected]
         reference: { type: string }
+        receiptNo:
+          type: string
+          nullable: true
+          description: Backend-generated internal receipt number; present only after posting.
+        externalReference:
+          type: string
+          nullable: true
+          description: Bank deposit-slip or payment-provider evidence, separate from the internal receipt.
+        narration: { type: string }
         makerUserId: { type: string }
         checkerUserId: { type: string, nullable: true }
         postedAt: { type: string, format: date-time, nullable: true }
+        originalTransactionId: { type: string, nullable: true }
+        reversalReason: { type: string, nullable: true }
+
+    LoanProductOption:
+      type: object
+      required: [id, code, name]
+      properties:
+        id: { type: string }
+        code: { type: string, example: GENERAL_LOAN }
+        name: { type: string, example: General Loan }
 
     LoanRepayment:
       type: object
@@ -3780,12 +4286,22 @@ components:
         amount: { type: number }
         channel: { type: string }
         reference: { type: string }
+        receiptNo:
+          type: string
+          nullable: true
+          description: Backend-generated receipt number for a posted repayment.
         status:
           type: string
           enum: [pending_approval, posted, rejected]
         receivedByUserId: { type: string }
         approvedByUserId: { type: string, nullable: true }
         approvedAt: { type: string, format: date-time, nullable: true }
+        originalRepaymentId: { type: string, nullable: true }
+        reversalReason: { type: string, nullable: true }
+        reversalReference: { type: string, nullable: true }
+        sourceFinancialTransactionId: { type: string, nullable: true }
+        receivedAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
 
     DecisionRequest:
       type: object

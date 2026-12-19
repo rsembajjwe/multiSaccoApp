@@ -309,6 +309,8 @@ function loanApplicationPanel() {
         <label><span>Loan product</span><select id="newLoanProduct" ${canCreate ? "" : "disabled"}>${products.map((product) => `<option value="${escapeHtml(product.name)}">${escapeHtml(product.label)}</option>`).join("")}</select></label>
         <label><span>Amount</span><input id="newLoanAmount" type="number" min="1" step="1" required value="500000" ${canCreate ? "" : "disabled"}></label>
         <label><span>Repayment period</span><input id="newLoanRepaymentMonths" type="number" min="1" max="60" step="1" required value="12" ${canCreate ? "" : "disabled"}></label>
+        ${canCreate && hasPermission("loans:terms") ? '<label><span>Interest rate (%)</span><input id="newLoanInterestRate" type="number" min="0" max="100" step="0.0001" placeholder="Use default"></label>' : ""}
+        <label><span>Confirm loan charge (optional)</span><input id="newLoanChargeFee" type="number" min="0" step="0.01" placeholder="Use Chairperson’s default" ${canCreate ? "" : "disabled"}></label>
         <label><span>Signature and payment date</span><input id="newLoanSignedDisbursementOn" type="date" required ${canCreate ? "" : "disabled"}></label>
         <label><span>Officer who signed payment</span><select id="newLoanPaperSigner" ${canCreate ? "" : "disabled"}><option value="chairperson">Chairperson</option><option value="secretary">Secretary</option><option value="vice-chairperson">Vice Chairperson</option></select></label>
         <label><span>Payment channel used</span><select id="newLoanPaidChannel" ${canCreate ? "" : "disabled"}><option value="cash">Cash</option><option value="bank">Bank</option><option value="mobile_money">Mobile money</option></select></label>

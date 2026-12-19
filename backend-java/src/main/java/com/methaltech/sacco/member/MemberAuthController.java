@@ -1,6 +1,7 @@
 package com.methaltech.sacco.member;
 
 import com.methaltech.sacco.finance.FinancialProductSourceService;
+import com.methaltech.sacco.finance.PrepaidSharePostingJob;
 
 import com.methaltech.sacco.api.ApiErrorResponse;
 import com.methaltech.sacco.api.ApiResponse;
@@ -66,6 +67,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
@@ -76,6 +78,7 @@ import java.io.IOException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -90,11 +93,6 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/member-auth")
 class MemberAuthController {
 
-    private static final Set<String> ALLOWED_LOAN_PRODUCTS = Set.of(
-            "Development Loan",
-            "Emergency Loan",
-            "Agriculture Loan",
-            "School Fees Loan");
     private static final Set<String> GUARANTOR_DECISIONS = Set.of("accepted", "rejected");
 
     private final MemberRepository memberRepository;
@@ -135,6 +133,8 @@ class MemberAuthController {
     private final MemberSmsWalletService memberSmsWalletService;
     private final OnboardingNotificationService onboardingNotificationService;
     private final SaccoSettingsService saccoSettingsService;
+    private final com.methaltech.sacco.finance.SharePurchaseService sharePurchases;
+    private final PrepaidSharePostingJob prepaidSharePosting;
 
     MemberAuthController(
             MemberRepository memberRepository,
@@ -174,7 +174,9 @@ class MemberAuthController {
             MemberDocumentRepository memberDocumentRepository,
             MemberSmsWalletService memberSmsWalletService,
             OnboardingNotificationService onboardingNotificationService,
-            SaccoSettingsService saccoSettingsService) {
+            SaccoSettingsService saccoSettingsService,
+            com.methaltech.sacco.finance.SharePurchaseService sharePurchases,
+            PrepaidSharePostingJob prepaidSharePosting) {
         this.memberRepository = memberRepository;
         this.memberSessionRepository = memberSessionRepository;
         this.loanRepository = loanRepository;
@@ -213,6 +215,8 @@ class MemberAuthController {
         this.memberSmsWalletService = memberSmsWalletService;
         this.onboardingNotificationService = onboardingNotificationService;
         this.saccoSettingsService = saccoSettingsService;
+        this.sharePurchases = sharePurchases;
+        this.prepaidSharePosting = prepaidSharePosting;
     }
 
     @PostMapping("/login")
@@ -268,7 +272,9 @@ class MemberAuthController {
                 member.getId(),
                 member.getTenantId(),
                 tokenGenerator.hashToken(token),
-                Instant.now().plus(Duration.ofHours(8))));
+                Instant.now().plus(Duration.ofHours(8)),
+                sessionDeviceLabel(request.deviceLabel()),
+                sessionPlatform(request.platform())));
 
         auditService.record(
                 member.getTenantId(),
@@ -340,6 +346,16 @@ class MemberAuthController {
         return value == null ? "" : value.trim().toLowerCase().replace("-", "_");
     }
 
+    private String sessionDeviceLabel(String value) {
+        String label = truncate(value, 80).replaceAll("[\\p{Cntrl}]", "").trim();
+        return label.isBlank() ? "Unknown device" : label;
+    }
+
+    private String sessionPlatform(String value) {
+        String platform = truncate(value, 20).toLowerCase(java.util.Locale.ROOT);
+        return Set.of("android", "ios").contains(platform) ? platform : "unknown";
+    }
+
     @GetMapping("/me")
     ResponseEntity<?> me(@RequestHeader(name = "Authorization", required = false) String authorization) {
         MemberAuthService.CurrentMemberSession currentSession = memberAuthService.currentSession(authorization);
@@ -372,6 +388,88 @@ class MemberAuthController {
                 currentSession.member().getId(),
                 request.getRemoteAddr());
         return ResponseEntity.ok(ApiResponse.of(new LogoutResponse(true)));
+    }
+
+    @GetMapping("/sessions")
+    ResponseEntity<?> sessions(
+            @RequestHeader(name = "Authorization", required = false) String authorization) {
+        MemberAuthService.CurrentMemberSession currentSession = memberAuthService.currentSession(authorization);
+        if (currentSession == null) return memberAuthService.authRequired();
+
+        Member member = currentSession.member();
+        return ResponseEntity.ok(ApiResponse.of(memberSessionRepository
+                .findByTenantIdAndMemberIdAndRevokedAtIsNullAndExpiresAtAfterOrderByCreatedAtDesc(
+                        member.getTenantId(), member.getId(), Instant.now())
+                .stream()
+                .map(session -> new MemberSessionResponse(
+                        session.getId(),
+                        session.getCreatedAt(),
+                        session.getExpiresAt(),
+                        session.getDeviceLabel(),
+                        session.getPlatform(),
+                        session.getId().equals(currentSession.session().getId())))
+                .toList()));
+    }
+
+    @DeleteMapping("/sessions/{sessionId}")
+    ResponseEntity<?> revokeSession(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @PathVariable String sessionId,
+            HttpServletRequest request) {
+        MemberAuthService.CurrentMemberSession currentSession = memberAuthService.currentSession(authorization);
+        if (currentSession == null) return memberAuthService.authRequired();
+        if (currentSession.session().getId().equals(sessionId)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409, "CURRENT_SESSION_REVOKE_NOT_ALLOWED", "Use sign out to end the current session."));
+        }
+
+        Member member = currentSession.member();
+        MemberSession session = memberSessionRepository
+                .findByIdAndTenantIdAndMemberIdAndRevokedAtIsNullAndExpiresAtAfter(
+                        sessionId, member.getTenantId(), member.getId(), Instant.now())
+                .orElse(null);
+        if (session == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiErrorResponse.of(
+                    404, "MEMBER_SESSION_NOT_FOUND", "The active session was not found."));
+        }
+        session.revoke();
+        memberSessionRepository.save(session);
+        auditService.record(
+                member.getTenantId(),
+                (String) null,
+                member.getFullName(),
+                "Revoked another member session",
+                "member_session",
+                session.getId(),
+                request.getRemoteAddr());
+        return ResponseEntity.ok(ApiResponse.of(new SessionRevocationResponse(1)));
+    }
+
+    @PostMapping("/sessions/revoke-others")
+    ResponseEntity<?> revokeOtherSessions(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            HttpServletRequest request) {
+        MemberAuthService.CurrentMemberSession currentSession = memberAuthService.currentSession(authorization);
+        if (currentSession == null) return memberAuthService.authRequired();
+
+        Member member = currentSession.member();
+        List<MemberSession> sessions = memberSessionRepository
+                .findByTenantIdAndMemberIdAndRevokedAtIsNullAndExpiresAtAfterOrderByCreatedAtDesc(
+                        member.getTenantId(), member.getId(), Instant.now())
+                .stream()
+                .filter(session -> !session.getId().equals(currentSession.session().getId()))
+                .toList();
+        sessions.forEach(MemberSession::revoke);
+        memberSessionRepository.saveAll(sessions);
+        auditService.record(
+                member.getTenantId(),
+                (String) null,
+                member.getFullName(),
+                "Revoked " + sessions.size() + " other member sessions",
+                "member_session",
+                member.getId(),
+                request.getRemoteAddr());
+        return ResponseEntity.ok(ApiResponse.of(new SessionRevocationResponse(sessions.size())));
     }
 
     @PatchMapping("/privacy-consents")
@@ -477,6 +575,7 @@ class MemberAuthController {
         if (currentSession == null) return memberAuthService.authRequired();
 
         Member member = currentSession.member();
+        prepaidSharePosting.catchUpMember(member.getTenantId(), member.getId());
         List<LoanResponse> loans = loanRepository.findByMemberIdOrderByCreatedAtDesc(member.getId())
                 .stream()
                 .map(this::loanResponse)
@@ -514,7 +613,8 @@ class MemberAuthController {
                 statementLines,
                 mobileMoneyProviderRouter.availablePaymentOptions(),
                 lastUpdatedAt,
-                true)));
+                true,
+                sharePurchases.register(member, com.methaltech.sacco.finance.SharePurchaseService.currentMonth()))));
     }
 
     @GetMapping("/collection-accounts")
@@ -1102,15 +1202,30 @@ class MemberAuthController {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
                     .body(ApiErrorResponse.of(404, "LOAN_NOT_FOUND", "Loan not found."));
         }
-        List<MemberLoanRepaymentResponse> rows = repaymentRepository.findByLoanIdOrderByReceivedAtDesc(loanId).stream()
+        List<com.methaltech.sacco.loan.LoanRepayment> repayments = repaymentRepository
+                .findByLoanIdOrderByReceivedAtDesc(loanId).stream()
                 .filter(item -> "posted".equalsIgnoreCase(item.getStatus()))
-                .map(item -> new MemberLoanRepaymentResponse(
-                        item.getId(),
-                        item.getReference(),
-                        item.getAmount(),
-                        item.getChannel(),
-                        item.getNarration(),
-                        item.getReceivedAt()))
+                .toList();
+        Map<String, com.methaltech.sacco.loan.LoanRepayment> reversals = new java.util.HashMap<>();
+        repayments.stream()
+                .filter(com.methaltech.sacco.loan.LoanRepayment::isReversal)
+                .forEach(reversal -> reversals.put(reversal.getOriginalRepaymentId(), reversal));
+        List<MemberLoanRepaymentResponse> rows = repayments.stream()
+                .map(item -> {
+                    var linkedReversal = reversals.get(item.getId());
+                    return new MemberLoanRepaymentResponse(
+                            item.getId(),
+                            item.getReference(),
+                            item.getAmount(),
+                            item.getChannel(),
+                            item.getNarration(),
+                            item.getOriginalRepaymentId(),
+                            linkedReversal == null ? null : linkedReversal.getReference(),
+                            item.getReversalReason() == null && linkedReversal != null
+                                    ? linkedReversal.getReversalReason()
+                                    : item.getReversalReason(),
+                            item.getReceivedAt());
+                })
                 .toList();
         return ResponseEntity.ok(ApiResponse.of(rows));
     }
@@ -1121,6 +1236,9 @@ class MemberAuthController {
             BigDecimal amount,
             String channel,
             String narration,
+            String originalRepaymentId,
+            String reversalReference,
+            String reversalReason,
             java.time.Instant paidAt) {
     }
 
@@ -1257,6 +1375,14 @@ class MemberAuthController {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiErrorResponse.of(409, "GUARANTOR_ALREADY_DECIDED", "Only pending guarantor requests can be decided."));
         }
+        if ("accepted".equals(status)
+                && guarantor.getGuaranteedAmount().compareTo(guaranteeCapacity(member, guarantor.getId())) > 0) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiErrorResponse.of(
+                            409,
+                            "GUARANTEE_CAPACITY_EXCEEDED",
+                            "Your available guarantee capacity is now below the requested pledge."));
+        }
         guarantor.decide(status);
         LoanGuarantor saved = guarantorRepository.save(guarantor);
         Loan loan = loanRepository.findById(saved.getLoanId()).orElse(null);
@@ -1358,7 +1484,18 @@ class MemberAuthController {
     private List<MobileStatementLineResponse> allStatementLines(Member member) {
         BigDecimal runningBalance = BigDecimal.ZERO;
         List<MobileStatementLineResponse> lines = new java.util.ArrayList<>();
-        for (FinancialTransaction transaction : transactionRepository.findByTenantIdAndMemberIdAndStatusOrderByPostedAtAscCreatedAtAsc(member.getTenantId(), member.getId(), "posted")) {
+        var products = financialProductSourceService.fundProducts(member.getTenantId());
+        List<FinancialTransaction> postedTransactions = transactionRepository
+                .findByTenantIdAndMemberIdAndStatusOrderByPostedAtAscCreatedAtAsc(
+                        member.getTenantId(), member.getId(), "posted");
+        Map<String, FinancialTransaction> reversals = new java.util.HashMap<>();
+        postedTransactions.stream()
+                .filter(transaction -> transaction.getOriginalTransactionId() != null)
+                .forEach(reversal -> reversals.put(reversal.getOriginalTransactionId(), reversal));
+        for (FinancialTransaction transaction : postedTransactions) {
+            String fundCode = MemberFundBalanceService.fundCodeForType(transaction.getType());
+            var product = fundCode == null || "withdrawal".equals(transaction.getType()) ? null : products.get(fundCode);
+            FinancialTransaction linkedReversal = reversals.get(transaction.getId());
             BigDecimal signedAmount = "withdrawal".equals(transaction.getType())
                     ? transaction.getTotalDebit().negate()
                     : transaction.getAmount();
@@ -1375,7 +1512,14 @@ class MemberAuthController {
                     runningBalance,
                     transaction.getNarration(),
                     transaction.getPostedAt() == null ? transaction.getCreatedAt() : transaction.getPostedAt(),
-                    "posted", transaction.getWithdrawalFee()));
+                    "posted", transaction.getWithdrawalFee(),
+                    product == null ? statementFundSource(fundCode) : product.category(),
+                    product == null ? null : product.name(),
+                    transaction.getOriginalTransactionId(),
+                    linkedReversal == null ? null : linkedReversal.getReference(),
+                    transaction.getReversalReason() == null && linkedReversal != null
+                            ? linkedReversal.getReversalReason()
+                            : transaction.getReversalReason()));
         }
         for (FinancialTransaction transaction : transactionRepository
                 .findByTenantIdAndMemberIdAndStatusOrderByPostedAtAscCreatedAtAsc(
@@ -1385,9 +1529,15 @@ class MemberAuthController {
                     transaction.getId(), transaction.getReference(), transaction.getType(),
                     transaction.getChannel(), transaction.getAmount(), BigDecimal.ZERO, BigDecimal.ZERO,
                     runningBalance, "Withdrawal reserved · awaiting Chairperson approval",
-                    transaction.getCreatedAt(), "pending_approval", transaction.getWithdrawalFee()));
+                    transaction.getCreatedAt(), "pending_approval", transaction.getWithdrawalFee(),
+                    "savings", null, null, null, null));
         }
         return lines;
+    }
+
+    private static String statementFundSource(String fundCode) {
+        return "savings".equals(fundCode) || "shares".equals(fundCode) || "welfare".equals(fundCode)
+                ? fundCode : null;
     }
 
     private List<MobileStatementLineResponse> recentStatementLines(Member member) {
@@ -1396,7 +1546,12 @@ class MemberAuthController {
         return new java.util.ArrayList<>(lines.subList(from, lines.size()));
     }
 
-    record LoginRequest(String saccoCode, @NotBlank String identifier, @NotBlank String password) {
+    record LoginRequest(
+            String saccoCode,
+            @NotBlank String identifier,
+            @NotBlank String password,
+            String deviceLabel,
+            String platform) {
     }
 
     record LoginResponse(
@@ -1441,7 +1596,8 @@ class MemberAuthController {
             List<MobileStatementLineResponse> statementLines,
             List<MobileMoneyProviderRouter.PaymentProviderOption> paymentProviders,
             Instant lastUpdatedAt,
-            boolean serverConfirmed) {
+            boolean serverConfirmed,
+            com.methaltech.sacco.finance.SharePurchaseService.Register shareRegister) {
     }
 
     record MobileStatementLineResponse(
@@ -1456,7 +1612,12 @@ class MemberAuthController {
             String description,
             Instant postedAt,
             String status,
-            BigDecimal withdrawalFee) {
+            BigDecimal withdrawalFee,
+            String fundSource,
+            String productName,
+            String originalTransactionId,
+            String reversalReference,
+            String reversalReason) {
     }
 
     record Balances(
@@ -1512,6 +1673,18 @@ class MemberAuthController {
     }
 
     record LogoutResponse(boolean loggedOut) {
+    }
+
+    record MemberSessionResponse(
+            String id,
+            Instant createdAt,
+            Instant expiresAt,
+            String deviceLabel,
+            String platform,
+            boolean current) {
+    }
+
+    record SessionRevocationResponse(int revokedCount) {
     }
 
     record UpdateGuarantorStatusRequest(@NotBlank String status) {

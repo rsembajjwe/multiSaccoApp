@@ -210,6 +210,14 @@ class PlatformBillingController {
         return ResponseEntity.ok(ApiResponse.of(smsWalletService.sales(tenantId, limit == null ? 200 : limit)));
     }
 
+    @GetMapping("/sms-wallet-sales")
+    ResponseEntity<?> walletSales(@RequestHeader(name = "Authorization", required = false) String authorization,
+            @RequestParam @NotBlank String tenantId) {
+        ResponseEntity<?> guard = requirePlatform(authorization, "subscriptions:view");
+        if (guard != null) return guard;
+        return ResponseEntity.ok(ApiResponse.of(smsWalletService.recentWalletCredits(tenantId)));
+    }
+
     @GetMapping("/sms-inventory")
     ResponseEntity<?> smsInventory(
             @RequestHeader(name = "Authorization", required = false) String authorization) {

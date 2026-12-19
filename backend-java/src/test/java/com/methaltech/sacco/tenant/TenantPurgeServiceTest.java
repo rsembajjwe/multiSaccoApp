@@ -29,7 +29,11 @@ class TenantPurgeServiceTest {
         jdbcTemplate.execute("CREATE TABLE roles (id VARCHAR(64) PRIMARY KEY, tenant_id VARCHAR(64) NOT NULL)");
         jdbcTemplate.execute("CREATE TABLE role_permissions (role_id VARCHAR(64) NOT NULL REFERENCES roles(id), "
                 + "permission_id VARCHAR(64) NOT NULL, PRIMARY KEY (role_id, permission_id))");
-        jdbcTemplate.execute("CREATE TABLE members (id VARCHAR(64) PRIMARY KEY, tenant_id VARCHAR(64) NOT NULL)");
+        jdbcTemplate.execute("CREATE TABLE members (id VARCHAR(64) PRIMARY KEY, tenant_id VARCHAR(64) NOT NULL,"
+                + " savings_balance DECIMAL DEFAULT 0, shares_balance DECIMAL DEFAULT 0,"
+                + " welfare_balance DECIMAL DEFAULT 0, savings_hold DECIMAL DEFAULT 0)");
+        jdbcTemplate.execute("CREATE TABLE subscriptions (tenant_id VARCHAR(64), paid DECIMAL NOT NULL)");
+        jdbcTemplate.execute("CREATE TABLE sms_wallets (tenant_id VARCHAR(64), balance INTEGER NOT NULL)");
         jdbcTemplate.execute("CREATE TABLE loans (id VARCHAR(64) PRIMARY KEY, tenant_id VARCHAR(64) NOT NULL)");
         jdbcTemplate.execute("CREATE TABLE loan_repayments (id VARCHAR(64) PRIMARY KEY, tenant_id VARCHAR(64) NOT NULL, "
                 + "loan_id VARCHAR(64) NOT NULL REFERENCES loans(id))");
@@ -64,8 +68,8 @@ class TenantPurgeServiceTest {
     }
 
     @Test
-    void purgesAnArbitraryTenantAndAllItsData() {
-        int removed = service.purgeTenantsStrict(List.of("tenant_acme"));
+    void reseedCanPurgeAnArbitraryTenantAndAllItsData() {
+        int removed = service.purgeTenantsForReseed(List.of("tenant_acme"));
 
         assertTrue(removed >= 7, "expected the SACCO row plus its owned rows to be removed, got " + removed);
         assertEquals(0, count("SELECT COUNT(*) FROM tenants WHERE id = 'tenant_acme'"));
@@ -83,7 +87,7 @@ class TenantPurgeServiceTest {
         // Explicitly asking for the platform tenant is a no-op.
         assertEquals(0, service.purgeTenants(List.of("tenant_platform")));
         // And purging a customer leaves platform rows intact.
-        service.purgeTenantsStrict(List.of("tenant_acme"));
+        service.purgeTenantsForReseed(List.of("tenant_acme"));
         assertEquals(1, count("SELECT COUNT(*) FROM tenants WHERE id = 'tenant_platform'"));
         assertEquals(1, count("SELECT COUNT(*) FROM roles WHERE tenant_id = 'tenant_platform'"));
         assertEquals(1, count("SELECT COUNT(*) FROM members WHERE tenant_id = 'tenant_platform'"));
@@ -104,7 +108,28 @@ class TenantPurgeServiceTest {
         jdbcTemplate.update("INSERT INTO loan_notes (id, loan_id) VALUES ('note_acme', 'loan_acme')");
 
         assertThrows(TenantPurgeService.TenantPurgeIncompleteException.class,
+                () -> service.purgeTenantsForReseed(List.of("tenant_acme")));
+    }
+
+    @Test
+    void strictPurgeProtectsDraftTransactionsAndLoanData() {
+        assertThrows(TenantPurgeService.TenantHasFinancialHistoryException.class,
                 () -> service.purgeTenantsStrict(List.of("tenant_acme")));
+        assertEquals(1, count("SELECT COUNT(*) FROM tenants WHERE id = 'tenant_acme'"));
+    }
+
+    @Test
+    void strictPurgeAllowsUnpaidSubscriptionsAndZeroBalancesButProtectsSmsCredits() {
+        jdbcTemplate.update("INSERT INTO tenants (id) VALUES ('tenant_clean'), ('tenant_with_credits')");
+        jdbcTemplate.update("INSERT INTO subscriptions (tenant_id, paid) VALUES ('tenant_clean', 0)");
+        jdbcTemplate.update("INSERT INTO members (id, tenant_id) VALUES ('mem_clean', 'tenant_clean')");
+        jdbcTemplate.update("INSERT INTO sms_wallets (tenant_id, balance) VALUES ('tenant_clean', 0), ('tenant_with_credits', 1)");
+
+        assertThrows(TenantPurgeService.TenantHasFinancialHistoryException.class,
+                () -> service.purgeTenantsStrict(List.of("tenant_clean", "tenant_with_credits")));
+        assertEquals(1, count("SELECT COUNT(*) FROM tenants WHERE id = 'tenant_clean'"));
+        assertTrue(service.purgeTenantsStrict(List.of("tenant_clean")) > 0);
+        assertEquals(0, count("SELECT COUNT(*) FROM tenants WHERE id = 'tenant_clean'"));
     }
 
     private int count(String sql) {

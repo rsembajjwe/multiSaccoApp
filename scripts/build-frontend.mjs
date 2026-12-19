@@ -30,7 +30,11 @@ const requiredAssets = [
   "portal/index.html",
   "portal/portal.css",
   "portal/portal.js",
-  "portal/admin-workspace.js"
+  "portal/admin-workspace.js",
+  "portal-worker.js",
+  ...["sacco", "admin"].flatMap((app) => [
+    `portal/${app}.webmanifest`, `portal/${app}-192.png`, `portal/${app}-512.png`
+  ])
 ];
 const indexHtml = await readText("index.html");
 const scriptSources = Array.from(indexHtml.matchAll(/<script\s+[^>]*src=["']([^"']+)["'][^>]*><\/script>/g))

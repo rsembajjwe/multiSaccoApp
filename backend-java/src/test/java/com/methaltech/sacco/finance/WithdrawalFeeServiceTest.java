@@ -2,10 +2,14 @@ package com.methaltech.sacco.finance;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import java.math.BigDecimal;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 class WithdrawalFeeServiceTest {
     private static final List<WithdrawalFeeService.Tier> TIERS = List.of(
@@ -35,6 +39,27 @@ class WithdrawalFeeServiceTest {
         assertThrows(IllegalArgumentException.class, () -> WithdrawalFeeService.validated(
                 List.of(tier("0", null, "0.50")), 0));
         assertEquals(TIERS, WithdrawalFeeService.validated(TIERS, 0));
+    }
+
+    @Test
+    void explicitlySavingNoFeeCompletesTheSetupStep() {
+        var progress = mock(FinancialSetupProgress.class);
+        var service = new WithdrawalFeeService(mock(JdbcTemplate.class), progress);
+
+        assertEquals(List.of(), service.replace("tenant_one", List.of(), 0));
+
+        verify(progress).record("tenant_one", FinancialSetupProgress.WITHDRAWAL_FEES);
+    }
+
+    @Test
+    void rejectedFeeScheduleDoesNotCompleteTheSetupStep() {
+        var progress = mock(FinancialSetupProgress.class);
+        var service = new WithdrawalFeeService(mock(JdbcTemplate.class), progress);
+
+        assertThrows(IllegalArgumentException.class,
+                () -> service.replace("tenant_one", List.of(tier("0", null, "-1")), 0));
+
+        verifyNoInteractions(progress);
     }
 
     private static WithdrawalFeeService.Tier tier(String minimum, String upper, String fee) {

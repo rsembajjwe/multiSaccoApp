@@ -3,6 +3,21 @@
 
 async function init() {
   applyRegionalDocumentSettings();
+  if (new URLSearchParams(location.search).get("workspace") === "portal") {
+    state.theme = "dark";
+    applyTheme(state.theme);
+    const token = sessionStorage.getItem("tereka-portal-token");
+    const kind = sessionStorage.getItem("tereka-portal-kind");
+    if (!token || !["staff", "member"].includes(kind)) {
+      location.replace("/portal/");
+      return;
+    }
+    bindNetworkStatusEvents();
+    startChatPolling();
+    state.token = token;
+    await (kind === "staff" ? restoreStaff() : restoreMember());
+    return;
+  }
   bindNetworkStatusEvents();
   startChatPolling();
   await loadRuntimeMetadata();
@@ -58,6 +73,7 @@ async function restoreStaff() {
     applyStaffSession(session);
     await refreshAll();
   } catch {
+    if (exitPortalWorkspace()) return;
     localStorage.removeItem(STAFF_TOKEN_KEY);
     state.auth = "none";
     state.token = "";
@@ -78,6 +94,7 @@ async function restoreMember() {
     state.memberData.drafts = loadMemberDrafts(session.member);
     await refreshMember();
   } catch {
+    if (exitPortalWorkspace()) return;
     localStorage.removeItem(MEMBER_TOKEN_KEY);
     state.auth = "none";
     state.token = "";
@@ -541,6 +558,7 @@ async function logout() {
   try {
     if (state.token) await api(staff ? "/auth/logout" : "/member-auth/logout");
   } catch {}
+  if (exitPortalWorkspace()) return;
   localStorage.removeItem(STAFF_TOKEN_KEY);
   localStorage.removeItem(MEMBER_TOKEN_KEY);
   Object.assign(state, {
@@ -681,6 +699,15 @@ async function logout() {
     memberData: emptyMemberData()
   });
   renderLogin();
+}
+
+function exitPortalWorkspace() {
+  const currentLocation = globalThis.location;
+  if (!currentLocation || new URLSearchParams(currentLocation.search).get("workspace") !== "portal") return false;
+  sessionStorage.removeItem("tereka-portal-token");
+  sessionStorage.removeItem("tereka-portal-kind");
+  currentLocation.replace("/portal/");
+  return true;
 }
 
 async function extendSession() {

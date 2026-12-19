@@ -77,7 +77,7 @@ class MobileMoneyCallbackSignatureTest extends PostgresIntegrationTest {
                 {
                   "tenantId": "tenant_green",
                   "memberIdentifier": "GREE-0002",
-                  "purpose": "share_purchase",
+                  "purpose": "savings_deposit",
                   "amount": 45000,
                   "externalReference": "%s",
                   "provider": "demo_mobile_money"

@@ -19,7 +19,7 @@ Every step is tenant-isolated (one SACCO can never see another's data) and every
 Two entry points create the SACCO tenant:
 
 1. **Platform-created** — Platform Admin fills the "Register SACCO inside platform" form (`POST /api/v1/tenants`).
-2. **Self-registration** — the SACCO applies itself; the Platform Admin reviews it on the Self-registration approval path.
+2. **Self-registration** — the SACCO registers its Chairperson, Vice Chairperson, Secretary, and Treasurer and starts its initial trial.
 
 On creation the system automatically provisions, in one transaction:
 
@@ -29,7 +29,8 @@ On creation the system automatically provisions, in one transaction:
 - the **SACCO profile** (legal name, registration no., contacts);
 - an **initial subscription** (billing package);
 - the fixed **fund sources** — Savings, Shares, Welfare — and default products beneath them;
-- *(demo/testing only)* **three starter members**, so officials can be assigned immediately.
+- for public self-registration, exactly **four founding member records**, one for each named official. The SACCO organization itself is not a member record;
+- *(demo/testing only, platform-created SACCOs)* optional synthetic starter members when the explicit development setting is enabled.
 
 ## Stage 2 — Subscription & Payment
 
@@ -44,15 +45,15 @@ The Platform Admin also sets the **allowed collection mode** for the SACCO — `
 
 Before the SACCO can be activated, its governance must be in place. The SACCO Admin, from **SACCO officials** on the SACCO detail:
 
-1. ensures at least **3 members** exist (see Stage 4 — in practice officials are assigned from registered members);
-2. assigns exactly one **Chairperson**, one **Secretary**, and one **Treasurer** (one member per office);
+1. ensures the four founding members exist (see Stage 4 — officials are assigned from registered members);
+2. assigns exactly one **Chairperson**, one **Vice Chairperson**, one **Secretary**, and one **Treasurer** (one member per office);
 3. optionally clicks **Grant staff access** to give each official a staff login with their office role.
 
-**Gate:** setting a SACCO to `active` is rejected with `409 SACCO_OFFICIALS_REQUIRED` until all three offices are filled. This guarantees no SACCO operates without proper governance.
+**Gate:** public self-registration creates and assigns all four offices atomically. Other activation paths require the configured official assignments before the SACCO can operate.
 
 ## Stage 4 — Members
 
-The Chairperson/SACCO Admin registers members (`POST /api/v1/members`):
+After the four founding officials, only the currently assigned Secretary registers members (`POST /api/v1/members`):
 
 - each gets a unique **membership number** (`<CODE>-0001`, `-0002`, …);
 - members enter `pending_verification`; the registering user cannot make the final KYC decision;

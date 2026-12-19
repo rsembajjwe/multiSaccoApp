@@ -2,6 +2,8 @@ package com.methaltech.sacco.finance;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
@@ -9,12 +11,66 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @RequiredArgsConstructor
 public class DepositReportService {
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
+    private static final int CHANNEL_PAGE_SIZE = 20;
+    private static final ZoneId KAMPALA = ZoneId.of("Africa/Kampala");
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public DepositChannelsReport depositChannels(LocalDate from, LocalDate to, String tenantId, String product, int page) {
+        var parameters = new MapSqlParameterSource()
+                .addValue("from", from.atStartOfDay(KAMPALA).toOffsetDateTime())
+                .addValue("toExclusive", to.plusDays(1).atStartOfDay(KAMPALA).toOffsetDateTime())
+                .addValue("tenantId", tenantId).addValue("product", product)
+                .addValue("limit", CHANNEL_PAGE_SIZE).addValue("offset", (long) page * CHANNEL_PAGE_SIZE)
+                .addValue("summaryOffset", tenantId.isBlank() ? (long) page * CHANNEL_PAGE_SIZE : 0L);
+        var products = jdbcTemplate.query(CHANNEL_ROWS + """
+                SELECT DISTINCT product_key, fund_name, product_code, product_name FROM channel_rows
+                ORDER BY fund_name, product_name, product_code, product_key
+                """, parameters, (row, i) -> new DepositProduct(row.getString("product_key"), row.getString("fund_name"),
+                row.getString("product_code"), row.getString("product_name")));
+        var summary = jdbcTemplate.query(CHANNEL_ROWS + """
+                SELECT tenant_id, tenant_name, sacco_code,
+                    count(*) FILTER (WHERE payment_mode = 'cash') AS cash_count,
+                    coalesce(sum(amount) FILTER (WHERE payment_mode = 'cash'), 0) AS cash_amount,
+                    count(*) FILTER (WHERE payment_mode = 'mobile_money') AS mobile_count,
+                    coalesce(sum(amount) FILTER (WHERE payment_mode = 'mobile_money'), 0) AS mobile_amount
+                FROM channel_rows WHERE (:product = '' OR product_key = :product)
+                GROUP BY tenant_id, tenant_name, sacco_code
+                ORDER BY lower(tenant_name), tenant_id LIMIT :limit OFFSET :summaryOffset
+                """, parameters, (row, i) -> new DepositChannelSummary(row.getString("tenant_id"), row.getString("tenant_name"),
+                row.getString("sacco_code"), row.getLong("cash_count"), row.getBigDecimal("cash_amount"),
+                row.getLong("mobile_count"), row.getBigDecimal("mobile_amount")));
+        if (tenantId.isBlank()) {
+            long total = jdbcTemplate.queryForObject(CHANNEL_ROWS + """
+                    SELECT count(DISTINCT tenant_id) FROM channel_rows WHERE (:product = '' OR product_key = :product)
+                    """, parameters, Long.class);
+            return new DepositChannelsReport(products, summary, List.of(), total, page, CHANNEL_PAGE_SIZE);
+        }
+        return depositDetails(parameters, products, summary, page);
+    }
+
+    private DepositChannelsReport depositDetails(MapSqlParameterSource parameters, List<DepositProduct> products,
+            List<DepositChannelSummary> summary, int page) {
+        var deposits = jdbcTemplate.query(CHANNEL_ROWS + """
+                SELECT tenant_name, sacco_code, fund_name, product_name, payment_mode, reference, provider_reference,
+                       amount, posted_at
+                FROM channel_rows WHERE (:product = '' OR product_key = :product)
+                ORDER BY posted_at DESC, transaction_id DESC LIMIT :limit OFFSET :offset
+                """, parameters, (row, i) -> new PostedDeposit(row.getString("fund_name"), row.getString("product_name"),
+                row.getString("payment_mode"), row.getString("reference"), row.getString("provider_reference"),
+                row.getBigDecimal("amount"), row.getTimestamp("posted_at").toInstant()));
+        long total = jdbcTemplate.queryForObject(CHANNEL_ROWS + """
+                SELECT count(*) FROM channel_rows WHERE (:product = '' OR product_key = :product)
+                """, parameters, Long.class);
+        return new DepositChannelsReport(products, summary, deposits, total, page, CHANNEL_PAGE_SIZE);
+    }
 
     public FundDepositReport fundDeposits(
             String tenantId,
@@ -103,6 +159,11 @@ public class DepositReportService {
                 SELECT
                     t.tenant_id,
                     tenant.name AS tenant_name,
+                    tenant.abbreviation AS sacco_code,
+                    t.id AS transaction_id,
+                    t.reference,
+                    t.posted_at,
+                    request.provider_reference,
                     t.branch_id,
                     CASE
                         WHEN t.type = 'savings_deposit' THEN 'savings'
@@ -125,10 +186,16 @@ public class DepositReportService {
                     t.amount
                 FROM financial_transactions t
                 JOIN tenants tenant ON tenant.id = t.tenant_id
-                LEFT JOIN mobile_money_payment_requests request
-                    ON request.tenant_id = t.tenant_id AND LOWER(request.external_reference) = LOWER(t.reference)
-                LEFT JOIN mobile_money_callbacks callback
-                    ON callback.tenant_id = t.tenant_id AND LOWER(callback.external_reference) = LOWER(t.reference)
+                LEFT JOIN LATERAL (
+                    SELECT provider, provider_reference FROM mobile_money_payment_requests request
+                    WHERE request.tenant_id = t.tenant_id AND LOWER(request.external_reference) = LOWER(t.reference)
+                    ORDER BY CASE WHEN request.external_reference = t.reference THEN 0 ELSE 1 END, request.id LIMIT 1
+                ) request ON t.channel = 'mobile_money'
+                LEFT JOIN LATERAL (
+                    SELECT provider FROM mobile_money_callbacks callback
+                    WHERE callback.tenant_id = t.tenant_id AND LOWER(callback.external_reference) = LOWER(t.reference)
+                    ORDER BY CASE WHEN callback.external_reference = t.reference THEN 0 ELSE 1 END, callback.id LIMIT 1
+                ) callback ON t.channel = 'mobile_money'
                 WHERE t.status = 'posted'
                   AND t.original_transaction_id IS NULL
                   AND t.posted_at >= :from AND t.posted_at < :toExclusive
@@ -140,28 +207,46 @@ public class DepositReportService {
                   )
             ), resolved_rows AS (
                 SELECT
-                    row.tenant_id,
-                    row.tenant_name,
-                    row.branch_id,
-                    COALESCE(product.product_type, row.ledger_code) AS fund_code,
-                    COALESCE(fund.name, INITCAP(REPLACE(COALESCE(product.product_type, row.ledger_code), '_', ' '))) AS fund_name,
-                    COALESCE(product.code, UPPER(row.ledger_code)) AS product_code,
-                    COALESCE(product.name, INITCAP(REPLACE(row.ledger_code, '_', ' '))) AS product_name,
-                    row.payment_mode,
-                    row.payment_line,
-                    row.amount
-                FROM deposit_rows row
+                    deposit.tenant_id,
+                    deposit.tenant_name,
+                    deposit.sacco_code,
+                    deposit.transaction_id,
+                    deposit.reference,
+                    deposit.posted_at,
+                    deposit.provider_reference,
+                    deposit.branch_id,
+                    COALESCE(product.product_type, deposit.ledger_code) AS fund_code,
+                    COALESCE(fund.name, INITCAP(REPLACE(COALESCE(product.product_type, deposit.ledger_code), '_', ' '))) AS fund_name,
+                    COALESCE(product.code, UPPER(deposit.ledger_code)) AS product_code,
+                    COALESCE(product.name, INITCAP(REPLACE(deposit.ledger_code, '_', ' '))) AS product_name,
+                    deposit.payment_mode,
+                    deposit.payment_line,
+                    deposit.amount
+                FROM deposit_rows deposit
                 LEFT JOIN LATERAL (
                     SELECT candidate.*
                     FROM financial_products candidate
-                    WHERE candidate.tenant_id = row.tenant_id
-                      AND LOWER(candidate.ledger_code) = LOWER(row.ledger_code)
+                    WHERE candidate.tenant_id = deposit.tenant_id
+                      AND LOWER(candidate.ledger_code) = LOWER(deposit.ledger_code)
                     ORDER BY CASE WHEN candidate.status = 'active' THEN 0 ELSE 1 END, candidate.id
                     LIMIT 1
                 ) product ON TRUE
-                LEFT JOIN sacco_fund_types fund
-                    ON fund.tenant_id = row.tenant_id
-                   AND LOWER(fund.code) = LOWER(COALESCE(product.product_type, row.ledger_code))
+                LEFT JOIN LATERAL (
+                    SELECT candidate.name FROM sacco_fund_types candidate
+                    WHERE candidate.tenant_id = deposit.tenant_id
+                      AND LOWER(candidate.code) = LOWER(COALESCE(product.product_type, deposit.ledger_code))
+                    ORDER BY candidate.id LIMIT 1
+                ) fund ON TRUE
+            )
+            """;
+
+    private static final String CHANNEL_ROWS = FUND_ROWS + """
+            , channel_rows AS (
+                SELECT resolved_rows.*, lower(fund_code || ':' || product_code || ':' || product_name) AS product_key
+                FROM resolved_rows
+                WHERE tenant_id <> 'tenant_platform'
+                    AND payment_mode IN ('cash', 'mobile_money')
+                    AND (:tenantId = '' OR tenant_id = :tenantId)
             )
             """;
 
@@ -291,6 +376,17 @@ public class DepositReportService {
             BigDecimal total,
             List<FundDepositLine> lines) {
     }
+
+    public record DepositChannelsReport(List<DepositProduct> products, List<DepositChannelSummary> saccos,
+            List<PostedDeposit> deposits, long totalRows, int page, int size) {}
+
+    public record DepositProduct(String key, String fundName, String productCode, String productName) {}
+
+    public record DepositChannelSummary(String tenantId, String tenantName, String saccoCode,
+            long cashCount, BigDecimal cashAmount, long mobileCount, BigDecimal mobileAmount) {}
+
+    public record PostedDeposit(String fundName, String productName, String channel, String reference,
+            String providerReference, BigDecimal amount, Instant postedAt) {}
 
     public record FundDepositLine(
             String tenantId,

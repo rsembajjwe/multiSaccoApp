@@ -39,6 +39,7 @@ const app = [
   "app.interactions.js",
   "app.js"
 ].map((file) => readFileSync(file, "utf8")).join("\n");
+const portal = readFileSync("portal/portal.js", "utf8");
 
 const contracts = [
   "Login to Tereka Online",
@@ -234,4 +235,18 @@ if (missing.length) {
   process.exit(1);
 }
 
-console.log(`UI production contract check passed (${contracts.length} markers).`);
+const portalReversalContracts = [
+  '["cash", "bank", "mobile_money"].includes(row.channel)',
+  'data-reverse-loan-repayment',
+  'does not refund money through the bank or mobile-money provider',
+  'View payment history',
+  'Reversal posted',
+  'Reversal reason'
+];
+const missingPortalReversalContracts = portalReversalContracts.filter((text) => !portal.includes(text));
+if (missingPortalReversalContracts.length) {
+  console.error(`Portal reversal contract check failed. Missing: ${missingPortalReversalContracts.join(", ")}`);
+  process.exit(1);
+}
+
+console.log(`UI production contract check passed (${contracts.length} app markers, ${portalReversalContracts.length} portal reversal markers).`);

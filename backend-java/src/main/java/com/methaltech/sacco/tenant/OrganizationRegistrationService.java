@@ -2,10 +2,12 @@ package com.methaltech.sacco.tenant;
 
 import com.methaltech.sacco.branch.Branch;
 import com.methaltech.sacco.branch.DefaultBranchProvisioningService;
+import com.methaltech.sacco.finance.FundTypeProvisioningService;
 import com.methaltech.sacco.identity.DefaultSaccoRoleProvisioningService;
 import com.methaltech.sacco.subscription.Subscription;
 import com.methaltech.sacco.subscription.SubscriptionRepository;
 import com.methaltech.sacco.subscription.SubscriptionService;
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -14,12 +16,16 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class OrganizationRegistrationService {
 
+    public static final int MIN_EXPECTED_MEMBERS = 4;
+    public static final int MAX_COMMUNITY_MEMBERS = 250;
+
     private final TenantRepository tenantRepository;
     private final SaccoProfileRepository saccoProfileRepository;
     private final SubscriptionRepository subscriptionRepository;
     private final SubscriptionService subscriptionService;
     private final DefaultBranchProvisioningService branchProvisioningService;
     private final DefaultSaccoRoleProvisioningService roleProvisioningService;
+    private final FundTypeProvisioningService fundTypeProvisioningService;
     private final OrganizationCodeGenerator codeGenerator;
 
     public OrganizationRegistrationService(
@@ -29,6 +35,7 @@ public class OrganizationRegistrationService {
             SubscriptionService subscriptionService,
             DefaultBranchProvisioningService branchProvisioningService,
             DefaultSaccoRoleProvisioningService roleProvisioningService,
+            FundTypeProvisioningService fundTypeProvisioningService,
             OrganizationCodeGenerator codeGenerator) {
         this.tenantRepository = tenantRepository;
         this.saccoProfileRepository = saccoProfileRepository;
@@ -36,11 +43,15 @@ public class OrganizationRegistrationService {
         this.subscriptionService = subscriptionService;
         this.branchProvisioningService = branchProvisioningService;
         this.roleProvisioningService = roleProvisioningService;
+        this.fundTypeProvisioningService = fundTypeProvisioningService;
         this.codeGenerator = codeGenerator;
     }
 
     @Transactional
-    public Registration register(String name, String address, String phone, String email) {
+    public Registration register(String name, String address, String phone, String email, int expectedMemberCount) {
+        if (expectedMemberCount < MIN_EXPECTED_MEMBERS || expectedMemberCount > MAX_COMMUNITY_MEMBERS) {
+            throw new IllegalArgumentException("Expected membership must be between 4 and 250 people.");
+        }
         codeGenerator.requireDistinctName(name, null);
         String organizationCode = codeGenerator.nextCode(name);
         Tenant tenant = new Tenant(
@@ -54,16 +65,17 @@ public class OrganizationRegistrationService {
                 "UGX",
                 0,
                 LocalDate.now().plusYears(1),
-                "starter");
+                "community");
         tenant.updateStatus("pending_self_registration");
         tenant = tenantRepository.save(tenant);
 
+        fundTypeProvisioningService.seedDefaults(tenant.getId(), "user_platform_admin");
         Branch branch = branchProvisioningService.ensureMainBranch(
                 tenant.getId(), organizationCode, address, null);
         roleProvisioningService.ensureOfficialRole(tenant.getId(), "chairperson", null);
         roleProvisioningService.ensureOfficialRole(tenant.getId(), "secretary", null);
         roleProvisioningService.ensureOfficialRole(tenant.getId(), "treasurer", null);
-        saccoProfileRepository.save(new SaccoProfile(
+        SaccoProfile profile = new SaccoProfile(
                 "profile_" + UUID.randomUUID(),
                 tenant.getId(),
                 tenant.getName(),
@@ -73,10 +85,21 @@ public class OrganizationRegistrationService {
                 address.trim(),
                 email.trim().toLowerCase(),
                 phone.trim(),
-                ""));
+                "");
+        profile.updateExpectedMemberCount(expectedMemberCount);
+        saccoProfileRepository.save(profile);
         Subscription subscription = subscriptionRepository.save(
-                subscriptionService.createInitialSubscription(tenant.getId(), "starter", false));
-        return new Registration(tenant.getId(), organizationCode, tenant.getName(), branch, subscription);
+                subscriptionService.createInitialSubscription(tenant.getId(), "community", false));
+        BigDecimal annualMemberPrice = SubscriptionService.COMMUNITY_ANNUAL_MEMBER_PRICE;
+        return new Registration(
+                tenant.getId(),
+                organizationCode,
+                tenant.getName(),
+                branch,
+                subscription,
+                expectedMemberCount,
+                annualMemberPrice,
+                annualMemberPrice.multiply(BigDecimal.valueOf(expectedMemberCount)));
     }
 
     public boolean isNameAvailable(String name) {
@@ -103,6 +126,9 @@ public class OrganizationRegistrationService {
             String organizationCode,
             String organizationName,
             Branch branch,
-            Subscription subscription) {
+            Subscription subscription,
+            int expectedMemberCount,
+            BigDecimal annualMemberPrice,
+            BigDecimal estimatedAnnualSubscription) {
     }
 }

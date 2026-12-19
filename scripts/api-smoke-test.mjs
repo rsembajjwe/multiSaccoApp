@@ -131,25 +131,6 @@ try {
     password: "Sacco@12345"
   });
   const saccoToken = saccoLogin.data.token;
-  let treasurerToken = saccoToken;
-
-  if (productionWorkflow) {
-    const treasurerLogin = await api("POST", "/auth/login", {
-      saccoCode: "GREE",
-      username: "rsembajjwe1@gmail.com",
-      email: "rsembajjwe1@gmail.com",
-      password: "Treasurer@123456"
-    });
-    treasurerToken = treasurerLogin.data.token;
-  }
-
-  if (productionWorkflow) {
-    await prepareProductionMobileMoney({
-      platformToken,
-      saccoToken,
-      tenant: tenants.data.find((candidate) => candidate.id === "tenant_green")
-    });
-  }
 
   const saccoProfile = await api("GET", "/tenants/tenant_green/profile", null, saccoToken);
   assert(saccoProfile.data.tenantId === "tenant_green", "SACCO admin should read own tenant profile");
@@ -180,7 +161,7 @@ try {
 
   const customRole = await api("POST", "/roles", {
     name: `Smoke Cashier ${Date.now()}`,
-    permissionIds: ["members:view", "roles:view", "members:view"]
+    permissionIds: ["members:view", "transactions:create", "transactions:create"]
   }, saccoToken);
   assert(customRole.data.tenantId === "tenant_green", "Custom role should be created in authenticated tenant");
   assert(customRole.data.permissionIds.length === 2, "Custom role should deduplicate permissions");
@@ -219,13 +200,19 @@ try {
   assert(crossTenantAssignment.status === 400, "User role assignment should reject cross-tenant roles");
 
   const loanCheckerRole = await api("POST", "/roles", {
-    tenantId: "tenant_green",
     name: `Smoke Loan Checker ${Date.now()}`,
     permissionIds: ["loans:view", "loans:approve", "loans:disburse", "transactions:approve"]
-  }, platformToken);
+  }, saccoToken);
   await api("PUT", `/users/${user.data.id}/roles`, {
     roleIds: [loanCheckerRole.data.id]
   }, saccoToken);
+  const loanCheckerLogin = await api("POST", "/auth/login", {
+    saccoCode: "GREE",
+    username: user.data.email,
+    email: user.data.email,
+    password: "Sacco@12345"
+  });
+  const loanCheckerToken = loanCheckerLogin.data.token;
 
   const approvalWorkflows = await api("GET", "/approval-workflows", null, saccoToken);
   assert(Array.isArray(approvalWorkflows.data), "Approval workflows should return a list for SACCO staff");
@@ -251,24 +238,15 @@ try {
   assert(initialMobileDashboard.data.lastUpdatedAt, "Mobile dashboard should include a last-updated timestamp");
   assert(Number(initialMobileDashboard.data.balances.savings) === initialMemberSavings, "Mobile dashboard should include member balances");
 
-  const mobileLoanRequest = {
+  const mobileLoan = await api("POST", "/member-auth/mobile-loans", {
     product: "Emergency Loan",
     amount: 650000,
     repaymentMonths: 8,
     purpose: "Mobile emergency application"
-  };
-  let mobileLoan = null;
-  if (productionWorkflow) {
-    const rejectedMobileLoan = await raw("POST", "/member-auth/mobile-loans", mobileLoanRequest, memberToken);
-    const rejectedMobileLoanBody = await rejectedMobileLoan.json();
-    assert(rejectedMobileLoan.status === 409, "Production mobile loans should require the signed paper requisition");
-    assert(rejectedMobileLoanBody.error?.code === "SIGNED_LOAN_FORM_REQUIRED", "Unsigned mobile loans should return the signed-form error");
-  } else {
-    mobileLoan = await api("POST", "/member-auth/mobile-loans", mobileLoanRequest, memberToken);
-    assert(mobileLoan.data.status === "submitted", "Mobile loan application should start submitted");
-    assert(mobileLoan.data.memberId === memberLogin.data.member.id, "Mobile loan must be submitted for the authenticated member");
-    assert(mobileLoan.data.channel === "mobile", "Mobile loan should be marked as mobile-originated");
-  }
+  }, memberToken);
+  assert(mobileLoan.data.status === "submitted", "Mobile loan application should start submitted");
+  assert(mobileLoan.data.memberId === memberLogin.data.member.id, "Mobile loan must be submitted for the authenticated member");
+  assert(mobileLoan.data.channel === "mobile", "Mobile loan should be marked as mobile-originated");
 
   const mobileComplaint = await api("POST", "/member-auth/mobile-complaints", {
     subject: "Offline draft smoke complaint",
@@ -282,9 +260,7 @@ try {
 
   const failedRequestReference = `MM-REQ-FAIL-${Date.now()}`;
   const failedPaymentRequest = await api("POST", "/integrations/mobile-money/payment-requests", {
-    // Production SACCO collections require a separately verified Relworx wallet. Exercise the
-    // platform-owned demo rail here so readiness never initiates a real customer collection.
-    purpose: productionWorkflow ? "personal_app_fee" : "savings_deposit",
+    purpose: "savings_deposit",
     amount: 5000,
     payerPhone: "+256700000001",
     externalReference: failedRequestReference,
@@ -299,45 +275,26 @@ try {
   }, memberToken);
   assert(memberStatusUpdate.status === 401, "Member token must not update payment request status");
 
-  // Production policy reserves accounting:post for the SACCO Treasurer.
-  const paymentRequestManagerToken = treasurerToken;
   const invalidStatusUpdate = await raw("PATCH", `/integrations/mobile-money/payment-requests/${failedPaymentRequest.data.id}/status`, {
     status: "waiting",
     reason: "Invalid status"
-  }, paymentRequestManagerToken);
+  }, saccoToken);
   assert(invalidStatusUpdate.status === 400, "Staff status update should reject unsupported payment request states");
 
   const failedStatusUpdate = await api("PATCH", `/integrations/mobile-money/payment-requests/${failedPaymentRequest.data.id}/status`, {
     status: "failed",
     reason: "Provider prompt expired during smoke test"
-  }, paymentRequestManagerToken);
+  }, saccoToken);
   assert(failedStatusUpdate.data.status === "failed", "SACCO staff should be able to close stale payment requests");
 
   const mobileMoneyReference = `MM-SMOKE-${Date.now()}`;
-  let callbackPaymentRequest = null;
-  if (productionWorkflow) {
-    const unavailableCollection = await raw("POST", "/integrations/mobile-money/payment-requests", {
-      purpose: "savings_deposit",
-      amount: 30000,
-      payerPhone: "+256700000001",
-      externalReference: mobileMoneyReference,
-      provider: "mtn"
-    }, memberToken);
-    const unavailableCollectionBody = await unavailableCollection.json();
-    assert(unavailableCollection.status === 503, "Unconfigured production collections should be unavailable");
-    assert(
-      unavailableCollectionBody.error?.code === "PAYMENT_NETWORK_UNAVAILABLE",
-      "Unconfigured production collections should return the network-unavailable error"
-    );
-  } else {
-    callbackPaymentRequest = await api("POST", "/integrations/mobile-money/payment-requests", {
-      purpose: "savings_deposit",
-      amount: 30000,
-      payerPhone: "+256700000001",
-      externalReference: mobileMoneyReference,
-      provider: "mtn"
-    }, memberToken);
-  }
+  const callbackPaymentRequest = await api("POST", "/integrations/mobile-money/payment-requests", {
+    purpose: "savings_deposit",
+    amount: 30000,
+    payerPhone: "+256700000001",
+    externalReference: mobileMoneyReference,
+    provider: "mtn"
+  }, memberToken);
   const mobileMoneyCallback = await api("POST", "/integrations/mobile-money/callback", {
     tenantId: "tenant_green",
     memberIdentifier: "GREE-0001",
@@ -353,19 +310,17 @@ try {
     assert(mobileMoneyCallback.data.status === "pending_approval", "Provider-confirmed mobile-money callback should await financial approval");
     const approvedMobileMoneyTransaction = await api("PATCH", `/financial-transactions/${mobileMoneyCallback.data.resourceId}/status`, {
       status: "posted"
-    }, treasurerToken);
+    }, saccoToken);
     assert(approvedMobileMoneyTransaction.data.status === "posted", "SACCO checker should approve the provider-confirmed transaction");
   } else {
     assert(mobileMoneyCallback.data.status === "posted", "Demo callback should post immediately");
   }
 
-  if (callbackPaymentRequest) {
-    const postedStatusUpdate = await raw("PATCH", `/integrations/mobile-money/payment-requests/${callbackPaymentRequest.data.id}/status`, {
-      status: "cancelled",
-      reason: "Cannot cancel a posted request"
-    }, saccoToken);
-    assert(postedStatusUpdate.status === 409, "Posted payment request should not be manually cancelled");
-  }
+  const postedStatusUpdate = await raw("PATCH", `/integrations/mobile-money/payment-requests/${callbackPaymentRequest.data.id}/status`, {
+    status: "cancelled",
+    reason: "Cannot cancel a posted request"
+  }, saccoToken);
+  assert(postedStatusUpdate.status === 409, "Posted payment request should not be manually cancelled");
 
   const duplicateMobileMoneyCallback = await api("POST", "/integrations/mobile-money/callback", {
     tenantId: "tenant_green",
@@ -395,7 +350,7 @@ try {
     const approvedMobileMoneyRepayment = await api("POST", `/loans/loan_green_0001/repayments/${loanRepaymentCallback.data.resourceId}/decision`, {
       status: "posted",
       reason: "Provider-confirmed repayment approved by smoke checker"
-    }, treasurerToken);
+    }, saccoToken);
     assert(approvedMobileMoneyRepayment.data.status === "posted", "SACCO checker should approve the provider-confirmed repayment");
   } else {
     assert(loanRepaymentCallback.data.status === "posted", "Demo loan repayment callback should post immediately");
@@ -407,9 +362,7 @@ try {
 
   const refreshedMobileDashboard = await api("GET", "/member-auth/mobile-dashboard", null, memberToken);
   assert(Number(refreshedMobileDashboard.data.balances.savings) === expectedSavingsAfterCollection, "Mobile dashboard should refresh after confirmed payment");
-  if (mobileLoan) {
-    assert(refreshedMobileDashboard.data.loans.some((loan) => loan.id === mobileLoan.data.id), "Mobile dashboard should include submitted mobile loan");
-  }
+  assert(refreshedMobileDashboard.data.loans.some((loan) => loan.id === mobileLoan.data.id), "Mobile dashboard should include submitted mobile loan");
   assert(refreshedMobileDashboard.data.notifications.length >= 1, "Mobile dashboard should include latest notifications");
 
   const memberNotifications = await api("GET", "/member-auth/notifications", null, memberToken);
@@ -590,13 +543,7 @@ try {
     amount: 1200000,
     repaymentMonths: 12,
     purpose: "Smoke test working capital",
-    signedFormReference: "SMOKE-LOAN-FORM-001",
-    ...(productionWorkflow ? {
-      signedDisbursementOn: kampalaDate(),
-      paperSignerOffice: "chairperson",
-      treasurerConfirmedEligibility: true,
-      paidChannel: "cash"
-    } : {})
+    signedFormReference: "SMOKE-LOAN-FORM-001"
   };
   let loan;
   if (productionWorkflow) {
@@ -619,30 +566,29 @@ try {
     loan = await api("POST", "/loans", loanRequest, saccoToken);
   }
   assert(loan.data.id, "Loan application should be created");
-  let disbursedLoan;
+  assert(loan.data.status === "submitted", "New loan application should start submitted");
+  assert(
+    loan.data.stage === (productionWorkflow ? "Loan Committee" : "Credit Appraisal"),
+    "New loan application should enter the expected review stage"
+  );
+  if (productionWorkflow) assert(loan.data.guarantors === 1, "Signed guarantor should be recorded with the loan application");
+
+  const earlyDisbursement = await raw("POST", `/loans/${loan.data.id}/disburse`, null, saccoToken);
+  assert(earlyDisbursement.status === 409, "Loan should not disburse before approval");
+
+  const earlyRepayment = await raw("POST", `/loans/${loan.data.id}/repayments`, {
+    amount: 1000,
+    channel: "cash",
+    reference: `SMOKE-EARLY-LRP-${Date.now()}`
+  }, saccoToken);
+  assert(earlyRepayment.status === 409, "Loan should not receive repayment before disbursement");
+
   if (productionWorkflow) {
-    assert(loan.data.status === "active", "A signed paid loan form should record an active loan");
-    assert(loan.data.stage === "Disbursed", "A signed paid loan form should record the disbursement");
-    assert(loan.data.guarantors === 1, "Signed guarantor should be recorded with the loan application");
     const guarantors = await api("GET", `/loans/${loan.data.id}/guarantors`, null, saccoToken);
     const recordedGuarantor = guarantors.data.find((item) => item.memberId === "member_green_grace");
     assert(recordedGuarantor?.status === "accepted", "Loan creation should record the signed guarantor as accepted");
     assert(recordedGuarantor?.signedAt, "Loan creation should confirm the guarantor signature from the signed form");
-    disbursedLoan = loan;
   } else {
-    assert(loan.data.status === "submitted", "New loan application should start submitted");
-    assert(loan.data.stage === "Credit Appraisal", "New loan application should enter credit appraisal");
-
-    const earlyDisbursement = await raw("POST", `/loans/${loan.data.id}/disburse`, null, saccoToken);
-    assert(earlyDisbursement.status === 409, "Loan should not disburse before approval");
-
-    const earlyRepayment = await raw("POST", `/loans/${loan.data.id}/repayments`, {
-      amount: 1000,
-      channel: "cash",
-      reference: `SMOKE-EARLY-LRP-${Date.now()}`
-    }, saccoToken);
-    assert(earlyRepayment.status === 409, "Loan should not receive repayment before disbursement");
-
     const approvalWithoutGuarantor = await raw("PATCH", `/loans/${loan.data.id}/status`, { status: "approved" }, saccoToken);
     assert(approvalWithoutGuarantor.status === 409, "Loan should require an accepted guarantor before approval");
 
@@ -673,18 +619,24 @@ try {
       signatureReference: "SMOKE-GUARANTOR-SIG-001"
     }, saccoToken);
     assert(signedGuarantor.data.signedAt, "Guarantor physical signature should be recorded before approval");
+  }
 
-    const approvedLoan = await api("PATCH", `/loans/${loan.data.id}/status`, {
-      status: "approved",
-      paperApprovedByChairperson: true,
-      paperApprovedByTreasurer: true,
-      paperApprovalReference: "SMOKE-LOAN-MINUTE-001",
-      paperApprovalApprovers: "Chairperson, Treasurer"
-    }, saccoToken);
-    assert(approvedLoan.data.status === "approved", "Loan should approve after guarantor acceptance");
-    assert(approvedLoan.data.stage === "Ready for Disbursement", "Approved loan should be ready for disbursement");
+  const approvedLoan = await api("PATCH", `/loans/${loan.data.id}/status`, {
+    status: "approved",
+    paperApprovedByChairperson: true,
+    paperApprovedByTreasurer: true,
+    paperApprovalReference: "SMOKE-LOAN-MINUTE-001",
+    paperApprovalApprovers: "Chairperson, Treasurer"
+  }, saccoToken);
+  assert(approvedLoan.data.status === "approved", "Loan should approve after guarantor acceptance");
+  assert(approvedLoan.data.stage === "Ready for Disbursement", "Approved loan should be ready for disbursement");
 
-    disbursedLoan = await api("POST", `/loans/${loan.data.id}/disburse`, null, saccoToken);
+  // Loan approvals happen on paper; the system records the decision and disburses in one step.
+  let disbursedLoan = await api("POST", `/loans/${loan.data.id}/disburse`, null, saccoToken);
+  if (productionWorkflow) {
+    assert(disbursedLoan.data.status === "approved", "First officer should only initiate production disbursement");
+    assert(disbursedLoan.data.stage === "Awaiting Disbursement Approval", "Initiated disbursement should await a second officer");
+    disbursedLoan = await api("POST", `/loans/${loan.data.id}/disburse`, null, loanCheckerToken);
   }
   assert(disbursedLoan.data.status === "active", "Recorded loan should become active on disbursement");
   assert(disbursedLoan.data.balance === disbursedLoan.data.totalPayable, "Disbursed loan balance should equal total payable");
@@ -703,7 +655,7 @@ try {
     channel: "cash",
     reference: `SMOKE-LRP-${Date.now()}`
   };
-  const repayment = await api("POST", `/loans/${loan.data.id}/repayments`, repaymentPayload, treasurerToken);
+  const repayment = await api("POST", `/loans/${loan.data.id}/repayments`, repaymentPayload, saccoToken);
   assert(repayment.data.id, "Loan repayment should be recorded");
   const loansAfterRepayment = await api("GET", "/loans", null, saccoToken);
   const loanAfterRepayment = loansAfterRepayment.data.find((item) => item.id === loan.data.id);
@@ -717,14 +669,14 @@ try {
   assert(scheduleAfterRepayment.data.some((row) => row.status === "paid"), "Schedule should allocate repayments to earliest installments");
   assert(scheduleAfterRepayment.data.some((row) => Number(row.paidAmount) > 0), "Schedule should expose paid amount per installment");
 
-  const duplicateRepayment = await raw("POST", `/loans/${loan.data.id}/repayments`, repaymentPayload, treasurerToken);
+  const duplicateRepayment = await raw("POST", `/loans/${loan.data.id}/repayments`, repaymentPayload, saccoToken);
   assert(duplicateRepayment.status === 409, "Duplicate repayment reference should be rejected");
 
   const overpayment = await raw("POST", `/loans/${loan.data.id}/repayments`, {
     amount: 999999999,
     channel: "cash",
     reference: `SMOKE-OVERPAY-LRP-${Date.now()}`
-  }, treasurerToken);
+  }, saccoToken);
   assert(overpayment.status === 409, "Repayment should not exceed the outstanding balance");
 
   const invalidTenantLoan = await raw("POST", "/loans", {
@@ -767,7 +719,7 @@ try {
     memberId: member.data.id,
     productId: product.data.id,
     accountType: "savings"
-  }, treasurerToken);
+  }, saccoToken);
   assert(account.data.id, "Financial account should be opened");
   assert(account.data.productCode === product.data.code, "Financial account should include product details");
   assert(account.data.membershipNo === member.data.membershipNo, "Financial account should include member details");
@@ -776,7 +728,7 @@ try {
     memberId: member.data.id,
     productId: product.data.id,
     accountType: "savings"
-  }, treasurerToken);
+  }, saccoToken);
   assert(duplicateAccount.status === 409, "A member cannot open the same product account twice");
 
   const transactions = await api("GET", "/financial-transactions", null, saccoToken);
@@ -796,7 +748,7 @@ try {
     channel: "cash",
     amount: 75000,
     narration: "Smoke test savings deposit"
-  }, treasurerToken);
+  }, saccoToken);
   assert(transaction.data.id, "Financial transaction should be created");
   assert(transaction.data.status === "posted", "New cash financial transaction should post immediately");
   assert(transaction.data.checkerUserId, "Posted cash transaction should record the receiving staff user as checker");
@@ -808,71 +760,30 @@ try {
     channel: "cash",
     amount: 15000,
     narration: "Smoke test second cash deposit"
-  }, treasurerToken);
+  }, saccoToken);
   assert(secondCashTransaction.data.reference !== transaction.data.reference, "Consecutive transactions must not reuse a reference");
   const tenantTransactions = await api("GET", "/financial-transactions", null, saccoToken);
   const references = tenantTransactions.data.map((item) => item.reference);
   assert(new Set(references).size === references.length, "Financial transaction references must be unique within a tenant");
 
-  let overdraw;
-  let withdrawal;
-  if (productionWorkflow) {
-    const overdrawQuote = await api(
-      "GET",
-      "/financial-transactions/withdrawals/quote?amount=100000000",
-      null,
-      treasurerToken
-    );
-    overdraw = await raw("POST", "/financial-transactions", {
-      memberId: member.data.id,
-      branchId: branch.data.id,
-      type: "withdrawal",
-      channel: "cash",
-      amount: 100000000,
-      expectedFee: overdrawQuote.data.fee,
-      authorizationReference: `SMOKE-WITHDRAWAL-OVERDRAW-${Date.now()}`,
-      narration: "Smoke test overdraw attempt"
-    }, treasurerToken);
-
-    const withdrawalQuote = await api(
-      "GET",
-      "/financial-transactions/withdrawals/quote?amount=1000",
-      null,
-      treasurerToken
-    );
-    const submittedWithdrawal = await api("POST", "/financial-transactions", {
-      memberId: member.data.id,
-      branchId: branch.data.id,
-      type: "withdrawal",
-      channel: "cash",
-      amount: 1000,
-      expectedFee: withdrawalQuote.data.fee,
-      authorizationReference: `SMOKE-WITHDRAWAL-${Date.now()}`,
-      narration: "Smoke test valid withdrawal"
-    }, treasurerToken);
-    assert(submittedWithdrawal.data.status === "pending_approval", "A signed withdrawal should await Chairperson approval");
-    withdrawal = await api("PATCH", `/financial-transactions/${submittedWithdrawal.data.id}/status`, {
-      status: "posted"
-    }, saccoToken);
-  } else {
-    overdraw = await raw("POST", "/financial-transactions", {
-      memberId: member.data.id,
-      branchId: branch.data.id,
-      type: "withdrawal",
-      channel: "cash",
-      amount: 100000000,
-      narration: "Smoke test overdraw attempt"
-    }, saccoToken);
-    withdrawal = await api("POST", "/financial-transactions", {
-      memberId: member.data.id,
-      branchId: branch.data.id,
-      type: "withdrawal",
-      channel: "cash",
-      amount: 1000,
-      narration: "Smoke test valid withdrawal"
-    }, saccoToken);
-  }
+  const overdraw = await raw("POST", "/financial-transactions", {
+    memberId: member.data.id,
+    branchId: branch.data.id,
+    type: "withdrawal",
+    channel: "cash",
+    amount: 100000000,
+    narration: "Smoke test overdraw attempt"
+  }, saccoToken);
   assert(overdraw.status === 409, "Withdrawal exceeding savings must be rejected");
+
+  const withdrawal = await api("POST", "/financial-transactions", {
+    memberId: member.data.id,
+    branchId: branch.data.id,
+    type: "withdrawal",
+    channel: "cash",
+    amount: 1000,
+    narration: "Smoke test valid withdrawal"
+  }, saccoToken);
   assert(withdrawal.data.status === "posted", "A withdrawal within the savings balance should post");
 
   const bankTransaction = await api("POST", "/financial-transactions", {
@@ -881,11 +792,13 @@ try {
     type: "savings_deposit",
     channel: "bank",
     amount: 25000,
+    externalReference: `SMOKE-BANK-SLIP-${Date.now()}`,
     narration: "Smoke test bank deposit"
-  }, treasurerToken);
+  }, saccoToken);
   assert(bankTransaction.data.status === "pending_approval", "New bank financial transaction should require approval");
+  assert(bankTransaction.data.externalReference?.startsWith("SMOKE-BANK-SLIP-"), "Bank transaction should retain deposit-slip evidence");
 
-  const makerDecision = await raw("PATCH", `/financial-transactions/${bankTransaction.data.id}/status`, { status: "posted" }, treasurerToken);
+  const makerDecision = await raw("PATCH", `/financial-transactions/${bankTransaction.data.id}/status`, { status: "posted" }, saccoToken);
   assert(makerDecision.status === 409, "Maker should not approve their own non-cash financial transaction");
 
   const rejectedTransaction = await api("PATCH", `/financial-transactions/${bankTransaction.data.id}/status`, {
@@ -904,7 +817,7 @@ try {
 
   const reversal = await api("POST", `/financial-transactions/${postedTransaction.data.id}/reversal`, {
     reason: "Smoke reversal correction"
-  }, treasurerToken);
+  }, saccoToken);
   assert(reversal.data.status === "posted", "Reversal should be posted immediately");
   assert(reversal.data.originalTransactionId === postedTransaction.data.id, "Reversal should reference the original transaction");
 
@@ -913,7 +826,7 @@ try {
 
   const duplicateReversal = await raw("POST", `/financial-transactions/${postedTransaction.data.id}/reversal`, {
     reason: "Second smoke reversal correction"
-  }, treasurerToken);
+  }, saccoToken);
   assert(duplicateReversal.status === 409, "A transaction should not be reversed twice");
 
   const invalidTenantTransaction = await raw("POST", "/financial-transactions", {
@@ -922,7 +835,7 @@ try {
     type: "savings_deposit",
     channel: "cash",
     amount: 10000
-  }, treasurerToken);
+  }, saccoToken);
   assert(invalidTenantTransaction.status === 400, "SACCO admin should not post against another tenant member");
 
   const lakeMemberDenied = await raw("GET", "/members/member_lake_peter", null, saccoToken);
@@ -940,21 +853,21 @@ try {
     amount: 15000,
     externalReference: `SMOKE-CLOSED-${Date.now()}`,
     statementDate: "2026-06-15"
-  }, treasurerToken);
+  }, saccoToken);
   assert(closedPeriodStatementLine.status === 409, "Closed periods should block ordinary statement imports");
 
   const openPeriod = accountingPeriods.data.find((period) => period.period === "2026-07" && period.status === "open");
   assert(openPeriod, "Seed data should include an open current accounting period");
-  const closedPeriod = await api("PATCH", `/accounting-periods/${openPeriod.id}/status`, { status: "closed" }, treasurerToken);
+  const closedPeriod = await api("PATCH", `/accounting-periods/${openPeriod.id}/status`, { status: "closed" }, saccoToken);
   assert(closedPeriod.data.status === "closed", "Accounting period should close");
-  const reopenedPeriod = await api("PATCH", `/accounting-periods/${openPeriod.id}/status`, { status: "open" }, treasurerToken);
+  const reopenedPeriod = await api("PATCH", `/accounting-periods/${openPeriod.id}/status`, { status: "open" }, saccoToken);
   assert(reopenedPeriod.data.status === "open", "Accounting period should reopen for the remaining smoke test");
 
   const supplier = await api("POST", "/suppliers", {
     name: `Smoke Supplier ${Date.now()}`,
     phone: "+256700123123",
     taxId: `TIN-${Date.now()}`
-  }, treasurerToken);
+  }, saccoToken);
   assert(supplier.data.id, "Supplier should be created");
   assert(supplier.data.tenantId === "tenant_green", "Supplier should be tenant-scoped");
 
@@ -965,7 +878,7 @@ try {
     amount: 25000,
     reference: `SMOKE-CLOSED-EXP-${Date.now()}`,
     expenseDate: "2026-06-15"
-  }, treasurerToken);
+  }, saccoToken);
   assert(closedPeriodExpense.status === 409, "Closed periods should block expenses");
 
   const expense = await api("POST", "/expenses", {
@@ -976,7 +889,7 @@ try {
     reference: `SMOKE-EXP-${Date.now()}`,
     expenseDate: "2026-07-15",
     description: "Smoke test technology expense"
-  }, treasurerToken);
+  }, saccoToken);
   assert(expense.data.id, "Expense should be posted");
   assert(expense.data.supplierId === supplier.data.id, "Expense should include supplier linkage");
 
@@ -987,7 +900,7 @@ try {
     amount: 45000,
     reference: expense.data.reference,
     expenseDate: "2026-07-15"
-  }, treasurerToken);
+  }, saccoToken);
   assert(duplicateExpense.status === 409, "Expense references should be unique per tenant");
 
   const closedPeriodAsset = await raw("POST", "/assets", {
@@ -999,7 +912,7 @@ try {
     usefulLifeMonths: 36,
     reference: `SMOKE-CLOSED-AST-${Date.now()}`,
     purchaseDate: "2026-06-15"
-  }, treasurerToken);
+  }, saccoToken);
   assert(closedPeriodAsset.status === 409, "Closed periods should block asset acquisition");
 
   const asset = await api("POST", "/assets", {
@@ -1014,7 +927,7 @@ try {
     purchaseDate: "2026-07-15",
     depreciationStartDate: "2026-07-01",
     location: "Smoke branch"
-  }, treasurerToken);
+  }, saccoToken);
   assert(asset.data.id, "Asset should be registered");
   assert(asset.data.netBookValue < asset.data.cost, "Asset should include derived depreciation");
 
@@ -1027,7 +940,7 @@ try {
     usefulLifeMonths: 36,
     reference: asset.data.reference,
     purchaseDate: "2026-07-15"
-  }, treasurerToken);
+  }, saccoToken);
   assert(duplicateAsset.status === 409, "Asset references should be unique per tenant");
 
   const statementLine = await api("POST", "/statement-lines", {
@@ -1035,7 +948,7 @@ try {
     amount: postedTransaction.data.amount,
     externalReference: postedTransaction.data.reference,
     description: "Smoke test bank statement line"
-  }, treasurerToken);
+  }, saccoToken);
   assert(statementLine.data.id, "Statement line import should return an id");
   assert(statementLine.data.accountCode === "1010", "Bank statement lines should map to the bank account");
 
@@ -1043,7 +956,7 @@ try {
     channel: "bank",
     amount: postedTransaction.data.amount,
     externalReference: postedTransaction.data.reference
-  }, treasurerToken);
+  }, saccoToken);
   assert(duplicateStatementLine.status === 409, "Statement line references should be unique per tenant");
 
   const statementLines = await api("GET", "/statement-lines", null, saccoToken);
@@ -1167,189 +1080,6 @@ async function api(method, path, body, token) {
   const json = await response.json();
   if (!response.ok) throw new Error(`${method} ${path} failed: ${JSON.stringify(json)}`);
   return json;
-}
-
-async function prepareProductionMobileMoney({ platformToken, saccoToken, tenant }) {
-  const tenantId = "tenant_green";
-  assert(tenant?.name, "Green Valley tenant should be available for production KYC setup");
-
-  await api("PATCH", `/tenants/${tenantId}/collection-mode`, {
-    allowedCollectionMode: "BOTH"
-  }, platformToken);
-
-  let officials = (await api("GET", `/tenants/${tenantId}/officials`, null, platformToken)).data;
-  const viceChairperson = officials.find((official) => official.office === "vice-chairperson");
-  if (!viceChairperson?.memberId) {
-    const members = (await api("GET", `/members?tenantId=${tenantId}`, null, platformToken)).data;
-    const assignedMemberIds = new Set(officials.map((official) => official.memberId).filter(Boolean));
-    const candidate = members.find((member) => member.status === "active" && !assignedMemberIds.has(member.id));
-    assert(candidate?.id, "Production KYC setup requires an active vice-chairperson candidate");
-    officials = (await api("PATCH", `/tenants/${tenantId}/officials/vice-chairperson`, {
-      memberId: candidate.id
-    }, platformToken)).data;
-  }
-
-  assert(
-    officials.length === 4 && officials.every((official) => official.memberId && official.validMember),
-    "Production KYC setup requires four valid SACCO officials"
-  );
-  const manualAttestation = {
-    verificationMethod: "manual",
-    presenceMethod: "in_person",
-    consentConfirmed: true,
-    originalDocumentSeen: true,
-    identityDetailsMatch: true,
-    photoMatch: true
-  };
-  for (const official of officials) {
-    const existingDocuments = (await api("GET", `/members/${official.memberId}/documents`, null, platformToken)).data;
-    const unresolvedIdentityDocuments = existingDocuments.filter((document) =>
-      ["national_id", "passport"].includes(document.documentType) &&
-      document.verificationStatus !== "verified" &&
-      document.retentionStatus !== "disposed"
-    );
-    for (const document of unresolvedIdentityDocuments) {
-      await api("PATCH", `/members/${official.memberId}/documents/${document.id}/retention`, {
-        retentionStatus: "disposed",
-        retentionReason: "Replaced by managed production-readiness identity evidence"
-      }, platformToken);
-    }
-
-    const uploadedIdentity = await multipartApi(
-      "POST",
-      `/members/${official.memberId}/documents/upload?documentType=national_id`,
-      pdfForm(`smoke-${official.office}-national-id.pdf`, `${official.office}-national-id`),
-      saccoToken
-    );
-    const verifiedIdentity = await api(
-      "PATCH",
-      `/members/${official.memberId}/documents/${uploadedIdentity.data.id}/verification`,
-      {
-        status: "verified",
-        reason: "Independent production-readiness identity review",
-        ...manualAttestation
-      },
-      platformToken
-    );
-    assert(verifiedIdentity.data.verificationStatus === "verified", `${official.office} identity evidence should be verified`);
-
-    const reviewed = await api("PATCH", `/members/${official.memberId}/kyc-status`, {
-      status: "verified",
-      reason: "Independent production-readiness review",
-      reviewDueAt: "2099-12-31",
-      independentReviewConfirmed: true,
-      ...manualAttestation
-    }, platformToken);
-    assert(reviewed.data.kycStatus === "verified", `${official.office} KYC should be verified`);
-  }
-
-  const organizationDocuments = [
-    {
-      type: "registration_certificate",
-      filename: "smoke-registration-certificate.pdf",
-      metadata: {
-        certificateNumber: "SMOKE-REG-001",
-        issuingAuthority: "Production Readiness Registrar",
-        issueDate: "2020-01-01",
-        expiryDate: "2099-12-31"
-      }
-    },
-    {
-      type: "bylaws",
-      filename: "smoke-bylaws.pdf",
-      metadata: { issueDate: "2020-01-01", expiryDate: "2099-12-31" }
-    }
-  ];
-  for (const document of organizationDocuments) {
-    const query = new URLSearchParams({
-      tenantId,
-      documentType: document.type,
-      ...document.metadata
-    });
-    const uploaded = await multipartApi(
-      "POST",
-      `/tenant-kyc-documents?${query}`,
-      pdfForm(document.filename, document.type),
-      saccoToken
-    );
-    const verified = await api(
-      "PATCH",
-      `/tenant-kyc-documents/${uploaded.data.id}/verification?tenantId=${tenantId}`,
-      { status: "verified", reason: "Production-readiness evidence verified" },
-      platformToken
-    );
-    assert(verified.data.verificationStatus === "verified", `${document.type} should be verified`);
-  }
-
-  const bankAccount = await api("POST", "/sacco-payment-accounts", {
-    channel: "bank",
-    accountName: tenant.name,
-    accountNumber: `SMOKE-${Date.now()}`,
-    bankName: "Production Readiness Bank",
-    branch: "Main",
-    swiftCode: "SMOKUGKA",
-    instructions: "Production readiness only"
-  }, saccoToken);
-  const submittedBankAccount = await multipartApi(
-    "POST",
-    `/sacco-payment-accounts/${bankAccount.data.id}/bank-document`,
-    pdfForm("smoke-bank-confirmation.pdf", "bank-confirmation"),
-    saccoToken
-  );
-  assert(submittedBankAccount.data.verificationStatus === "pending_review", "Bank evidence should await review");
-  const confirmedBankAccount = await api(
-    "PATCH",
-    `/sacco-payment-accounts/${bankAccount.data.id}/verification?tenantId=${tenantId}`,
-    { status: "confirmed", reason: "Production-readiness bank evidence confirmed" },
-    platformToken
-  );
-  assert(confirmedBankAccount.data.verificationStatus === "confirmed", "Bank evidence should be confirmed");
-
-  const readiness = await api("GET", `/tenant-kyc-documents/readiness?tenantId=${tenantId}`, null, platformToken);
-  assert(readiness.data.ready === true, `Production KYC should be ready: ${readiness.data.missingRequirements?.join(", ")}`);
-
-  await api("PATCH", `/tenants/${tenantId}/collection-settings`, {
-    mobileMoneyActive: true,
-    bankActive: true
-  }, platformToken);
-  await api("PATCH", `/tenants/${tenantId}/profile`, {
-    savingsCyclePeriod: "continuous"
-  }, saccoToken);
-}
-
-async function multipartApi(method, path, form, token) {
-  const response = await fetch(`${baseUrl}${path}`, {
-    method,
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-    body: form
-  });
-  const json = await response.json();
-  if (!response.ok) throw new Error(`${method} ${path} failed: ${JSON.stringify(json)}`);
-  return json;
-}
-
-function pdfForm(filename, marker) {
-  const form = new FormData();
-  form.append(
-    "file",
-    new Blob([`%PDF-1.7\n% production-readiness ${marker}\n%%EOF\n`], { type: "application/pdf" }),
-    filename
-  );
-  return form;
-}
-
-function kampalaDate() {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat("en-GB", {
-      timeZone: "Africa/Kampala",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit"
-    }).formatToParts(new Date())
-      .filter(({ type }) => type !== "literal")
-      .map(({ type, value }) => [type, value])
-  );
-  return `${parts.year}-${parts.month}-${parts.day}`;
 }
 
 function raw(method, path, body, token) {

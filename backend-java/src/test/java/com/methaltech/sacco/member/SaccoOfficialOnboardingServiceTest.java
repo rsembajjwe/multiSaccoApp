@@ -2,6 +2,7 @@ package com.methaltech.sacco.member;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -44,6 +45,33 @@ class SaccoOfficialOnboardingServiceTest {
         verify(assignmentRepository, org.mockito.Mockito.times(4)).save(any());
         verify(staffAccountService, org.mockito.Mockito.times(4))
                 .create(anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void selfRegistrationCreatesOnlyTheFourOfficialsStartingAtMembershipNumberOne() {
+        Branch branch = mock(Branch.class);
+        User user = mock(User.class);
+        when(branch.getId()).thenReturn("branch_main");
+        when(user.getId()).thenReturn("user_official");
+        when(memberRepository.countByTenantId("tenant_new")).thenReturn(0L);
+        when(memberRepository.existsByTenantIdAndMembershipNoIgnoreCase(anyString(), anyString()))
+                .thenReturn(false);
+        when(memberRepository.save(any(Member.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(passwordHasher.hash(anyString())).thenReturn(new PasswordHasher.PasswordHash("hash", "salt"));
+        when(staffAccountService.createForSelfRegistration(
+                anyString(), anyString(), anyString(), any(), anyString())).thenReturn(user);
+
+        List<Member> members = service.onboardSelfRegistered(
+                "tenant_new", "NEWC", "Kampala", branch, validOfficials());
+
+        assertEquals(4, members.size());
+        assertEquals(List.of("NEWC-0001", "NEWC-0002", "NEWC-0003", "NEWC-0004"),
+                members.stream().map(Member::getMembershipNo).toList());
+        assertTrue(members.stream().allMatch(member -> "individual".equals(member.getMemberType())));
+        assertTrue(members.stream().allMatch(member -> "active".equals(member.getStatus())));
+        verify(assignmentRepository, org.mockito.Mockito.times(4)).save(any());
+        verify(staffAccountService, org.mockito.Mockito.times(4))
+                .createForSelfRegistration(anyString(), anyString(), anyString(), any(), anyString());
     }
 
     @Test

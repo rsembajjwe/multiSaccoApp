@@ -3,11 +3,15 @@ package com.methaltech.sacco.loan;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import com.methaltech.sacco.finance.ReferenceNumbers;
 
 public record LoanResponse(
         String id,
+        String applicationNo,
         String tenantId,
         String memberId,
+        String memberName,
+        String membershipNo,
         String product,
         BigDecimal amount,
         BigDecimal balance,
@@ -114,10 +118,51 @@ public record LoanResponse(
             int oldestArrearsDays,
             LocalDate nextDueDate,
             String scheduleStatus) {
+        return from(
+                loan,
+                repayments,
+                repaymentTotal,
+                scheduledInstallments,
+                paidInstallments,
+                arrearsInstallments,
+                arrearsAmount,
+                currentDueAmount,
+                arrears1To30Amount,
+                arrears31To60Amount,
+                arrears61To90Amount,
+                arrearsOver90Amount,
+                oldestArrearsDays,
+                nextDueDate,
+                scheduleStatus,
+                null,
+                null);
+    }
+
+    public static LoanResponse from(
+            Loan loan,
+            int repayments,
+            BigDecimal repaymentTotal,
+            int scheduledInstallments,
+            int paidInstallments,
+            int arrearsInstallments,
+            BigDecimal arrearsAmount,
+            BigDecimal currentDueAmount,
+            BigDecimal arrears1To30Amount,
+            BigDecimal arrears31To60Amount,
+            BigDecimal arrears61To90Amount,
+            BigDecimal arrearsOver90Amount,
+            int oldestArrearsDays,
+            LocalDate nextDueDate,
+            String scheduleStatus,
+            String memberName,
+            String membershipNo) {
         return new LoanResponse(
                 loan.getId(),
+                ReferenceNumbers.loanCode(loan.getId()),
                 loan.getTenantId(),
                 loan.getMemberId(),
+                memberName,
+                membershipNo,
                 loan.getProduct(),
                 loan.getAmount(),
                 loan.getBalance(),

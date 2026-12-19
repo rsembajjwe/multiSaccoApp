@@ -1,6 +1,7 @@
 package com.methaltech.sacco.finance;
 
 import java.util.List;
+import java.util.Optional;
 import org.springframework.stereotype.Service;
 
 /**
@@ -28,6 +29,21 @@ public class LoanProductCatalog {
                 .filter(product -> product.getStatus() == null || "active".equalsIgnoreCase(product.getStatus()))
                 .map(product -> new LoanProductOption(product.getId(), product.getCode(), product.getName()))
                 .toList();
+    }
+
+    /**
+     * Resolves a client-supplied id, code or display name to the tenant's canonical active product.
+     * This keeps loan posting tied to the SACCO catalog while allowing clients to migrate from names
+     * to stable product identifiers without accepting another tenant's product.
+     */
+    public Optional<LoanProductOption> resolveActiveLoanProduct(String tenantId, String value) {
+        if (value == null || value.isBlank()) return Optional.empty();
+        String candidate = value.trim();
+        return activeLoanProducts(tenantId).stream()
+                .filter(product -> candidate.equalsIgnoreCase(product.id())
+                        || candidate.equalsIgnoreCase(product.code())
+                        || candidate.equalsIgnoreCase(product.name()))
+                .findFirst();
     }
 
     public record LoanProductOption(String id, String code, String name) {

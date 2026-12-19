@@ -2,6 +2,8 @@ package com.methaltech.sacco.governance;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Comparator;
+import java.util.List;
 
 record GovernanceResolutionResponse(
         String id,
@@ -17,7 +19,10 @@ record GovernanceResolutionResponse(
         String status,
         String createdByUserId,
         Instant createdAt,
-        Instant updatedAt) {
+        Instant updatedAt,
+        List<ConfirmationResponse> confirmations) {
+
+    record ConfirmationResponse(String userId, String name, Instant confirmedAt) {}
 
     static GovernanceResolutionResponse from(GovernanceResolution resolution) {
         return new GovernanceResolutionResponse(
@@ -34,6 +39,10 @@ record GovernanceResolutionResponse(
                 resolution.getStatus(),
                 resolution.getCreatedByUserId(),
                 resolution.getCreatedAt(),
-                resolution.getUpdatedAt());
+                resolution.getUpdatedAt(),
+                resolution.getConfirmations().entrySet().stream()
+                        .map(entry -> new ConfirmationResponse(entry.getKey(), entry.getValue().name(), entry.getValue().confirmedAt()))
+                        .sorted(Comparator.comparing(ConfirmationResponse::confirmedAt))
+                        .toList());
     }
 }

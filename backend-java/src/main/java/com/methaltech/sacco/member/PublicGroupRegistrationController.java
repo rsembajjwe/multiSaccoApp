@@ -7,24 +7,23 @@ import com.methaltech.sacco.api.ApiResponse;
 import com.methaltech.sacco.branch.Branch;
 import com.methaltech.sacco.config.RateLimiter;
 import com.methaltech.sacco.identity.AuditService;
-import com.methaltech.sacco.security.PasswordHasher;
 import com.methaltech.sacco.security.PhoneNumberNormalizer;
 import com.methaltech.sacco.security.TokenGenerator;
 import com.methaltech.sacco.tenant.OrganizationRegistrationService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
-import java.time.LocalDate;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,28 +38,19 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/public/group-registrations")
 class PublicGroupRegistrationController {
 
-    private final MemberRepository memberRepository;
-    private final GroupOfficialRepository groupOfficialRepository;
     private final OrganizationRegistrationService organizationRegistrationService;
-    private final PasswordHasher passwordHasher;
     private final AuditService auditService;
     private final SaccoOfficialOnboardingService officialOnboarding;
     private final RateLimiter registrationLimits;
     private final TokenGenerator tokens;
 
     PublicGroupRegistrationController(
-            MemberRepository memberRepository,
-            GroupOfficialRepository groupOfficialRepository,
             OrganizationRegistrationService organizationRegistrationService,
-            PasswordHasher passwordHasher,
             AuditService auditService,
             SaccoOfficialOnboardingService officialOnboarding,
             RateLimiter registrationLimits,
             TokenGenerator tokens) {
-        this.memberRepository = memberRepository;
-        this.groupOfficialRepository = groupOfficialRepository;
         this.organizationRegistrationService = organizationRegistrationService;
-        this.passwordHasher = passwordHasher;
         this.auditService = auditService;
         this.officialOnboarding = officialOnboarding;
         this.registrationLimits = registrationLimits;
@@ -112,67 +102,51 @@ class PublicGroupRegistrationController {
                     429, "REGISTRATION_RATE_LIMITED", "Too many registrations were attempted. Please try again later."));
         }
 
+        int expectedMemberCount = body.expectedMemberCount() == null
+                ? OrganizationRegistrationService.MIN_EXPECTED_MEMBERS
+                : body.expectedMemberCount();
         OrganizationRegistrationService.Registration registration = organizationRegistrationService.register(
                 body.groupName(),
                 body.address(),
                 chairmanPhone,
-                normalizeEmail(body.chairman().email()));
+                normalizeEmail(body.chairman().email()),
+                expectedMemberCount);
         String tenantId = registration.tenantId();
         Branch branch = registration.branch();
-        String memberId = "member_" + UUID.randomUUID();
-        String membershipNo = registration.organizationCode() + "-0001";
-        PasswordHasher.PasswordHash password = passwordHasher.hash(UUID.randomUUID().toString());
-        Member group = memberRepository.save(new Member(
-                memberId,
-                tenantId,
-                branch.getId(),
-                membershipNo,
-                body.groupName().trim(),
-                "group",
-                chairmanPhone,
-                "",
-                body.address().trim(),
-                "",
-                password.hash(),
-                password.salt(),
-                "active",
-                "pending_verification",
-                LocalDate.now()));
 
         List<String> roles = List.of("chairman", "secretary", "treasurer", "vice-chairperson");
         List<SaccoOfficialOnboardingService.OfficialInput> staff = new ArrayList<>();
         for (int index = 0; index < officials.size(); index++) {
             OfficialRequest official = officials.get(index);
             String office = roles.get(index);
-            groupOfficialRepository.save(new GroupOfficial(
-                    "official_" + UUID.randomUUID(),
-                    tenantId,
-                    group.getId(),
-                    office,
-                    official.fullName().trim(),
-                    PhoneNumberNormalizer.normalizeUgandan(official.phone()),
-                    normalizeEmail(official.email())));
             staff.add(new SaccoOfficialOnboardingService.OfficialInput(
                     "chairman".equals(office) ? "chairperson" : office,
                     official.fullName(), official.email(), official.phone(), "sms"));
         }
-        officialOnboarding.onboardSelfRegistered(
+        List<Member> foundingMembers = officialOnboarding.onboardSelfRegistered(
                 tenantId, registration.organizationCode(), body.address(), branch, staff);
+        if (foundingMembers.size() != 4) {
+            throw new IllegalStateException("Self-registration must create exactly four founding members.");
+        }
+        Member chairperson = foundingMembers.get(0);
         organizationRegistrationService.activateSelfRegistered(tenantId);
 
         auditService.record(
                 tenantId,
                 null,
-                "Activated self-registered organization " + group.getFullName(),
-                "member",
-                group.getId(),
+                "Activated self-registered organization " + registration.organizationName(),
+                "tenant",
+                tenantId,
                 request.getRemoteAddr());
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(new GroupRegistrationResponse(
-                group.getId(),
-                membershipNo,
+                chairperson.getId(),
+                chairperson.getMembershipNo(),
                 registration.organizationCode(),
                 "active",
-                "Organization is active. The proprietor SMS account sends each official a temporary password to their active telephone; email is optional.")));
+                registration.expectedMemberCount(),
+                registration.annualMemberPrice(),
+                registration.estimatedAnnualSubscription(),
+                "Organization is active with the four officials as its founding members. The proprietor SMS account sends each official a temporary password to their active telephone; email is optional. Each registered person is billed at UGX 5,000 per year.")));
     }
 
     private boolean canRegister(String address, Set<String> phones) {
@@ -186,6 +160,7 @@ class PublicGroupRegistrationController {
     record GroupRegistrationRequest(
             @NotBlank @Size(max = 160) String groupName,
             @NotBlank @Size(max = 240) String address,
+            @Min(4) @Max(250) Integer expectedMemberCount,
             @NotNull @Valid OfficialRequest chairman,
             @NotNull @Valid OfficialRequest secretary,
             @NotNull @Valid OfficialRequest treasurer,
@@ -203,6 +178,9 @@ class PublicGroupRegistrationController {
             String reference,
             String organizationCode,
             String status,
+            int expectedMemberCount,
+            java.math.BigDecimal annualMemberPrice,
+            java.math.BigDecimal estimatedAnnualSubscription,
             String message) {
     }
 

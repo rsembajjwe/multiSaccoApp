@@ -19,8 +19,6 @@ const javaApiBase = process.env.JAVA_API_BASE || "";
 const nodeApiEnabled = process.env.SACCO_NODE_API_ENABLED
   ? process.env.SACCO_NODE_API_ENABLED === "true"
   : process.env.NODE_ENV !== "production";
-const portalEntryPaths = new Set(["/portal", "/portal/", "/AdminPortal", "/AdminPortal/"]);
-const retiredRootPaths = new Set(["/", "/index.html"]);
 
 const mimeTypes = {
   ".html": "text/html; charset=utf-8",
@@ -58,15 +56,17 @@ createServer(async (request, response) => {
       return;
     }
 
-    if (retiredRootPaths.has(url.pathname)) {
-      response.writeHead(404, securityHeaders({ "Content-Type": "text/plain; charset=utf-8" }));
-      response.end("Not found");
+    if (["/", "/index.html"].includes(url.pathname) && url.searchParams.get("workspace") !== "portal") {
+      response.writeHead(302, securityHeaders({ Location: "/portal/" }));
+      response.end();
       return;
     }
 
-    const requestedPath = portalEntryPaths.has(url.pathname)
-      ? "/portal/index.html"
-      : decodeURIComponent(url.pathname);
+    const requestedPath = url.pathname === "/"
+      ? "/index.html"
+      : ["/portal", "/portal/", "/AdminPortal", "/AdminPortal/"].includes(url.pathname)
+        ? "/portal/index.html"
+        : decodeURIComponent(url.pathname);
     const filePath = normalize(join(webRoot, requestedPath));
 
     if (!filePath.startsWith(webRoot)) {

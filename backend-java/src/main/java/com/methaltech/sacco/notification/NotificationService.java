@@ -1033,12 +1033,8 @@ public class NotificationService {
                     String smsReference = "subscription-reminder:" + notification.getId() + ":" + recipient.userId();
                     int smsUnits = "sms".equals(provider.channel()) ? SmsMessageSegments.count(deliveryMessage) : 0;
                     if (smsUnits > 0) {
-                        try {
-                            smsWalletService.debit(
-                                    "tenant_platform",
-                                    smsUnits,
-                                    smsReference,
-                                    "Proprietor-funded SACCO subscription expiry notification");
+                        if (smsWalletService.tryDebit("tenant_platform", smsUnits, smsReference,
+                                "Proprietor-funded SACCO subscription expiry notification")) {
                             result = sendTo(provider, target, title, deliveryMessage);
                             if (!"sent".equalsIgnoreCase(result.status())) {
                                 smsWalletService.refund(
@@ -1047,8 +1043,8 @@ public class NotificationService {
                                         smsReference,
                                         "Refund failed SACCO subscription expiry notification");
                             }
-                        } catch (RuntimeException exception) {
-                            result = NotificationSendResult.failed(exception.getMessage());
+                        } else {
+                            result = NotificationSendResult.failed("Insufficient proprietor SMS balance.");
                         }
                     } else {
                         result = sendTo(provider, target, title, deliveryMessage);

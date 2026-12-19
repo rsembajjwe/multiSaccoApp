@@ -13,11 +13,14 @@ import jakarta.validation.constraints.NotBlank;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -81,13 +84,15 @@ class GovernanceController {
 
         MeetingSetup setup = validateMeetingSetup(tenantId, body.meetingType(), body.status(), body.chairMemberId());
         if (setup.error() != null) return setup.error();
+        Instant now = Instant.now();
+        if (!completionAllowed(setup.status(), body.scheduledAt(), now)) return completionConflict();
 
         GovernanceMeeting meeting = meetingRepository.save(new GovernanceMeeting(
                 "meeting_" + UUID.randomUUID(),
                 tenantId,
                 body.title().trim(),
                 setup.meetingType(),
-                body.scheduledAt() == null ? Instant.now() : body.scheduledAt(),
+                body.scheduledAt() == null ? now : body.scheduledAt(),
                 currentSession.user().getId(),
                 setup.chairMemberId(),
                 setup.status(),
@@ -104,6 +109,7 @@ class GovernanceController {
     }
 
     @PatchMapping("/{meetingId}")
+    @Transactional
     ResponseEntity<?> updateMeeting(
             @RequestHeader(name = "Authorization", required = false) String authorization,
             @PathVariable String meetingId,
@@ -115,20 +121,23 @@ class GovernanceController {
             return authService.permissionRequired("governance:manage");
         }
 
-        return meetingRepository.findById(meetingId)
+        return meetingRepository.lockById(meetingId)
                 .<ResponseEntity<?>>map(meeting -> {
                     if (!canAccess(currentSession, meeting.getTenantId())) return tenantAccessDenied();
                     if (branchScoped(currentSession, meeting.getTenantId())) return branchAccessDenied();
+                    if (meeting.minutesLocked()) return minutesConflict("Submitted and published meeting records cannot be edited.");
                     MeetingSetup setup = validateMeetingSetup(
                             meeting.getTenantId(),
                             body.meetingType(),
                             body.status(),
                             body.chairMemberId());
                     if (setup.error() != null) return setup.error();
+                    Instant scheduledAt = body.scheduledAt() == null ? meeting.getScheduledAt() : body.scheduledAt();
+                    if (!completionAllowed(setup.status(), scheduledAt, Instant.now())) return completionConflict();
                     meeting.update(
                             body.title().trim(),
                             setup.meetingType(),
-                            body.scheduledAt() == null ? meeting.getScheduledAt() : body.scheduledAt(),
+                            scheduledAt,
                             setup.chairMemberId(),
                             setup.status(),
                             body.minutes() == null ? "" : body.minutes().trim());
@@ -146,7 +155,106 @@ class GovernanceController {
                         .body(ApiErrorResponse.of(404, "MEETING_NOT_FOUND", "Governance meeting not found.")));
     }
 
+    @PatchMapping("/{meetingId}/attendance")
+    @Transactional
+    ResponseEntity<?> saveAttendance(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @PathVariable String meetingId,
+            @Valid @RequestBody AttendanceRequest body,
+            HttpServletRequest request) {
+        return updateMeetingRecord(authorization, meetingId, "governance:manage", request, (session, meeting) -> {
+            if (meeting.minutesLocked()) return minutesConflict("Attendance is locked while minutes are submitted or published.");
+            var entries = body.entries();
+            if (entries.values().stream().anyMatch(status -> status == null || !Set.of("present", "absent", "excused").contains(status))) {
+                return ResponseEntity.badRequest().body(ApiErrorResponse.of(400, "INVALID_ATTENDANCE", "Select a valid attendance status."));
+            }
+            var selected = memberRepository.findAllById(entries.keySet());
+            if (selected.size() != entries.size() || selected.stream().anyMatch(member -> !meeting.getTenantId().equals(member.getTenantId()))) {
+                return ResponseEntity.badRequest().body(ApiErrorResponse.of(400, "INVALID_ATTENDEE", "Select members from this SACCO."));
+            }
+            meeting.recordAttendance(entries);
+            return null;
+        }, "Updated meeting attendance");
+    }
+
+    @PostMapping("/{meetingId}/minutes/submit")
+    @Transactional
+    ResponseEntity<?> submitMinutes(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @PathVariable String meetingId,
+            HttpServletRequest request) {
+        return updateMeetingRecord(authorization, meetingId, "governance:manage", request, (session, meeting) -> {
+            if (!completionAllowed("completed", meeting.getScheduledAt(), Instant.now())) return completionConflict();
+            if (meeting.minutesLocked() || !"completed".equals(meeting.getStatus())
+                    || meeting.getMinutes() == null || meeting.getMinutes().isBlank()) {
+                return minutesConflict("Complete the meeting and record the minutes before submitting for review.");
+            }
+            meeting.submitMinutes(session.user().getId());
+            return null;
+        }, "Submitted meeting minutes");
+    }
+
+    @PostMapping("/{meetingId}/minutes/review")
+    @Transactional
+    ResponseEntity<?> reviewMinutes(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @PathVariable String meetingId,
+            @Valid @RequestBody ReviewMinutesRequest body,
+            HttpServletRequest request) {
+        return updateMeetingRecord(authorization, meetingId, "governance:view", request, (session, meeting) -> {
+            var user = session.user();
+            if (!authService.isChairperson(user) || user.getId().equals(meeting.getMinutesSubmittedBy())) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).body(ApiErrorResponse.of(
+                        403, "MINUTES_REVIEWER_REQUIRED", "The Chairperson must review minutes submitted by another official."));
+            }
+            if (!"submitted".equals(meeting.getMinutesState())) return minutesConflict("Only submitted minutes can be reviewed.");
+            if (body.publish() && !completionAllowed("completed", meeting.getScheduledAt(), Instant.now())) return completionConflict();
+            String note = body.note() == null ? "" : body.note().trim();
+            if (!body.publish() && note.isBlank()) {
+                return ResponseEntity.badRequest().body(ApiErrorResponse.of(400, "MINUTES_REVIEW_NOTE_REQUIRED", "Enter the changes required."));
+            }
+            meeting.reviewMinutes(user.getId(), body.publish(), note);
+            return null;
+        }, body.publish() ? "Approved and published meeting minutes" : "Returned meeting minutes for changes");
+    }
+
+    private ResponseEntity<?> updateMeetingRecord(String authorization, String meetingId, String permission,
+            HttpServletRequest request, java.util.function.BiFunction<AuthService.CurrentSession, GovernanceMeeting, ResponseEntity<?>> update,
+            String auditAction) {
+        var session = authService.currentSession(authorization);
+        if (session == null) return authService.authRequired();
+        if (!authService.hasPermission(session.user(), permission)) return authService.permissionRequired(permission);
+        var meeting = meetingRepository.lockById(meetingId).orElse(null);
+        if (meeting == null) return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(ApiErrorResponse.of(404, "MEETING_NOT_FOUND", "Governance meeting not found."));
+        if (!canAccess(session, meeting.getTenantId())) return tenantAccessDenied();
+        if (branchScoped(session, meeting.getTenantId())) return branchAccessDenied();
+        var error = update.apply(session, meeting);
+        if (error != null) return error;
+        auditService.record(meeting.getTenantId(), session.user(), auditAction,
+                "governance_meeting", meetingId, request.getRemoteAddr());
+        return ResponseEntity.ok(ApiResponse.of(meetingResponse(meeting)));
+    }
+
+    private ResponseEntity<ApiErrorResponse> minutesConflict(String message) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(409, "MINUTES_STATE_CONFLICT", message));
+    }
+
+    static boolean completionAllowed(String status, Instant scheduledAt, Instant now) {
+        return !"completed".equals(status) || (scheduledAt != null && !scheduledAt.isAfter(now));
+    }
+
+    private ResponseEntity<ApiErrorResponse> completionConflict() {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                409, "MEETING_NOT_DUE", "A meeting can be completed once its scheduled time has arrived."));
+    }
+
+    record AttendanceRequest(@jakarta.validation.constraints.NotNull Map<String, String> entries) {}
+    record ReviewMinutesRequest(@jakarta.validation.constraints.NotNull Boolean publish,
+            @jakarta.validation.constraints.Size(max = 2000) String note) {}
+
     @PostMapping("/{meetingId}/resolutions")
+    @Transactional
     ResponseEntity<?> createResolution(
             @RequestHeader(name = "Authorization", required = false) String authorization,
             @PathVariable String meetingId,
@@ -158,10 +266,13 @@ class GovernanceController {
             return authService.permissionRequired("governance:manage");
         }
 
-        return meetingRepository.findById(meetingId)
+        return meetingRepository.lockById(meetingId)
                 .<ResponseEntity<?>>map(meeting -> {
                     if (!canAccess(currentSession, meeting.getTenantId())) return tenantAccessDenied();
                     if (branchScoped(currentSession, meeting.getTenantId())) return branchAccessDenied();
+                    if ("published".equals(meeting.getMinutesState())) {
+                        return minutesConflict("Resolutions cannot be added after the Chairperson approves the minutes.");
+                    }
                     String status = body.status() == null || body.status().isBlank() ? "open" : body.status().trim();
                     if (!RESOLUTION_STATUSES.contains(status)) {
                         return ResponseEntity.badRequest()
@@ -202,6 +313,7 @@ class GovernanceController {
     }
 
     @PatchMapping("/{meetingId}/resolutions/{resolutionId}")
+    @Transactional
     ResponseEntity<?> updateResolution(
             @RequestHeader(name = "Authorization", required = false) String authorization,
             @PathVariable String meetingId,
@@ -220,11 +332,17 @@ class GovernanceController {
         }
         if (!canAccess(currentSession, meeting.getTenantId())) return tenantAccessDenied();
         if (branchScoped(currentSession, meeting.getTenantId())) return branchAccessDenied();
-        GovernanceResolution resolution = resolutionRepository.findById(resolutionId).orElse(null);
-        if (resolution == null || !meetingId.equals(resolution.getMeetingId())
-                || !meeting.getTenantId().equals(resolution.getTenantId())) {
+        GovernanceResolution resolution = resolutionRepository
+                .findByIdAndTenantIdAndMeetingId(resolutionId, meeting.getTenantId(), meetingId).orElse(null);
+        if (resolution == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
                     .body(ApiErrorResponse.of(404, "RESOLUTION_NOT_FOUND", "Governance resolution not found."));
+        }
+        String decision = body.decision() == null ? "" : body.decision().trim();
+        if (!resolution.getConfirmations().isEmpty() && (!resolution.getTitle().equals(body.title().trim())
+                || !Objects.equals(resolution.getDecision(), decision))) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409, "CONFIRMED_RESOLUTION", "Capture a new resolution to change a confirmed decision."));
         }
         String status = body.status() == null || body.status().isBlank() ? resolution.getStatus() : body.status().trim();
         if (!RESOLUTION_STATUSES.contains(status)) {
@@ -238,7 +356,7 @@ class GovernanceController {
         }
         resolution.update(
                 body.title().trim(),
-                body.decision() == null ? "" : body.decision().trim(),
+                decision,
                 ownerName,
                 body.ownerTitle() == null || body.ownerTitle().isBlank() ? "Responsible person" : body.ownerTitle().trim(),
                 body.dueDate(),
@@ -252,6 +370,49 @@ class GovernanceController {
                 "governance_resolution", saved.getId(), request.getRemoteAddr());
         return ResponseEntity.ok(ApiResponse.of(GovernanceResolutionResponse.from(saved)));
     }
+
+    @PostMapping("/{meetingId}/resolutions/{resolutionId}/confirm")
+    @Transactional
+    ResponseEntity<?> confirmResolution(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @PathVariable String meetingId,
+            @PathVariable String resolutionId,
+            @RequestBody ConfirmResolutionRequest body,
+            HttpServletRequest request) {
+        var session = authService.currentSession(authorization);
+        if (session == null) return authService.authRequired();
+        var user = session.user();
+        if (!authService.hasPermission(user, "governance:view") || !authService.canConfirmGovernanceResolution(user)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(ApiErrorResponse.of(
+                    403, "COMMITTEE_OFFICIAL_REQUIRED", "An eligible SACCO committee official must confirm the resolution."));
+        }
+        if (branchScoped(session, user.getTenantId())) return branchAccessDenied();
+        var resolution = resolutionRepository.findByIdAndTenantIdAndMeetingId(
+                resolutionId, user.getTenantId(), meetingId).orElse(null);
+        if (resolution == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiErrorResponse.of(
+                    404, "RESOLUTION_NOT_FOUND", "Governance resolution not found."));
+        }
+        if (user.getId().equals(resolution.getCreatedByUserId())) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(ApiErrorResponse.of(
+                    403, "INDEPENDENT_CONFIRMATION_REQUIRED", "Another committee official must confirm this resolution."));
+        }
+        if (resolution.getConfirmations().containsKey(user.getId())) {
+            return ResponseEntity.ok(ApiResponse.of(GovernanceResolutionResponse.from(resolution)));
+        }
+        if (resolution.getDecision() == null || resolution.getDecision().isBlank()
+                || !resolution.getUpdatedAt().equals(body.reviewedAt())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409, "RESOLUTION_REVIEW_REQUIRED", "Refresh and review the recorded decision before confirming."));
+        }
+        resolution.getConfirmations().put(user.getId(),
+                new GovernanceResolution.Confirmation(user.getFullName(), Instant.now()));
+        auditService.record(user.getTenantId(), user, "Confirmed governance resolution " + resolution.getTitle(),
+                "governance_resolution", resolution.getId(), request.getRemoteAddr());
+        return ResponseEntity.ok(ApiResponse.of(GovernanceResolutionResponse.from(resolution)));
+    }
+
+    record ConfirmResolutionRequest(Instant reviewedAt) {}
 
     private GovernanceMeetingResponse meetingResponse(GovernanceMeeting meeting) {
         return GovernanceMeetingResponse.from(meeting, resolutionRepository.findByMeetingIdOrderByCreatedAtDesc(meeting.getId()));

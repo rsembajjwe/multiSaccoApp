@@ -40,6 +40,7 @@ class MobileMoneyPaymentRulesTest {
         assertThat(MobileMoneyPaymentRules.terminalStatus("cancelled")).isTrue();
         assertThat(MobileMoneyPaymentRules.terminalStatus("posted")).isTrue();
         assertThat(MobileMoneyPaymentRules.terminalStatus("rejected")).isTrue();
+        assertThat(MobileMoneyPaymentRules.terminalStatus("reversed")).isTrue();
 
         assertThat(MobileMoneyPaymentRules.terminalStatus("pending")).isFalse();
         assertThat(MobileMoneyPaymentRules.terminalStatus(null)).isFalse();

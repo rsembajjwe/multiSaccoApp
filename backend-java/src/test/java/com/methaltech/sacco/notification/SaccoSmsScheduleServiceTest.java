@@ -108,11 +108,12 @@ class SaccoSmsScheduleServiceTest {
     @Test
     void cancellationRequiresTenantOwnershipAndPendingStatus() {
         SaccoSmsSchedule schedule = schedule("cancel_me");
-        when(repository.findById("missing")).thenReturn(Optional.empty());
+        when(repository.findByIdAndTenantId("missing", "tenant_one")).thenReturn(Optional.empty());
         assertThrows(IllegalArgumentException.class, () -> service.cancel("tenant_one", "missing"));
 
-        when(repository.findById("cancel_me")).thenReturn(Optional.of(schedule));
+        when(repository.findByIdAndTenantId("cancel_me", "tenant_two")).thenReturn(Optional.empty());
         assertThrows(IllegalArgumentException.class, () -> service.cancel("tenant_two", "cancel_me"));
+        when(repository.findByIdAndTenantId("cancel_me", "tenant_one")).thenReturn(Optional.of(schedule));
         when(repository.save(schedule)).thenReturn(schedule);
         assertEquals("cancelled", service.cancel("tenant_one", "cancel_me").getStatus());
         assertThrows(IllegalStateException.class, () -> service.cancel("tenant_one", "cancel_me"));

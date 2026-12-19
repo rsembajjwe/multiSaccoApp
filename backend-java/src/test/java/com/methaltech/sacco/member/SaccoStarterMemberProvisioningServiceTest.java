@@ -15,7 +15,7 @@ import org.junit.jupiter.api.Test;
 class SaccoStarterMemberProvisioningServiceTest {
 
     @Test
-    void provisionsFourVerifiedMembersAfterTheHighestMembershipNumber() {
+    void provisionsFourMembersWithoutKycVerificationAfterTheHighestMembershipNumber() {
         MemberRepository memberRepository = mock(MemberRepository.class);
         DefaultBranchProvisioningService branchService = mock(DefaultBranchProvisioningService.class);
         Branch branch = mock(Branch.class);
@@ -34,7 +34,7 @@ class SaccoStarterMemberProvisioningServiceTest {
 
         assertEquals(List.of("AZ-0008", "AZ-0009", "AZ-0010", "AZ-0011"),
                 created.stream().map(Member::getMembershipNo).toList());
-        assertTrue(created.stream().allMatch(member -> "pending_approval".equals(member.getStatus())));
+        assertTrue(created.stream().allMatch(member -> "active".equals(member.getStatus())));
         assertTrue(created.stream().allMatch(member -> "pending_verification".equals(member.getKycStatus())));
         assertTrue(created.stream().allMatch(member -> "branch_main".equals(member.getBranchId())));
     }

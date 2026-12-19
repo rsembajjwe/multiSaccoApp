@@ -2,6 +2,7 @@ package com.methaltech.sacco.finance;
 
 import com.methaltech.sacco.loan.Loan;
 import com.methaltech.sacco.loan.LoanRepository;
+import com.methaltech.sacco.loan.LoanRepaymentRules;
 import com.methaltech.sacco.member.Member;
 import com.methaltech.sacco.member.MemberFundBalanceService;
 import com.methaltech.sacco.member.MemberRepository;
@@ -114,7 +115,7 @@ public class SavingsTransferService {
         Loan loan = loanRepository.findById(loanId == null ? "" : loanId)
                 .filter(candidate -> tenantId.equals(candidate.getTenantId()))
                 .orElseThrow(() -> new SavingsTransferException(404, "LOAN_NOT_FOUND", "Loan was not found."));
-        loan.recordRepayment(amount.negate());
+        loan.restoreReversedRepayment(amount);
         loanRepository.save(loan);
     }
 
@@ -254,6 +255,18 @@ public class SavingsTransferService {
         Loan loan = loanRepository.findById(loanId == null ? "" : loanId)
                 .filter(candidate -> tenantId.equals(candidate.getTenantId()))
                 .orElseThrow(() -> new SavingsTransferException(404, "LOAN_NOT_FOUND", "Loan was not found in this SACCO."));
+        if (LoanRepaymentRules.exceedsOutstanding(amount, loan.getBalance())) {
+            throw new SavingsTransferException(
+                    409,
+                    "REPAYMENT_EXCEEDS_BALANCE",
+                    "Repayment amount cannot exceed the outstanding loan balance.");
+        }
+        if (LoanRepaymentRules.belowMinimum(amount, loan.getBalance())) {
+            throw new SavingsTransferException(
+                    400,
+                    "REPAYMENT_BELOW_MINIMUM",
+                    LoanRepaymentRules.minimumMessage(loan.getBalance()));
+        }
         loan.recordRepayment(amount);
         loanRepository.save(loan);
     }

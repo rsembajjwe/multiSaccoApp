@@ -41,6 +41,8 @@ class ProductSetupEnforcementFilter extends OncePerRequestFilter {
 
     private boolean isPostingPath(String path) {
         if (path == null) return false;
+        if (path.equals("/api/v1/financial-transactions/withdrawals/fees")
+                || path.equals("/api/v1/loans/default-charge")) return false;
         return path.startsWith("/api/v1/financial-transactions")
                 || path.startsWith("/api/v1/savings-transfers")
                 || path.startsWith("/api/v1/expenses")
@@ -63,7 +65,7 @@ class ProductSetupEnforcementFilter extends OncePerRequestFilter {
             response.getWriter().write(objectMapper.writeValueAsString(ApiErrorResponse.of(
                     409,
                     "FINANCIAL_PRODUCT_SETUP_REQUIRED",
-                    "The Chairperson must configure and confirm fund and loan products in Settings before financial posting.")));
+                    "The Chairperson must complete SACCO setup in the Staff Portal before financial posting.")));
             return;
         }
         filterChain.doFilter(request, response);

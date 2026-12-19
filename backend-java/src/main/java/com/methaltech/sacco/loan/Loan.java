@@ -499,9 +499,31 @@ public class Loan {
     }
 
     public void recordRepayment(BigDecimal amount) {
-        this.balance = this.balance.subtract(amount).max(BigDecimal.ZERO);
+        if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("Repayment amount must be greater than zero.");
+        }
+        if (amount.compareTo(getBalance()) > 0) {
+            throw new IllegalArgumentException("Repayment amount cannot exceed the outstanding loan balance.");
+        }
+        this.balance = getBalance().subtract(amount);
         this.status = this.balance.compareTo(BigDecimal.ZERO) == 0 ? "paid" : "active";
         this.stage = this.balance.compareTo(BigDecimal.ZERO) == 0 ? "Paid" : "Repayment";
+        this.updatedAt = Instant.now();
+    }
+
+    public void restoreReversedRepayment(BigDecimal amount) {
+        if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("Reversed repayment amount must be greater than zero.");
+        }
+        this.balance = getBalance().add(amount);
+        this.status = "active";
+        this.stage = "Repayment Reversed";
+        this.updatedAt = Instant.now();
+    }
+
+    public void restoreSecuredHold(BigDecimal amount) {
+        if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) return;
+        this.securedHoldAmount = getSecuredHoldAmount().add(amount);
         this.updatedAt = Instant.now();
     }
 

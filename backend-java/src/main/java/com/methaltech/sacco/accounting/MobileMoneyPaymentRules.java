@@ -6,7 +6,8 @@ final class MobileMoneyPaymentRules {
 
     private static final Set<String> CONTRIBUTION_PURPOSES = Set.of("savings_deposit", "share_purchase", "welfare_contribution");
     private static final Set<String> STAFF_CLOSURE_STATUSES = Set.of("failed", "expired", "cancelled");
-    private static final Set<String> TERMINAL_STATUSES = Set.of("failed", "expired", "cancelled", "posted", "rejected");
+    private static final Set<String> TERMINAL_STATUSES = Set.of(
+            "failed", "expired", "cancelled", "posted", "rejected", "reversed");
 
     private MobileMoneyPaymentRules() {
     }

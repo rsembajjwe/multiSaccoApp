@@ -73,9 +73,9 @@ jobs:
 
       - name: Run backend test suite and coverage gate
         working-directory: backend-java
-        # GitHub's runner already includes Maven. Using it avoids downloading the
-        # wrapper distribution before dependency resolution can even begin.
-        run: mvn -B -ntp test
+        run: |
+          chmod +x mvnw
+          ./mvnw -B -ntp test
 
       - name: Require PostgreSQL integration tests to execute
         shell: bash
@@ -143,9 +143,6 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      # The three Android builds resolve the same Gradle/Kotlin graph. Running them
-      # concurrently can trip Maven Central's per-runner HTTP 429 rate limit.
-      max-parallel: 1
       matrix:
         app: [member_app, staff_app, proprietor_app]
 
@@ -174,19 +171,7 @@ jobs:
 
       - name: Build Android APK
         working-directory: mobile/${{ matrix.app }}
-        run: |
-          max_attempts=4
-          for attempt in $(seq 1 "$max_attempts"); do
-            if flutter build apk --debug; then
-              exit 0
-            fi
-            if [ "$attempt" -lt "$max_attempts" ]; then
-              delay_seconds=$((30 * (2 ** (attempt - 1))))
-              echo "Android dependency/build attempt $attempt failed; retrying in ${delay_seconds} seconds."
-              sleep "$delay_seconds"
-            fi
-          done
-          exit 1
+        run: flutter build apk --debug
 
   staff-ios-build:
     name: Staff iOS compile
@@ -206,9 +191,6 @@ jobs:
       - name: Resolve dependencies
         working-directory: mobile/staff_app
         run: flutter pub get
-
-      - name: Remove checkout credentials before resolving public iOS packages
-        run: git config --local --unset-all http.https://github.com/.extraheader || true
 
       - name: Compile iOS without signing
         working-directory: mobile/staff_app

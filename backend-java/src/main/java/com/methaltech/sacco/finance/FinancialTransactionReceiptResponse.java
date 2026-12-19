@@ -21,6 +21,7 @@ record FinancialTransactionReceiptResponse(
         String channel,
         BigDecimal amount,
         String reference,
+        String externalReference,
         String narration,
         String postedByUserId,
         Instant postedAt,
@@ -34,7 +35,10 @@ record FinancialTransactionReceiptResponse(
             Member member,
             String formattedAmount,
             Instant issuedAt) {
-        String receiptNo = "RCT-" + transaction.getReference();
+        String receiptNo = ReceiptNumbers.fromReference(transaction.getReference());
+        String externalEvidence = transaction.getExternalPaymentReference() == null
+                ? ""
+                : "\nDeposit/provider reference: " + transaction.getExternalPaymentReference();
         String printableText = """
                 %s
                 Receipt: %s
@@ -42,7 +46,7 @@ record FinancialTransactionReceiptResponse(
                 Branch: %s
                 Transaction: %s via %s
                 Amount: %s
-                Reference: %s
+                Internal reference: %s%s
                 Posted at: %s
                 """.formatted(
                 tenant.name(),
@@ -54,6 +58,7 @@ record FinancialTransactionReceiptResponse(
                 transaction.getChannel(),
                 formattedAmount,
                 transaction.getReference(),
+                externalEvidence,
                 transaction.getPostedAt());
         return new FinancialTransactionReceiptResponse(
                 receiptNo,
@@ -70,6 +75,7 @@ record FinancialTransactionReceiptResponse(
                 transaction.getChannel(),
                 transaction.getAmount(),
                 transaction.getReference(),
+                transaction.getExternalPaymentReference(),
                 transaction.getNarration(),
                 transaction.getCheckerUserId(),
                 transaction.getPostedAt(),

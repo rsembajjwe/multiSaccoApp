@@ -30,7 +30,7 @@ Permanent tenant purge is a maintenance-only capability. It defaults to disabled
 
 For hosted staging preparation, use [Staging Environment and Secrets Guide](staging-environment.md) and start from `deploy\staging.env.example`. Real staging secrets must stay in the host secret store or an untracked `.env`.
 
-For the low-budget Hetzner CX22 deployment of `tereka.online`, use [Hetzner CX22 Deployment](hetzner-cx22-deployment.md). It runs PostgreSQL, the Java backend, and Caddy on one VPS, with Caddy serving the UI and proxying `/api/v1` to the backend over one HTTPS domain.
+For a single-host production deployment, follow the [first deployment runbook](../deploy/first-deploy.md), which specifies a CPX31 or CX32. Allow for the full stack, including ClamAV's 3 GB container limit during signature reloads. Caddy serves the UI and proxies `/api/v1` to the Java backend over HTTPS.
 
 Start PostgreSQL and the Java backend:
 

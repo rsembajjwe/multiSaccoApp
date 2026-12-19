@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import tools.jackson.databind.JsonNode;
@@ -38,6 +39,9 @@ class TenantDeleteControllerTest extends PostgresIntegrationTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     @Test
     void platformAdminCreatesConfirmsAndDeletesASacco() throws Exception {
@@ -201,11 +205,11 @@ class TenantDeleteControllerTest extends PostgresIntegrationTest {
         String tenantId = tenant.path("id").asString();
         String tenantCode = tenant.path("abbreviation").asString();
         String branchId = createBranch(token, tenantId);
-        String chair = createMember(token, tenantId, branchId, tenantCode + "-9001", "Chair Person");
-        String viceChair = createMember(token, tenantId, branchId, tenantCode + "-9002", "Vice Chair Person");
-        String secretary = createMember(token, tenantId, branchId, tenantCode + "-9003", "Secretary Person");
-        String treasurer = createMember(token, tenantId, branchId, tenantCode + "-9004", "Treasurer Person");
-        String replacementSecretary = createMember(token, tenantId, branchId, tenantCode + "-9005", "Replacement Secretary");
+        String chair = createMemberFixture(tenantId, branchId, tenantCode + "-9001", "Chair Person");
+        String viceChair = createMemberFixture(tenantId, branchId, tenantCode + "-9002", "Vice Chair Person");
+        String secretary = createMemberFixture(tenantId, branchId, tenantCode + "-9003", "Secretary Person");
+        String treasurer = createMemberFixture(tenantId, branchId, tenantCode + "-9004", "Treasurer Person");
+        String replacementSecretary = createMemberFixture(tenantId, branchId, tenantCode + "-9005", "Replacement Secretary");
 
         mockMvc.perform(patch("/api/v1/tenants/" + tenantId + "/status")
                         .header("Authorization", "Bearer " + token)
@@ -365,25 +369,25 @@ class TenantDeleteControllerTest extends PostgresIntegrationTest {
         return objectMapper.readTree(created.getResponse().getContentAsString()).path("data").path("id").asString();
     }
 
-    private String createMember(String token, String tenantId, String branchId, String membershipNo, String fullName) throws Exception {
-        MvcResult created = mockMvc.perform(post("/api/v1/members")
-                        .header("Authorization", "Bearer " + token)
-                        .contentType("application/json")
-                        .content("""
-                                {
-                                  "tenantId": "%s",
-                                  "branchId": "%s",
-                                  "membershipNo": "%s",
-                                  "fullName": "%s",
-                                  "memberType": "individual",
-                                  "phone": "+256700%s",
-                                  "email": "%s@example.local",
-                                  "password": "Member@12345"
-                                }
-                                """.formatted(tenantId, branchId, membershipNo, fullName, System.nanoTime(), membershipNo.toLowerCase())))
-                .andExpect(status().isCreated())
-                .andReturn();
-        return objectMapper.readTree(created.getResponse().getContentAsString()).path("data").path("id").asString();
+    private String createMemberFixture(String tenantId, String branchId, String membershipNo, String fullName) {
+        // This test exercises official assignment and activation, not member registration. Seed the
+        // pending candidates directly so the fixture does not bypass the production rule that only
+        // an assigned Secretary may use the member-registration API.
+        String id = "member_official_test_" + java.util.UUID.randomUUID();
+        long suffix = Math.floorMod(System.nanoTime(), 100_000_000L);
+        int inserted = jdbcTemplate.update("""
+                INSERT INTO members (
+                    id, tenant_id, branch_id, membership_no, full_name, member_type, phone, email,
+                    national_id, password_hash, password_salt, status, kyc_status, joining_date)
+                VALUES (?, ?, ?, ?, ?, 'individual', ?, ?, '', ?, ?,
+                        'pending_approval', 'pending_verification', CURRENT_DATE)
+                """,
+                id, tenantId, branchId, membershipNo, fullName,
+                "+2567%08d".formatted(suffix),
+                membershipNo.toLowerCase() + "-" + suffix + "@example.local",
+                "fixture-password-hash", "fixture-password-salt");
+        org.junit.jupiter.api.Assertions.assertEquals(1, inserted);
+        return id;
     }
 
     private JsonNode createThrowawaySacco(String token, String name) throws Exception {

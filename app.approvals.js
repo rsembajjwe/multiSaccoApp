@@ -322,7 +322,7 @@ function loanApprovalPanel(rows, canApprove) {
         ${rows.map((row) => `
           <div class="approval-item">
             <div class="approval-item-main">
-              <strong>${escapeHtml(row.applicationNo || row.id)}</strong>
+              <strong>${escapeHtml(loanApplicationCode(row))}</strong>
               <span>${escapeHtml(row.memberName || memberName(row.memberId) || "Member")} Â· ${escapeHtml(row.product || "Loan")} Â· ${money.format(row.amount || row.requestedAmount || 0)}</span>
               <small>${row.guarantors ? `${row.guarantors} accepted guarantor(s)` : "No accepted guarantor yet"}${row.dsr != null ? " Â· DSR " + row.dsr + "%" : ""} Â· ${escapeHtml(labelize(row.status || ""))}</small>
             </div>
@@ -361,7 +361,7 @@ async function decideApprovalLoan(id, action) {
       body: JSON.stringify({ status, reason: reason || "Approved in Tereka Online" })
     });
     await refreshAll();
-    state.selectedLoanMessage = `Loan ${loan.applicationNo || loan.id} ${status}.`;
+    state.selectedLoanMessage = `Loan ${loanApplicationCode(loan)} ${status}.`;
   } catch (error) {
     state.selectedLoanError = error.code === "GUARANTOR_REQUIRED"
       ? "This loan needs at least one accepted guarantor before it can be approved."
@@ -437,7 +437,7 @@ function transactionApprovalPanel(rows, canApprove) {
         ${rows.map((row) => `
           <div class="approval-item">
             <div class="approval-item-main">
-              <strong>${escapeHtml(row.reference || row.id)}</strong>
+              <strong>${escapeHtml(transactionDisplayReference(row.reference || row.id))}</strong>
               <span>${escapeHtml(row.memberName || memberName(row.memberId) || "Member")} Â· ${escapeHtml(labelize(row.type || ""))} Â· ${money.format(row.amount || 0)} Â· ${escapeHtml(labelize(row.channel || ""))}</span>
               <small>Captured by ${escapeHtml(userName(row.makerUserId) || "staff")}${row.createdAt ? " Â· " + formatDateTime(row.createdAt) : ""}</small>
             </div>
@@ -475,7 +475,7 @@ async function decideApprovalTransaction(id, action) {
       body: JSON.stringify({ status, reason: reason || "Approved in Tereka Online" })
     });
     await refreshAll();
-    state.selectedTransactionMessage = `Transaction ${transaction.reference} ${status}.`;
+    state.selectedTransactionMessage = `Transaction ${transactionDisplayReference(transaction.reference)} ${status}.`;
   } catch (error) {
     state.selectedTransactionError = error.code === "MAKER_CHECKER_REQUIRED"
       ? "You cannot approve a transaction you captured. Another officer must approve it."
@@ -502,7 +502,7 @@ function repaymentApprovalPanel(rows, canApprove) {
         ${rows.map((row) => `
           <div class="approval-item">
             <div class="approval-item-main">
-              <strong>${escapeHtml(row.reference || row.id)}</strong>
+              <strong>${escapeHtml(transactionDisplayReference(row.reference || row.id))}</strong>
               <span>${escapeHtml(row.memberName || memberName(row.memberId) || "Member")} Â· ${money.format(row.amount || 0)} Â· ${escapeHtml(labelize(row.channel || "mobile_money"))}</span>
               <small>Received${row.receivedAt ? " " + formatDateTime(row.receivedAt) : ""} Â· ${escapeHtml(labelize(row.status || "pending_approval"))}</small>
             </div>
@@ -540,7 +540,7 @@ async function decideApprovalRepayment(id, loanId, action) {
       body: JSON.stringify({ status, reason: reason || "Approved in Tereka Online" })
     });
     await refreshAll();
-    state.selectedRepaymentMessage = `Repayment ${repayment.reference} ${status === "posted" ? "approved" : "rejected"}.`;
+    state.selectedRepaymentMessage = `Repayment ${transactionDisplayReference(repayment.reference)} ${status === "posted" ? "approved" : "rejected"}.`;
   } catch (error) {
     state.selectedRepaymentError = error.code === "MAKER_CHECKER_REQUIRED"
       ? "You cannot approve a repayment you captured. Another officer must approve it."

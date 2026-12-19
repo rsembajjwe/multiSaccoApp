@@ -127,12 +127,15 @@ class NotificationServiceFundDepositTest {
         when(preferences.saccoChannelEnabled("tenant_1", "sms")).thenReturn(true);
         when(notifications.save(any(Notification.class))).thenAnswer(invocation -> invocation.getArgument(0));
         when(deliveries.save(any(NotificationDelivery.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(proprietorWallet.tryDebit(eq("tenant_platform"), org.mockito.ArgumentMatchers.anyInt(),
+                any(String.class), eq("Proprietor-funded SACCO subscription expiry notification")))
+                .thenReturn(true);
 
         service.notifySubscriptionExpiring("tenant_1", LocalDate.of(2026, 12, 31));
 
         assertTrue(sms.message.contains("Green Valley SACCO"));
         int credits = SmsMessageSegments.count(sms.message);
-        verify(proprietorWallet).debit(
+        verify(proprietorWallet).tryDebit(
                 eq("tenant_platform"), eq(credits), any(String.class),
                 eq("Proprietor-funded SACCO subscription expiry notification"));
         assertEquals(1, sms.sendCount);

@@ -6,6 +6,7 @@ import com.methaltech.sacco.api.PageParams;
 import com.methaltech.sacco.api.PagedResponse;
 import com.methaltech.sacco.accounting.AccountingPeriodService;
 import com.methaltech.sacco.accounting.MobileMoneyFinancialDecisionService;
+import com.methaltech.sacco.accounting.MobileMoneyPaymentRequestLifecycleService;
 import com.methaltech.sacco.branch.Branch;
 import com.methaltech.sacco.branch.BranchRepository;
 import com.methaltech.sacco.identity.AuditService;
@@ -15,6 +16,7 @@ import com.methaltech.sacco.loan.LoanRepository;
 import com.methaltech.sacco.loan.LoanGuaranteeLiabilityService;
 import com.methaltech.sacco.loan.LoanRepayment;
 import com.methaltech.sacco.loan.LoanRepaymentRepository;
+import com.methaltech.sacco.loan.LoanRepaymentRules;
 import com.methaltech.sacco.member.Member;
 import com.methaltech.sacco.member.MemberRepository;
 import com.methaltech.sacco.money.Money;
@@ -103,10 +105,14 @@ class FinancialTransactionController {
     private final NotificationService notificationService;
     private final SubscriptionAccessService subscriptionAccessService;
     private final MobileMoneyFinancialDecisionService mobileMoneyFinancialDecisionService;
+    private final MobileMoneyPaymentRequestLifecycleService mobileMoneyPaymentRequests;
     private final TreasuryCashPostingService treasuryCashPostingService;
     private final SavingsWithdrawalPolicyService savingsWithdrawalPolicyService;
     private final LoanGuaranteeLiabilityService loanGuaranteeLiabilityService;
     private final WithdrawalFeeService withdrawalFees;
+    private final SharePurchaseService sharePurchases;
+    private final AnnualDepositPolicyService annualDeposits;
+    private final SplitCashDepositService splitCashDeposits;
 
     FinancialTransactionController(
             FinancialTransactionRepository transactionRepository,
@@ -124,9 +130,12 @@ class FinancialTransactionController {
             NotificationService notificationService,
             SubscriptionAccessService subscriptionAccessService,
             MobileMoneyFinancialDecisionService mobileMoneyFinancialDecisionService,
+            MobileMoneyPaymentRequestLifecycleService mobileMoneyPaymentRequests,
             TreasuryCashPostingService treasuryCashPostingService,
             SavingsWithdrawalPolicyService savingsWithdrawalPolicyService,
-            LoanGuaranteeLiabilityService loanGuaranteeLiabilityService, WithdrawalFeeService withdrawalFees) {
+            LoanGuaranteeLiabilityService loanGuaranteeLiabilityService, WithdrawalFeeService withdrawalFees,
+            SharePurchaseService sharePurchases, AnnualDepositPolicyService annualDeposits,
+            SplitCashDepositService splitCashDeposits) {
         this.transactionRepository = transactionRepository;
         this.memberRepository = memberRepository;
         this.branchRepository = branchRepository;
@@ -142,8 +151,12 @@ class FinancialTransactionController {
         this.notificationService = notificationService;
         this.subscriptionAccessService = subscriptionAccessService;
         this.mobileMoneyFinancialDecisionService = mobileMoneyFinancialDecisionService;
+        this.mobileMoneyPaymentRequests = mobileMoneyPaymentRequests;
         this.treasuryCashPostingService = treasuryCashPostingService;
         this.savingsWithdrawalPolicyService = savingsWithdrawalPolicyService;
+        this.sharePurchases = sharePurchases;
+        this.annualDeposits = annualDeposits;
+        this.splitCashDeposits = splitCashDeposits;
         this.loanGuaranteeLiabilityService = loanGuaranteeLiabilityService;
         this.withdrawalFees = withdrawalFees;
     }
@@ -232,7 +245,9 @@ class FinancialTransactionController {
         if (searchTerm != null) {
             String needle = searchTerm.toLowerCase(Locale.ROOT);
             transactions = transactions.stream()
-                    .filter(transaction -> searchable(transaction.getReference(), transaction.getType(), transaction.getChannel(), transaction.getStatus(), transaction.getNarration(), transaction.getMemberId()).contains(needle))
+                    .filter(transaction -> searchable(transaction.getReference(), transaction.getExternalPaymentReference(),
+                            transaction.getType(), transaction.getChannel(), transaction.getStatus(),
+                            transaction.getNarration(), transaction.getMemberId()).contains(needle))
                     .toList();
         }
         if (contributionsOnly) {
@@ -258,11 +273,13 @@ class FinancialTransactionController {
         String tenantId = tenantScope(currentSession, body.tenantId());
         if (tenantId == null) return tenantAccessDenied();
 
-        boolean withdrawal = "withdrawal".equals(body.type().trim());
+        String type = body.type().trim();
+        boolean withdrawal = "withdrawal".equals(type);
         if (withdrawal && !authService.isTreasurer(currentSession.user())) {
             return withdrawalError(403, "TREASURER_REQUIRED", "Only the Treasurer can submit a withdrawal.");
         }
-        Member member = (withdrawal
+        boolean shares = "share_purchase".equals(financialProductSourceService.sourceTransactionType(tenantId, type));
+        Member member = (withdrawal || shares
                 ? memberRepository.lockWithdrawalMember(body.memberId().trim(), tenantId)
                 : memberRepository.findById(body.memberId().trim()))
                 .filter(candidate -> candidate.getTenantId().equals(tenantId))
@@ -287,7 +304,6 @@ class FinancialTransactionController {
                     .body(ApiErrorResponse.of(400, "INVALID_BRANCH", "Branch does not exist for this tenant."));
         }
 
-        String type = body.type().trim();
         if (!ALLOWED_TYPES.contains(type) && !isConfiguredFundContribution(tenantId, type)) {
             return ResponseEntity.badRequest()
                     .body(ApiErrorResponse.of(400, "INVALID_TRANSACTION_TYPE", "Unsupported transaction type."));
@@ -297,6 +313,22 @@ class FinancialTransactionController {
         if (!ALLOWED_CHANNELS.contains(channel)) {
             return ResponseEntity.badRequest()
                     .body(ApiErrorResponse.of(400, "INVALID_PAYMENT_CHANNEL", "Unsupported payment channel."));
+        }
+        String externalReference = body.externalReference() == null ? "" : body.externalReference().trim();
+        if (!withdrawal && "bank".equals(channel)) {
+            if (externalReference.isBlank()) {
+                return ResponseEntity.badRequest().body(ApiErrorResponse.of(
+                        400,
+                        "DEPOSIT_SLIP_REFERENCE_REQUIRED",
+                        "Enter the bank deposit-slip number or transaction reference."));
+            }
+            if (transactionRepository.existsByTenantIdAndChannelAndExternalPaymentReferenceIgnoreCase(
+                    tenantId, channel, externalReference)) {
+                return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                        409,
+                        "DUPLICATE_DEPOSIT_SLIP_REFERENCE",
+                        "That bank deposit-slip reference has already been recorded for this SACCO."));
+            }
         }
         ResponseEntity<?> memberAccess = memberPostingAccessCheck(member);
         if (memberAccess != null) return memberAccess;
@@ -332,7 +364,9 @@ class FinancialTransactionController {
                 reference,
                 body.narration() == null ? "" : body.narration().trim(),
                 currentSession.user().getId());
+        if (!externalReference.isBlank()) transaction.recordExternalPaymentReference(externalReference);
 
+        transaction.recordSharePurchaseDay(sharePurchases.reserve(tenantId, member.getId(), type, body.amount()));
         boolean cashTransaction = "cash".equals(channel);
         if (cashTransaction) {
             ResponseEntity<?> postingCheck = postTransaction(transaction, member, currentSession);
@@ -356,6 +390,521 @@ class FinancialTransactionController {
 
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(FinancialTransactionResponse.from(transaction)));
     }
+
+    @PostMapping("/share-deposits/quote")
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    ResponseEntity<?> quoteShareDeposit(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @Valid @RequestBody ShareDepositRequest body) {
+        var session = authService.currentSession(authorization);
+        if (session == null) return authService.authRequired();
+        if (!authService.isTreasurer(session.user()) || !authService.hasPermission(session.user(), "transactions:create")) {
+            return authService.treasurerRequired();
+        }
+        String tenantId = session.user().getTenantId();
+        var member = memberRepository.findByIdAndTenantId(body.memberId(), tenantId).orElse(null);
+        ResponseEntity<?> access = splitCashMemberAccess(session, member);
+        if (access != null) return access;
+        return ResponseEntity.ok(ApiResponse.of(
+                sharePurchases.quoteDeposit(tenantId, member.getId(), body.purpose(), body.amount())));
+    }
+
+    @PostMapping("/share-deposits")
+    @Transactional
+    ResponseEntity<?> postShareDeposit(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @Valid @RequestBody ShareDepositRequest body, HttpServletRequest request) {
+        var session = authService.currentSession(authorization);
+        if (session == null) return authService.authRequired();
+        if (!authService.isTreasurer(session.user()) || !authService.hasPermission(session.user(), "transactions:create")) {
+            return authService.treasurerRequired();
+        }
+        if (body.reference() == null || body.quoteToken() == null) return shareQuoteRequired();
+        String tenantId = session.user().getTenantId();
+        var member = memberRepository.lockWithdrawalMember(body.memberId(), tenantId).orElse(null);
+        ResponseEntity<?> access = splitCashMemberAccess(session, member);
+        if (access != null) return access;
+        var existing = sharePurchases.receipt(tenantId, body.reference(), member.getId(), body.purpose(),
+                body.amount(), "cash");
+        if (existing != null) return ResponseEntity.ok(ApiResponse.of(ShareDepositReceipt.from(existing)));
+
+        var quote = sharePurchases.quoteDeposit(tenantId, member.getId(), body.purpose(), body.amount());
+        if (!quote.quoteToken().equals(body.quoteToken())) return shareQuoteRequired();
+        var channelCheck = ensureCollectionChannelAllowed(tenantId, "cash");
+        if (channelCheck != null) return channelCheck;
+        if (periodService.isClosed(tenantId, Instant.now())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(409,
+                    "ACCOUNTING_PERIOD_CLOSED", "Cash cannot be received in a closed accounting period."));
+        }
+        if (!sharePurchases.reserveReceipt(tenantId, body.reference(), member.getId(), quote, "cash", null)) {
+            var concurrent = sharePurchases.receipt(tenantId, body.reference(), member.getId(), body.purpose(),
+                    body.amount(), "cash");
+            if (concurrent == null) {
+                return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(409,
+                        "SHARE_DEPOSIT_ALREADY_PROCESSING",
+                        "This share deposit is already being processed. Refresh before trying again."));
+            }
+            return ResponseEntity.ok(ApiResponse.of(ShareDepositReceipt.from(concurrent)));
+        }
+
+        for (int index = 0; index < quote.slots().size(); index++) {
+            var slot = quote.slots().get(index);
+            String reference = body.reference() + "-S" + (index + 1);
+            String transactionId = null;
+            if (slot.date().equals(quote.date())) {
+                var transaction = new FinancialTransaction("txn_" + UUID.randomUUID(), tenantId, member.getBranchId(),
+                        member.getId(), quote.purpose(), "cash", quote.unitPrice(), reference,
+                        "Funded share deposit · " + body.reference(), session.user().getId());
+                transaction.recordSharePurchaseSlot(slot.date(), 1);
+                ResponseEntity<?> result = postTransaction(transaction, member, session);
+                if (result != null) {
+                    TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+                    return result;
+                }
+                transactionRepository.save(transaction);
+                transactionId = transaction.getId();
+            }
+            sharePurchases.recordFundedSlot(tenantId, member.getId(), body.reference(), reference,
+                    session.user().getId(), quote, slot, transactionId, "cash", null);
+            treasuryCashPostingService.recordCollection(tenantId, member.getId(), quote.unitPrice(), reference,
+                    "Funded share for " + slot.date() + " · " + body.reference(),
+                    session.user(), request.getRemoteAddr());
+        }
+        auditService.record(tenantId, session.user(), "Posted funded share deposit " + body.reference(),
+                "share_deposit_receipt", body.reference(), request.getRemoteAddr());
+        var receipt = sharePurchases.receipt(tenantId, body.reference(), member.getId(), body.purpose(),
+                body.amount(), "cash");
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(ShareDepositReceipt.from(receipt)));
+    }
+
+    @GetMapping("/split-cash-deposits/options")
+    @Transactional(readOnly = true)
+    ResponseEntity<?> splitCashDepositOptions(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @RequestParam String memberId) {
+        var session = authService.currentSession(authorization);
+        if (session == null) return authService.authRequired();
+        if (!authService.isTreasurer(session.user()) || !authService.hasPermission(session.user(), "transactions:create")) {
+            return authService.treasurerRequired();
+        }
+        String tenantId = session.user().getTenantId();
+        var member = memberId == null || memberId.isBlank()
+                ? null
+                : memberRepository.findByIdAndTenantId(memberId.trim(), tenantId).orElse(null);
+        ResponseEntity<?> access = splitCashMemberAccess(session, member);
+        if (access != null) return access;
+        return ResponseEntity.ok(ApiResponse.of(splitCashDeposits.options(tenantId, member.getId())));
+    }
+
+    @GetMapping("/split-cash-deposits/receipts")
+    @Transactional(readOnly = true)
+    ResponseEntity<?> splitCashDepositReceipts(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @RequestParam String memberId) {
+        var session = authService.currentSession(authorization);
+        if (session == null) return authService.authRequired();
+        if (!authService.isTreasurer(session.user())
+                || !authService.hasPermission(session.user(), "transactions:view")) {
+            return authService.treasurerRequired();
+        }
+        String tenantId = session.user().getTenantId();
+        var member = memberId == null || memberId.isBlank()
+                ? null
+                : memberRepository.findByIdAndTenantId(memberId.trim(), tenantId).orElse(null);
+        ResponseEntity<?> access = splitCashMemberAccess(session, member);
+        if (access != null) return access;
+        return ResponseEntity.ok(ApiResponse.of(splitCashDeposits.receipts(tenantId, member.getId())));
+    }
+
+    @PostMapping("/split-cash-deposits/quote")
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    ResponseEntity<?> quoteSplitCashDeposit(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @Valid @RequestBody SplitCashDepositRequest body) {
+        var session = authService.currentSession(authorization);
+        if (session == null) return authService.authRequired();
+        if (!authService.isTreasurer(session.user()) || !authService.hasPermission(session.user(), "transactions:create")) {
+            return authService.treasurerRequired();
+        }
+        String tenantId = session.user().getTenantId();
+        var member = memberRepository.findByIdAndTenantId(body.memberId(), tenantId).orElse(null);
+        ResponseEntity<?> access = splitCashMemberAccess(session, member);
+        if (access != null) return access;
+        if (body.allocations() != null && !body.allocations().isEmpty()) {
+            return ResponseEntity.ok(ApiResponse.of(
+                    splitCashDeposits.quote(tenantId, member.getId(), body.amount(), body.allocations())));
+        }
+        return ResponseEntity.ok(ApiResponse.of(
+                annualDeposits.quote(tenantId, member.getId(), body.amount(), body.includeShareSelected())));
+    }
+
+    @PostMapping("/split-cash-deposits")
+    @Transactional
+    ResponseEntity<?> postSplitCashDeposit(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @Valid @RequestBody SplitCashDepositRequest body, HttpServletRequest request) {
+        var session = authService.currentSession(authorization);
+        if (session == null) return authService.authRequired();
+        if (!authService.isTreasurer(session.user()) || !authService.hasPermission(session.user(), "transactions:create")) {
+            return authService.treasurerRequired();
+        }
+        if (body.reference() == null || body.quoteToken() == null) return splitQuoteRequired();
+        String tenantId = session.user().getTenantId();
+        var member = memberRepository.lockWithdrawalMember(body.memberId(), tenantId).orElse(null);
+        ResponseEntity<?> access = splitCashMemberAccess(session, member);
+        if (access != null) return access;
+        if (body.allocations() != null && !body.allocations().isEmpty()) {
+            return postExplicitSplitCashDeposit(body, request, session, tenantId, member);
+        }
+        var receipt = new SplitCashReceipt(body.reference(), body.amount());
+        if (annualDeposits.receiptExists(
+                tenantId, body.reference(), member.getId(), body.amount(), body.includeShareSelected())) {
+            return ResponseEntity.ok(ApiResponse.of(receipt));
+        }
+        var quote = annualDeposits.quote(tenantId, member.getId(), body.amount(), body.includeShareSelected());
+        if (!quote.quoteToken().equals(body.quoteToken())) return splitQuoteRequired();
+        if (!quote.shareSlots().isEmpty()) {
+            var channelCheck = ensureCollectionChannelAllowed(tenantId, "cash");
+            if (channelCheck != null) return channelCheck;
+            if (periodService.isClosed(tenantId, Instant.now())) {
+                return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(409,
+                        "ACCOUNTING_PERIOD_CLOSED", "Cash cannot be received in a closed accounting period."));
+            }
+        }
+        if (!annualDeposits.reserveReceipt(
+                tenantId, body.reference(), member.getId(), body.amount(), body.includeShareSelected())) {
+            annualDeposits.receiptExists(
+                    tenantId, body.reference(), member.getId(), body.amount(), body.includeShareSelected());
+            return ResponseEntity.ok(ApiResponse.of(receipt));
+        }
+        var prepaidSlots = quote.shareSlots();
+        for (int i = 0; i < prepaidSlots.size(); i++) {
+            var slot = prepaidSlots.get(i);
+            String reference = body.reference() + "-S" + (i + 1);
+            String userId = session.user().getId();
+            String transactionId = null;
+            if (slot.date().equals(quote.date())) {
+                var transaction = new FinancialTransaction("txn_" + UUID.randomUUID(), tenantId, member.getBranchId(),
+                        member.getId(), quote.sharePurpose(), "cash", quote.sharePrice(), reference,
+                        "Prepaid shares · " + body.reference(), userId);
+                transaction.recordSharePurchaseSlot(slot.date(), slot.index());
+                var result = postTransaction(transaction, member, session);
+                if (result != null) {
+                    org.springframework.transaction.interceptor.TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+                    return result;
+                }
+                transactionRepository.save(transaction);
+                transactionId = transaction.getId();
+            }
+            annualDeposits.recordPrepaidSlot(tenantId, member.getId(), body.reference(), reference, userId, quote, slot, transactionId);
+            treasuryCashPostingService.recordCollection(tenantId, member.getId(), quote.sharePrice(), reference,
+                    "Prepaid share for " + slot.date() + " · " + body.reference(), session.user(), request.getRemoteAddr());
+        }
+        for (int i = 0; i < quote.allocations().size(); i++) {
+            var line = quote.allocations().get(i);
+            String reference = body.reference() + "-" + (i + 1);
+            var transaction = new FinancialTransaction("txn_" + UUID.randomUUID(), tenantId, member.getBranchId(),
+                    member.getId(), line.purpose(), "cash", line.amount(), reference,
+                    "Split cash deposit " + body.reference(), session.user().getId());
+            ResponseEntity<?> result = postTransaction(transaction, member, session);
+            if (result != null) {
+                org.springframework.transaction.interceptor.TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+                return result;
+            }
+            transactionRepository.save(transaction);
+            treasuryCashPostingService.recordCollection(tenantId, member.getId(), line.amount(), reference,
+                    line.name() + " - split cash deposit " + body.reference(), session.user(), request.getRemoteAddr());
+        }
+        auditService.record(tenantId, session.user(), "Posted split cash deposit " + body.reference(),
+                "split_cash_receipt", body.reference(), request.getRemoteAddr());
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(receipt));
+    }
+
+    @PostMapping("/split-cash-deposits/{reference}/reversal")
+    @Transactional
+    ResponseEntity<?> reverseSplitCashDeposit(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @PathVariable String reference,
+            @Valid @RequestBody ReverseTransactionRequest body,
+            HttpServletRequest request) {
+        var session = authService.currentSession(authorization);
+        if (session == null) return authService.authRequired();
+        if (!authService.isTreasurer(session.user())
+                || !authService.hasPermission(session.user(), "transactions:create")
+                || !authService.hasPermission(session.user(), "transactions:approve")) {
+            return authService.treasurerRequired();
+        }
+        if (!ReferenceNumbers.isSplitCashReference(reference)) {
+            return ResponseEntity.badRequest().body(ApiErrorResponse.of(
+                    400, "INVALID_SPLIT_CASH_REFERENCE", "Choose a valid split cash receipt."));
+        }
+
+        String tenantId = session.user().getTenantId();
+        var receipt = splitCashDeposits.lockReceipt(tenantId, reference);
+        if (receipt == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiErrorResponse.of(
+                    404, "SPLIT_CASH_RECEIPT_NOT_FOUND", "Split cash receipt not found for this SACCO."));
+        }
+        var member = memberRepository.lockWithdrawalMember(receipt.memberId(), tenantId).orElse(null);
+        ResponseEntity<?> access = splitCashMemberAccess(session, member);
+        if (access != null) return access;
+        if (receipt.reversedAt() != null) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409, "SPLIT_CASH_RECEIPT_ALREADY_REVERSED", "This split cash receipt has already been reversed."));
+        }
+        Instant reversedAt = Instant.now();
+        if (periodService.isClosed(tenantId, reversedAt)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409, "ACCOUNTING_PERIOD_CLOSED",
+                    "Accounting period " + periodService.periodKey(reversedAt) + " is closed."));
+        }
+
+        List<FinancialTransaction> transactions = transactionRepository.lockSplitReceiptTransactions(
+                tenantId, reference + "-");
+        List<SplitCashDepositService.ShareSlot> shareSlots = splitCashDeposits.lockShareSlots(tenantId, reference);
+        if (transactions.isEmpty() && shareSlots.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409, "SPLIT_CASH_REVERSAL_DATA_MISSING",
+                    "The allocations for this split cash receipt could not be verified."));
+        }
+
+        Set<String> transactionIds = transactions.stream().map(FinancialTransaction::getId).collect(java.util.stream.Collectors.toSet());
+        Set<String> postedShareTransactionIds = shareSlots.stream()
+                .map(SplitCashDepositService.ShareSlot::postedTransactionId)
+                .filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.toSet());
+        boolean missingPostedShare = shareSlots.stream()
+                .anyMatch(slot -> slot.postedTransactionId() != null
+                        && !transactionIds.contains(slot.postedTransactionId()));
+        boolean missingShareSlot = transactions.stream()
+                .anyMatch(transaction -> transaction.getReference().startsWith(reference + "-S")
+                        && !postedShareTransactionIds.contains(transaction.getId()));
+        BigDecimal verifiedAmount = transactions.stream()
+                .filter(transaction -> !postedShareTransactionIds.contains(transaction.getId()))
+                .map(FinancialTransaction::getAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .add(shareSlots.stream().map(SplitCashDepositService.ShareSlot::amount)
+                        .reduce(BigDecimal.ZERO, BigDecimal::add));
+        if (missingPostedShare || missingShareSlot || verifiedAmount.compareTo(receipt.amount()) != 0) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409, "SPLIT_CASH_REVERSAL_DATA_MISSING",
+                    "The linked allocations do not reconcile to the receipt total. No reversal was made."));
+        }
+
+        int reversedTransactions = 0;
+        for (FinancialTransaction transaction : transactions) {
+            if (transactionRepository.existsByOriginalTransactionId(transaction.getId())) continue;
+            ResponseEntity<?> result = reversePostedTransaction(
+                    transaction, body.reason(), session, request, true);
+            if (!result.getStatusCode().is2xxSuccessful()) {
+                TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+                return result;
+            }
+            reversedTransactions++;
+        }
+
+        int cancelledShareSlots = 0;
+        for (SplitCashDepositService.ShareSlot slot : shareSlots) {
+            if (slot.postedTransactionId() != null || slot.reversedAt() != null) continue;
+            if (!treasuryCashPostingService.recordCollectionReversal(
+                    tenantId,
+                    member.getId(),
+                    slot.transactionReference(),
+                    referenceWithSuffix(slot.transactionReference(), "-REV"),
+                    session.user(),
+                    request.getRemoteAddr())) {
+                TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+                return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                        409, "SPLIT_CASH_ENTRY_MISMATCH",
+                        "A scheduled share cash-book entry could not be matched. No reversal was made."));
+            }
+            cancelledShareSlots++;
+        }
+
+        String reason = body.reason().trim();
+        splitCashDeposits.markReversed(
+                tenantId, reference, session.user().getId(), reason, reversedAt);
+        auditService.record(
+                tenantId,
+                session.user(),
+                "Reversed split cash receipt " + reference,
+                "split_cash_receipt",
+                reference,
+                request.getRemoteAddr());
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(new SplitCashReversalReceipt(
+                reference,
+                ReceiptNumbers.fromReference(reference),
+                receipt.amount(),
+                reversedAt,
+                reversedTransactions,
+                cancelledShareSlots)));
+    }
+
+    private ResponseEntity<?> postExplicitSplitCashDeposit(
+            SplitCashDepositRequest body,
+            HttpServletRequest request,
+            AuthService.CurrentSession session,
+            String tenantId,
+            Member member) {
+        var receipt = new SplitCashReceipt(body.reference(), body.amount());
+        if (splitCashDeposits.receiptExists(
+                tenantId, body.reference(), member.getId(), body.amount(), body.quoteToken())) {
+            return ResponseEntity.ok(ApiResponse.of(receipt));
+        }
+
+        var quote = splitCashDeposits.quote(tenantId, member.getId(), body.amount(), body.allocations());
+        if (!quote.quoteToken().equals(body.quoteToken())) return splitQuoteRequired();
+        ResponseEntity<?> channelCheck = ensureCollectionChannelAllowed(tenantId, "cash");
+        if (channelCheck != null) return channelCheck;
+        if (periodService.isClosed(tenantId, Instant.now())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409, "ACCOUNTING_PERIOD_CLOSED", "Cash cannot be received in a closed accounting period."));
+        }
+        if (!splitCashDeposits.reserveReceipt(tenantId, body.reference(), member.getId(), quote)) {
+            splitCashDeposits.receiptExists(
+                    tenantId, body.reference(), member.getId(), body.amount(), body.quoteToken());
+            return ResponseEntity.ok(ApiResponse.of(receipt));
+        }
+
+        int allocationSequence = 0;
+        int shareSequence = 0;
+        String userId = session.user().getId();
+        for (SplitCashDepositService.Allocation allocation : quote.allocations()) {
+            allocationSequence++;
+            if ("shares".equals(allocation.category())) {
+                for (SplitCashDepositService.Slot slot : allocation.shareSlots()) {
+                    String reference = body.reference() + "-S" + (++shareSequence);
+                    String transactionId = null;
+                    if (slot.date().equals(SharePurchaseService.today())) {
+                        var transaction = new FinancialTransaction(
+                                "txn_" + UUID.randomUUID(),
+                                tenantId,
+                                member.getBranchId(),
+                                member.getId(),
+                                allocation.purpose(),
+                                "cash",
+                                allocation.unitPrice(),
+                                reference,
+                                allocation.name() + " · split cash deposit " + body.reference(),
+                                userId);
+                        transaction.recordSharePurchaseSlot(slot.date(), 1);
+                        ResponseEntity<?> result = postTransaction(transaction, member, session);
+                        if (result != null) {
+                            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+                            return result;
+                        }
+                        transactionRepository.save(transaction);
+                        transactionId = transaction.getId();
+                    }
+                    splitCashDeposits.recordShareSlot(
+                            tenantId,
+                            member.getId(),
+                            body.reference(),
+                            reference,
+                            userId,
+                            allocation,
+                            slot,
+                            transactionId);
+                    treasuryCashPostingService.recordCollection(
+                            tenantId,
+                            member.getId(),
+                            allocation.unitPrice(),
+                            reference,
+                            allocation.name() + " share for " + slot.date() + " · " + body.reference(),
+                            session.user(),
+                            request.getRemoteAddr());
+                }
+                continue;
+            }
+
+            String reference = body.reference() + "-A" + allocationSequence;
+            var transaction = new FinancialTransaction(
+                    "txn_" + UUID.randomUUID(),
+                    tenantId,
+                    member.getBranchId(),
+                    member.getId(),
+                    allocation.purpose(),
+                    "cash",
+                    allocation.amount(),
+                    reference,
+                    allocation.name() + " · split cash deposit " + body.reference(),
+                    userId);
+            ResponseEntity<?> result = "loan".equals(allocation.category())
+                    ? postTransaction(transaction, member, session, userId, allocation.loanId())
+                    : postTransaction(transaction, member, session);
+            if (result != null) {
+                TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+                return result;
+            }
+            transactionRepository.save(transaction);
+            treasuryCashPostingService.recordCollection(
+                    tenantId,
+                    member.getId(),
+                    allocation.amount(),
+                    reference,
+                    allocation.name() + " - split cash deposit " + body.reference(),
+                    session.user(),
+                    request.getRemoteAddr());
+        }
+        auditService.record(
+                tenantId,
+                session.user(),
+                "Posted explicit split cash deposit " + body.reference(),
+                "split_cash_receipt",
+                body.reference(),
+                request.getRemoteAddr());
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(receipt));
+    }
+
+    private ResponseEntity<?> splitCashMemberAccess(AuthService.CurrentSession session, Member member) {
+        if (member == null) return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(ApiErrorResponse.of(404, "MEMBER_NOT_FOUND", "Member not found for this SACCO."));
+        if (!canAccessBranch(session, member.getTenantId(), member.getBranchId())) return branchAccessDenied();
+        return memberPostingAccessCheck(member);
+    }
+
+    private static ResponseEntity<?> splitQuoteRequired() {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(409, "SPLIT_QUOTE_CHANGED",
+                "Preview the current allocation before posting this deposit."));
+    }
+
+    private static ResponseEntity<?> shareQuoteRequired() {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(409, "SHARE_QUOTE_CHANGED",
+                "Preview the current share dates before posting this deposit."));
+    }
+
+    record ShareDepositRequest(@NotBlank String memberId, @NotBlank @Size(max = 100) String purpose,
+            @NotNull @jakarta.validation.constraints.DecimalMin("0.01")
+            @jakarta.validation.constraints.Digits(integer = 16, fraction = 2) BigDecimal amount,
+            @jakarta.validation.constraints.Pattern(regexp = "SHARE-[A-F0-9]{16,32}") String reference,
+            @jakarta.validation.constraints.Pattern(regexp = "[a-f0-9]{64}") String quoteToken) {}
+    record ShareDepositReceipt(String reference, String receiptNo, BigDecimal amount, BigDecimal unitPrice, int shareUnits,
+            LocalDate firstPurchaseDay, LocalDate lastPurchaseDay) {
+        static ShareDepositReceipt from(SharePurchaseService.DepositReceipt receipt) {
+            return new ShareDepositReceipt(receipt.reference(), ReceiptNumbers.fromReference(receipt.reference()),
+                    receipt.amount(), receipt.unitPrice(),
+                    receipt.shareUnits(), receipt.firstPurchaseDay(), receipt.lastPurchaseDay());
+        }
+    }
+
+    record SplitCashDepositRequest(@NotBlank String memberId,
+            @NotNull @jakarta.validation.constraints.DecimalMin("0.01")
+            @jakarta.validation.constraints.Digits(integer = 16, fraction = 2) BigDecimal amount,
+            Boolean includeShare,
+            @Valid @Size(max = 100) List<SplitCashDepositService.AllocationRequest> allocations,
+            @jakarta.validation.constraints.Pattern(regexp = ReferenceNumbers.SPLIT_CASH_REFERENCE_PATTERN) String reference,
+            @jakarta.validation.constraints.Pattern(regexp = "[a-f0-9]{64}") String quoteToken) {
+        boolean includeShareSelected() {
+            return Boolean.TRUE.equals(includeShare);
+        }
+    }
+    record SplitCashReceipt(String reference, String receiptNo, BigDecimal amount) {
+        SplitCashReceipt(String reference, BigDecimal amount) {
+            this(reference, ReceiptNumbers.fromReference(reference), amount);
+        }
+    }
+    record SplitCashReversalReceipt(String reference, String receiptNo, BigDecimal amount, Instant reversedAt,
+            int reversedTransactions, int cancelledShareSlots) {}
 
     @GetMapping("/withdrawals/fees")
     ResponseEntity<?> withdrawalFeeSchedule(
@@ -553,9 +1102,15 @@ class FinancialTransactionController {
                 member.getBranchId(), member.getId(), "withdrawal", channel, amount, referenceForTenant(tenantId),
                 narration == null ? "" : narration.trim(), session.user().getId());
         transaction.recordWithdrawalAuthorization(form, quote.fee());
-        member.placeSavingsHold(quote.totalDebit());
+        ResponseEntity<?> postingCheck = postTransaction(transaction, member, session, null);
+        if (postingCheck != null) return postingCheck;
         transactionRepository.save(transaction);
-        auditService.record(tenantId, session.user(), "Submitted signed withdrawal " + transaction.getReference(),
+        if ("cash".equals(channel)) {
+            treasuryCashPostingService.recordMemberPayout(tenantId, member.getId(), amount,
+                    transaction.getReference(), "Member withdrawal - " + member.getFullName(),
+                    session.user(), request.getRemoteAddr());
+        }
+        auditService.record(tenantId, session.user(), "Posted signed withdrawal " + transaction.getReference(),
                 "financial_transaction", transaction.getId(), request.getRemoteAddr());
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(FinancialTransactionResponse.from(transaction)));
     }
@@ -865,8 +1420,11 @@ class FinancialTransactionController {
         if (currentSession == null) return authService.authRequired();
         ResponseEntity<?> postingAuthorization = postingAuthorization(currentSession);
         if (postingAuthorization != null) return postingAuthorization;
+        if (!authService.hasPermission(currentSession.user(), "transactions:approve")) {
+            return authService.permissionRequired("transactions:approve");
+        }
 
-        return transactionRepository.findById(transactionId)
+        return transactionRepository.lockDecision(transactionId)
                 .<ResponseEntity<?>>map(transaction -> reversePostedTransaction(transaction, body.reason(), currentSession, request))
                 .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
                         .body(ApiErrorResponse.of(404, "TRANSACTION_NOT_FOUND", "Financial transaction not found.")));
@@ -950,7 +1508,11 @@ class FinancialTransactionController {
         if (reserved) withdrawalMember.releaseSavingsHold(transaction.getTotalDebit());
 
         if ("posted".equals(status)) {
-            Member member = withdrawal ? withdrawalMember : memberRepository.findById(transaction.getMemberId()).orElse(null);
+            boolean shares = transaction.getSharePurchaseDay() != null || "share_purchase".equals(
+                    financialProductSourceService.sourceTransactionType(transaction.getTenantId(), transaction.getType()));
+            Member member = withdrawal ? withdrawalMember : (shares
+                    ? memberRepository.lockWithdrawalMember(transaction.getMemberId(), transaction.getTenantId())
+                    : memberRepository.findById(transaction.getMemberId())).orElse(null);
             if (member == null) {
                 return ResponseEntity.badRequest()
                         .body(ApiErrorResponse.of(400, "INVALID_MEMBER", "Member does not exist for this tenant."));
@@ -988,6 +1550,23 @@ class FinancialTransactionController {
             FinancialTransaction transaction,
             Member member,
             AuthService.CurrentSession currentSession) {
+        return postTransaction(transaction, member, currentSession, currentSession.user().getId());
+    }
+
+    private ResponseEntity<?> postTransaction(
+            FinancialTransaction transaction,
+            Member member,
+            AuthService.CurrentSession currentSession,
+            String checkerUserId) {
+        return postTransaction(transaction, member, currentSession, checkerUserId, null);
+    }
+
+    private ResponseEntity<?> postTransaction(
+            FinancialTransaction transaction,
+            Member member,
+            AuthService.CurrentSession currentSession,
+            String checkerUserId,
+            String targetLoanId) {
         ResponseEntity<?> memberAccess = memberPostingAccessCheck(member);
         if (memberAccess != null) return memberAccess;
         ResponseEntity<?> channelCheck = ensureCollectionChannelAllowed(transaction.getTenantId(), transaction.getChannel());
@@ -1013,26 +1592,44 @@ class FinancialTransactionController {
                             "This withdrawal exceeds savings available after loan collateral and guarantee liabilities."));
         }
         if ("loan_repayment".equals(transaction.getType())) {
-            BigDecimal loanBalance = repayableLoanBalance(transaction.getTenantId(), member.getId());
+            BigDecimal loanBalance = repayableLoanBalance(
+                    transaction.getTenantId(), member.getId(), targetLoanId);
             if (loanBalance.compareTo(BigDecimal.ZERO) <= 0) {
                 return ResponseEntity.status(HttpStatus.CONFLICT)
                         .body(ApiErrorResponse.of(409, "NO_REPAYABLE_LOAN", "This member has no active loan balance to repay."));
             }
-            if (transaction.getAmount().compareTo(loanBalance) > 0) {
+            if (LoanRepaymentRules.exceedsOutstanding(transaction.getAmount(), loanBalance)) {
                 return ResponseEntity.status(HttpStatus.CONFLICT)
                         .body(ApiErrorResponse.of(
                                 409,
                                 "LOAN_REPAYMENT_EXCEEDS_BALANCE",
                                 "Loan repayment cannot exceed the outstanding loan balance of " + formatMoney(transaction.getTenantId(), loanBalance) + "."));
             }
-            applyLoanRepayment(transaction, member.getId(), currentSession.user().getId());
+            if (LoanRepaymentRules.belowMinimum(transaction.getAmount(), loanBalance)) {
+                return ResponseEntity.badRequest().body(ApiErrorResponse.of(
+                        400,
+                        "REPAYMENT_BELOW_MINIMUM",
+                        LoanRepaymentRules.minimumMessage(loanBalance)));
+            }
+            ResponseEntity<?> allocationCheck = validateLoanRepaymentAllocations(
+                    transaction.getTenantId(), member.getId(), targetLoanId, transaction.getAmount());
+            if (allocationCheck != null) return allocationCheck;
+            // Loan-repayment rows retain the source transaction as immutable provenance. Flush the
+            // parent first so PostgreSQL can enforce that foreign key when the repayment rows are
+            // inserted later in this same transaction. Any subsequent failure still rolls back both.
+            transactionRepository.saveAndFlush(transaction);
+            applyLoanRepayment(transaction, member.getId(), currentSession.user().getId(), targetLoanId);
         }
         String sourceType = financialProductSourceService.sourceTransactionType(
                 transaction.getTenantId(), transaction.getType());
+        if ("share_purchase".equals(sourceType) && transaction.getSharePurchaseDay() == null) {
+            transaction.recordSharePurchaseDay(sharePurchases.reserve(transaction.getTenantId(), member.getId(),
+                    transaction.getType(), transaction.getAmount()));
+        }
         member.applyPostedTransaction(sourceType, transaction.getTotalDebit());
         memberRepository.save(member);
         memberFundBalanceService.applyPosted(transaction.getTenantId(), member.getId(), transaction.getType(), transaction.getTotalDebit());
-        transaction.post(currentSession.user().getId());
+        transaction.post(checkerUserId);
         if (isContributionType(transaction.getType())) {
             notificationService.notifyFundDepositPosted(
                     member,
@@ -1053,14 +1650,23 @@ class FinancialTransactionController {
     }
 
     private BigDecimal repayableLoanBalance(String tenantId, String memberId) {
-        return repayableLoans(tenantId, memberId).stream()
+        return repayableLoanBalance(tenantId, memberId, null);
+    }
+
+    private BigDecimal repayableLoanBalance(String tenantId, String memberId, String targetLoanId) {
+        return repayableLoans(tenantId, memberId, targetLoanId).stream()
                 .map(Loan::getBalance)
                 .map(balance -> balance == null ? BigDecimal.ZERO : balance)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
     private List<Loan> repayableLoans(String tenantId, String memberId) {
+        return repayableLoans(tenantId, memberId, null);
+    }
+
+    private List<Loan> repayableLoans(String tenantId, String memberId, String targetLoanId) {
         return loanRepository.findByTenantIdAndMemberIdOrderByCreatedAtAsc(tenantId, memberId).stream()
+                .filter(loan -> targetLoanId == null || targetLoanId.equals(loan.getId()))
                 .filter(loan -> !closedLoanStatus(loan))
                 .filter(loan -> loan.getBalance() != null && loan.getBalance().compareTo(BigDecimal.ZERO) > 0)
                 .toList();
@@ -1073,9 +1679,38 @@ class FinancialTransactionController {
                 .anyMatch(value -> status.contains(value) || stage.contains(value));
     }
 
+    private ResponseEntity<?> validateLoanRepaymentAllocations(
+            String tenantId,
+            String memberId,
+            String targetLoanId,
+            BigDecimal amount) {
+        BigDecimal remaining = amount;
+        for (Loan loan : repayableLoans(tenantId, memberId, targetLoanId)) {
+            if (remaining.signum() <= 0) break;
+            BigDecimal applied = remaining.min(loan.getBalance());
+            if (LoanRepaymentRules.belowMinimum(applied, loan.getBalance())) {
+                return ResponseEntity.badRequest().body(ApiErrorResponse.of(
+                        400,
+                        "REPAYMENT_BELOW_MINIMUM",
+                        LoanRepaymentRules.minimumMessage(loan.getBalance())));
+            }
+            remaining = remaining.subtract(applied);
+        }
+        return null;
+    }
+
     private void applyLoanRepayment(FinancialTransaction transaction, String memberId, String userId) {
+        applyLoanRepayment(transaction, memberId, userId, null);
+    }
+
+    private void applyLoanRepayment(
+            FinancialTransaction transaction,
+            String memberId,
+            String userId,
+            String targetLoanId) {
         BigDecimal remaining = transaction.getAmount();
-        List<Loan> loans = new ArrayList<>(repayableLoans(transaction.getTenantId(), memberId));
+        List<Loan> loans = new ArrayList<>(
+                repayableLoans(transaction.getTenantId(), memberId, targetLoanId));
         List<LoanRepayment> repayments = new ArrayList<>();
         int appliedLoans = 0;
         for (Loan loan : loans) {
@@ -1083,7 +1718,7 @@ class FinancialTransactionController {
             BigDecimal applied = remaining.min(loan.getBalance());
             loan.recordRepayment(applied);
             appliedLoans++;
-            repayments.add(LoanRepayment.imported(
+            LoanRepayment repayment = LoanRepayment.imported(
                     "repayment_" + UUID.randomUUID(),
                     transaction.getTenantId(),
                     loan.getId(),
@@ -1093,7 +1728,9 @@ class FinancialTransactionController {
                     loanRepaymentReference(transaction.getReference(), appliedLoans, remaining.subtract(applied).compareTo(BigDecimal.ZERO) > 0),
                     loanRepaymentNarration(transaction.getNarration()),
                     userId,
-                    Instant.now()));
+                    Instant.now());
+            repayment.linkSourceFinancialTransaction(transaction.getId());
+            repayments.add(repayment);
             remaining = remaining.subtract(applied);
         }
         loanRepository.saveAll(loans);
@@ -1147,7 +1784,25 @@ class FinancialTransactionController {
             String reason,
             AuthService.CurrentSession currentSession,
             HttpServletRequest request) {
+        return reversePostedTransaction(original, reason, currentSession, request, false);
+    }
+
+    private ResponseEntity<?> reversePostedTransaction(
+            FinancialTransaction original,
+            String reason,
+            AuthService.CurrentSession currentSession,
+            HttpServletRequest request,
+            boolean fullSplitReceiptReversal) {
         if (!canAccessTransaction(currentSession, original)) return transactionAccessDenied(currentSession, original);
+        String splitReceiptReference = splitCashDeposits.parentReceiptReference(
+                original.getTenantId(), original.getReference());
+        if (!fullSplitReceiptReversal && splitReceiptReference != null) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                    409,
+                    "SPLIT_CASH_REVERSAL_REQUIRED",
+                    "Reverse the full split cash receipt " + splitReceiptReference
+                            + " so every allocation is corrected together."));
+        }
         if (!"posted".equals(original.getStatus())) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiErrorResponse.of(409, "REVERSAL_NOT_AVAILABLE", "Only posted financial transactions can be reversed."));
@@ -1169,7 +1824,7 @@ class FinancialTransactionController {
                             "Accounting period " + periodService.periodKey(postingDate) + " is closed."));
         }
 
-        Member member = memberRepository.findById(original.getMemberId()).orElse(null);
+        Member member = memberRepository.lockWithdrawalMember(original.getMemberId(), original.getTenantId()).orElse(null);
         if (member == null) {
             return ResponseEntity.badRequest()
                     .body(ApiErrorResponse.of(400, "INVALID_MEMBER", "Member does not exist for this tenant."));
@@ -1184,18 +1839,35 @@ class FinancialTransactionController {
                     .body(ApiErrorResponse.of(409, "INSUFFICIENT_BALANCE_FOR_REVERSAL", "Member balance is too low to reverse this transaction."));
         }
 
-        member.applyReversal(sourceType, original.getTotalDebit());
-        memberRepository.save(member);
-        memberFundBalanceService.applyReversal(original.getTenantId(), member.getId(), original.getType(), original.getTotalDebit());
-        if ("loan_repayment".equals(original.getType())) {
-            reverseLoanRepayment(original, currentSession.user().getId());
-        }
-        FinancialTransaction reversal = transactionRepository.save(FinancialTransaction.reversalOf(
+        FinancialTransaction reversal = FinancialTransaction.reversalOf(
                 original,
                 "txn_" + UUID.randomUUID(),
                 original.getReference() + "-REV",
                 reason,
-                currentSession.user().getId()));
+                currentSession.user().getId());
+        if ("cash".equals(original.getChannel()) && !treasuryCashPostingService.recordTransactionReversal(
+                original, reversal, currentSession.user(), request.getRemoteAddr())) {
+            return withdrawalError(409, "CASH_ENTRY_MISSING_OR_AMBIGUOUS",
+                    "The original cash-book entry is missing or ambiguous. No reversal was posted.");
+        }
+        member.applyReversal(sourceType, original.getTotalDebit());
+        memberRepository.save(member);
+        memberFundBalanceService.applyReversal(original.getTenantId(), member.getId(), original.getType(), original.getTotalDebit());
+        // Reversal repayment rows point back to this financial reversal, so make the parent visible
+        // to the database before those child rows are inserted. The surrounding transaction remains
+        // atomic and rolls everything back together on failure.
+        transactionRepository.saveAndFlush(reversal);
+        if ("loan_repayment".equals(original.getType())) {
+            reverseLoanRepayment(original, reversal, currentSession.user().getId());
+        }
+        if ("mobile_money".equals(original.getChannel())) {
+            mobileMoneyPaymentRequests.markReversed(
+                    original.getTenantId(),
+                    original.getReference(),
+                    "financial transaction",
+                    original.getId(),
+                    reason);
+        }
         auditService.record(
                 reversal.getTenantId(),
                 currentSession.user(),
@@ -1206,7 +1878,10 @@ class FinancialTransactionController {
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(FinancialTransactionResponse.from(reversal)));
     }
 
-    private void reverseLoanRepayment(FinancialTransaction original, String userId) {
+    private void reverseLoanRepayment(
+            FinancialTransaction original,
+            FinancialTransaction reversal,
+            String userId) {
         String repaymentReferencePrefix = referenceWithSuffix(original.getReference(), "-LR");
         List<LoanRepayment> repayments = loanRepaymentRepository
                 .findByTenantIdAndReferenceStartingWithIgnoreCaseOrderByReceivedAtAsc(original.getTenantId(), repaymentReferencePrefix);
@@ -1215,21 +1890,19 @@ class FinancialTransactionController {
         List<Loan> updatedLoans = new ArrayList<>();
         List<LoanRepayment> reversalRepayments = new ArrayList<>();
         for (LoanRepayment repayment : repayments) {
+            if (repayment.isReversal()) continue;
             Loan loan = loanRepository.findById(repayment.getLoanId()).orElse(null);
             if (loan == null) continue;
-            loan.recordRepayment(repayment.getAmount().negate());
+            loan.restoreReversedRepayment(repayment.getAmount().abs());
             updatedLoans.add(loan);
-            reversalRepayments.add(LoanRepayment.imported(
+            LoanRepayment reversalRepayment = LoanRepayment.reversalOf(
+                    repayment,
                     "repayment_" + UUID.randomUUID(),
-                    original.getTenantId(),
-                    loan.getId(),
-                    repayment.getMemberId(),
-                    repayment.getAmount().negate(),
-                    original.getChannel(),
                     referenceWithSuffix(repayment.getReference(), "-REV"),
-                    loanRepaymentNarration("Reversal of " + original.getReference()),
-                    userId,
-                    Instant.now()));
+                    reversal.getReversalReason(),
+                    userId);
+            reversalRepayment.linkSourceFinancialTransaction(reversal.getId());
+            reversalRepayments.add(reversalRepayment);
         }
         loanRepository.saveAll(updatedLoans);
         loanRepaymentRepository.saveAll(reversalRepayments);
@@ -1508,8 +2181,7 @@ class FinancialTransactionController {
     }
 
     private ResponseEntity<?> postingAuthorization(AuthService.CurrentSession currentSession) {
-		if (!authService.isPlatform(currentSession.user())
-				&& !authService.canPostSaccoFunds(currentSession.user())) {
+        if (!authService.canPostSaccoFunds(currentSession.user())) {
             return authService.fundPostingOfficialRequired();
         }
         if (!authService.hasPermission(currentSession.user(), "transactions:create")) {
@@ -1597,10 +2269,18 @@ class FinancialTransactionController {
             @NotBlank String channel,
             @NotNull BigDecimal amount,
             String narration,
+            @Size(max = 120) String externalReference,
             String authorizationReference, BigDecimal expectedFee) {
         CreateTransactionRequest(String tenantId, String branchId, String memberId, String type,
                 String channel, BigDecimal amount, String narration) {
-            this(tenantId, branchId, memberId, type, channel, amount, narration, null, null);
+            this(tenantId, branchId, memberId, type, channel, amount, narration, null, null, null);
+        }
+
+        CreateTransactionRequest(String tenantId, String branchId, String memberId, String type,
+                String channel, BigDecimal amount, String narration,
+                String authorizationReference, BigDecimal expectedFee) {
+            this(tenantId, branchId, memberId, type, channel, amount, narration,
+                    null, authorizationReference, expectedFee);
         }
     }
 

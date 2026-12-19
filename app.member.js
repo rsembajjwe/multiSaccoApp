@@ -336,7 +336,7 @@ function memberStatementDetailPanel() {
   const amount = Number(line.credit || 0) || Number(line.debit || 0);
   const direction = Number(line.credit || 0) > 0 ? "Credit" : Number(line.debit || 0) > 0 ? "Debit" : "-";
   const rows = [
-    ["Reference", line.reference || "-"],
+    ["Reference", transactionDisplayReference(line.reference) || "-"],
     ["Description", line.description || "-"],
     ["Direction", direction],
     ["Amount", money.format(amount)],
@@ -352,7 +352,7 @@ function memberStatementDetailPanel() {
       <div class="panel-heading">
         <div>
           <h2>Transaction details</h2>
-          <p>Reference ${escapeHtml(String(line.reference || "-"))}</p>
+          <p>Reference ${escapeHtml(transactionDisplayReference(line.reference) || "-")}</p>
         </div>
         <button class="button ghost" type="button" data-action="close-statement-detail">Close</button>
       </div>
@@ -392,12 +392,10 @@ function memberLoansView(cycle = null) {
 function memberGuarantorRequestsPanel(cycle = null) {
   const requests = memberRowsInSelectedCycle(state.memberData.guarantorRequests || [], cycle, ["createdAt", "updatedAt"]);
   return `
-    ${state.memberGuarantorMessage ? `<div class="notice compact"><strong>${escapeHtml(state.memberGuarantorMessage)}</strong></div>` : ""}
-    ${state.memberGuarantorError ? `<div class="notice warning"><strong>Guarantor decision failed.</strong><span>${escapeHtml(state.memberGuarantorError)}</span></div>` : ""}
     <section class="panel">
-      <div class="panel-heading"><div><h2>Guarantee requests</h2><p>Accept or reject requests to guarantee another member's loan.</p></div><span class="status ${requests.some((request) => normal(request.status) === "pending") ? "pending" : "active"}">${requests.length} request(s)</span></div>
-      <div class="table-wrap"><table><thead><tr><th>Loan</th><th>Product</th><th>Requested</th><th>Guaranteed</th><th>Capacity</th><th>Status</th><th>Actions</th></tr></thead><tbody>
-        ${requests.map((request) => `<tr><td>${escapeHtml(request.applicationNo || request.loanId || "-")}</td><td>${escapeHtml(request.product || "Loan")}</td><td>${escapeHtml(money.format(request.requestedAmount || 0))}</td><td>${escapeHtml(money.format(request.guaranteedAmount || 0))}</td><td>${escapeHtml(request.capacity || "-")}</td><td>${escapeHtml(labelize(request.status || "pending"))}</td><td><div class="table-actions">${normal(request.status) === "pending" ? `<button class="table-action" type="button" data-row-id="${escapeHtml(request.id)}" data-member-guarantor-action="accepted">Accept</button><button class="table-action danger" type="button" data-row-id="${escapeHtml(request.id)}" data-member-guarantor-action="rejected">Reject</button>` : `<span class="status active">Decided</span>`}</div></td></tr>`).join("") || `<tr><td colspan="7"><div class="empty-state compact"><strong>No guarantee requests.</strong><span>Requests will appear here when another member selects you as guarantor.</span></div></td></tr>`}
+      <div class="panel-heading"><div><h2>Guarantee requests</h2><p>Guarantees are recorded from the signed loan form.</p></div><span class="status ${requests.some((request) => normal(request.status) === "pending") ? "pending" : "active"}">${requests.length} request(s)</span></div>
+      <div class="table-wrap"><table><thead><tr><th>Loan</th><th>Product</th><th>Requested</th><th>Guaranteed</th><th>Capacity</th><th>Status</th></tr></thead><tbody>
+        ${requests.map((request) => `<tr><td>${escapeHtml(loanApplicationCode({ id: request.loanId, applicationNo: request.applicationNo }))}</td><td>${escapeHtml(request.product || "Loan")}</td><td>${escapeHtml(money.format(request.requestedAmount || 0))}</td><td>${escapeHtml(money.format(request.guaranteedAmount || 0))}</td><td>${escapeHtml(request.capacity || "-")}</td><td>${escapeHtml(labelize(request.status || "pending"))}</td></tr>`).join("") || `<tr><td colspan="6"><div class="empty-state compact"><strong>No guarantee requests.</strong><span>Requests will appear here when another member selects you as guarantor.</span></div></td></tr>`}
       </tbody></table></div>
     </section>`;
 }

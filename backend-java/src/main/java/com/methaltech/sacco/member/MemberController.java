@@ -5,6 +5,8 @@ import com.methaltech.sacco.api.ApiResponse;
 import com.methaltech.sacco.api.PageParams;
 import com.methaltech.sacco.api.PagedResponse;
 import com.methaltech.sacco.loan.Loan;
+import com.methaltech.sacco.loan.LoanGuaranteeRegisterService;
+import com.methaltech.sacco.loan.LoanGuaranteeRegisterService.GuaranteeSummary;
 import com.methaltech.sacco.loan.LoanRepository;
 import com.methaltech.sacco.finance.FinancialTransaction;
 import com.methaltech.sacco.finance.FinancialTransactionRepository;
@@ -16,6 +18,8 @@ import com.methaltech.sacco.notification.NotificationService;
 import com.methaltech.sacco.security.PasswordHasher;
 import com.methaltech.sacco.tenant.SaccoSettingsService;
 import com.methaltech.sacco.finance.FinancialProductSourceService;
+import com.methaltech.sacco.finance.PrepaidSharePostingJob;
+import com.methaltech.sacco.finance.SharePurchaseService;
 import com.methaltech.sacco.tenant.TenantService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -97,6 +101,7 @@ class MemberController {
             "document",
             "kyc_status");
     private static final Set<String> ALLOWED_MEMBER_TYPES = Set.of("individual", "group", "institutional", "corporate");
+    private static final Set<String> ALLOWED_MEMBER_GENDERS = Set.of("male", "female", "other", "prefer_not_to_say");
     private static final Set<String> ALLOWED_KYC_STATUSES = Set.of(
             "not_verified",
             "pending_verification",
@@ -137,6 +142,7 @@ class MemberController {
     private static final Set<String> OPEN_LOAN_STATUSES = Set.of("active", "overdue");
 
     private final MemberRepository memberRepository;
+    private final MemberRegistrationAuthorizationService memberRegistrationAuthorization;
     private final MemberDocumentRepository memberDocumentRepository;
     private final MemberNextOfKinRepository memberNextOfKinRepository;
     private final GroupOfficialRepository groupOfficialRepository;
@@ -145,6 +151,7 @@ class MemberController {
     private final MemberFundBalanceRepository memberFundBalanceRepository;
     private final FinancialTransactionRepository financialTransactionRepository;
     private final LoanRepository loanRepository;
+    private final LoanGuaranteeRegisterService loanGuaranteeRegisterService;
     private final BranchLookup branchLookup;
     private final TenantService tenantService;
     private final AuthService authService;
@@ -155,9 +162,12 @@ class MemberController {
     private final MemberSubscriptionService memberSubscriptionService;
     private final SaccoSettingsService saccoSettingsService;
     private final FinancialProductSourceService financialProductSourceService;
+    private final SharePurchaseService sharePurchases;
+    private final PrepaidSharePostingJob prepaidSharePosting;
 
     MemberController(
             MemberRepository memberRepository,
+            MemberRegistrationAuthorizationService memberRegistrationAuthorization,
             MemberDocumentRepository memberDocumentRepository,
             MemberNextOfKinRepository memberNextOfKinRepository,
             GroupOfficialRepository groupOfficialRepository,
@@ -166,6 +176,7 @@ class MemberController {
             MemberFundBalanceRepository memberFundBalanceRepository,
             FinancialTransactionRepository financialTransactionRepository,
             LoanRepository loanRepository,
+            LoanGuaranteeRegisterService loanGuaranteeRegisterService,
             BranchLookup branchLookup,
             TenantService tenantService,
             AuthService authService,
@@ -175,8 +186,11 @@ class MemberController {
             DocumentStorageService documentStorageService,
             MemberSubscriptionService memberSubscriptionService,
             SaccoSettingsService saccoSettingsService,
-            FinancialProductSourceService financialProductSourceService) {
+            FinancialProductSourceService financialProductSourceService,
+            SharePurchaseService sharePurchases,
+            PrepaidSharePostingJob prepaidSharePosting) {
         this.memberRepository = memberRepository;
+        this.memberRegistrationAuthorization = memberRegistrationAuthorization;
         this.memberDocumentRepository = memberDocumentRepository;
         this.memberNextOfKinRepository = memberNextOfKinRepository;
         this.groupOfficialRepository = groupOfficialRepository;
@@ -185,6 +199,7 @@ class MemberController {
         this.memberFundBalanceRepository = memberFundBalanceRepository;
         this.financialTransactionRepository = financialTransactionRepository;
         this.loanRepository = loanRepository;
+        this.loanGuaranteeRegisterService = loanGuaranteeRegisterService;
         this.branchLookup = branchLookup;
         this.tenantService = tenantService;
         this.authService = authService;
@@ -195,6 +210,8 @@ class MemberController {
         this.memberSubscriptionService = memberSubscriptionService;
         this.saccoSettingsService = saccoSettingsService;
         this.financialProductSourceService = financialProductSourceService;
+        this.sharePurchases = sharePurchases;
+        this.prepaidSharePosting = prepaidSharePosting;
     }
 
     @GetMapping
@@ -239,7 +256,7 @@ class MemberController {
                                     ? memberRepository.findByTenantId(tenantId, pageable)
                                     : memberRepository.searchByTenantId(tenantId, searchTerm, pageable)));
             return ResponseEntity.ok(PagedResponse.of(
-                    toSummaries(result.getContent(), showFinancials),
+                    toSummaries(result.getContent(), showFinancials, branchScope),
                     result.getNumber(), result.getSize(), result.getTotalElements(), result.getTotalPages()));
         }
 
@@ -255,7 +272,7 @@ class MemberController {
                     .toList();
         }
 
-        return ResponseEntity.ok(ApiResponse.of(toSummaries(members, showFinancials)));
+        return ResponseEntity.ok(ApiResponse.of(toSummaries(members, showFinancials, branchScope)));
     }
 
     /**
@@ -272,7 +289,10 @@ class MemberController {
         if (currentSession == null) return authService.authRequired();
         String tenantId = tenantScope(currentSession, requestedTenantId);
         if (tenantId == null) return tenantAccessDenied();
-        List<MemberNameView> memberNames = activeOnly
+        List<String> scopedBranches = branchScope(currentSession, tenantId);
+        List<MemberNameView> memberNames = !scopedBranches.isEmpty()
+                ? memberRepository.findNamesByTenantAndBranches(tenantId, scopedBranches, activeOnly)
+                : activeOnly
                 ? memberRepository.findActiveNamesByTenantId(tenantId)
                 : memberRepository.findNamesByTenantId(tenantId);
         List<MemberNameResponse> names = memberNames.stream()
@@ -304,9 +324,12 @@ class MemberController {
     record SmsRecipientCountResponse(long count) {
     }
 
-    // Member summaries, adding each member outstanding loan balance and aggregate status in one query.
+    // Member summaries add outstanding loan balances and guarantee exposure using batched queries.
     // Financial figures are withheld unless the viewer holds finance-source:view.
-    private List<MemberResponse> toSummaries(List<Member> members, boolean financialsVisible) {
+    private List<MemberResponse> toSummaries(
+            List<Member> members,
+            boolean financialsVisible,
+            List<String> visibleBranchIds) {
         if (members.isEmpty()) return List.of();
         if (!financialsVisible) {
             return members.stream().map(MemberResponse::fromSummary).toList();
@@ -324,12 +347,15 @@ class MemberController {
                     loan.getStatus(),
                     (current, candidate) -> "overdue".equals(candidate) ? candidate : current);
         }
+        Map<String, GuaranteeSummary> guaranteeSummaries =
+                loanGuaranteeRegisterService.summarize(members, visibleBranchIds);
         return members.stream()
                 .map(member -> MemberResponse.fromSummary(
                         member,
                         loanBalances.getOrDefault(member.getId(), BigDecimal.ZERO),
                         loanStatuses.getOrDefault(member.getId(), "none"),
-                        true))
+                        true,
+                        guaranteeSummaries.getOrDefault(member.getId(), GuaranteeSummary.empty())))
                 .toList();
     }
 
@@ -413,8 +439,8 @@ class MemberController {
             HttpServletRequest request) {
         AuthService.CurrentSession currentSession = authService.currentSession(authorization);
         if (currentSession == null) return authService.authRequired();
-        if (!authService.isPlatform(currentSession.user()) && !authService.hasPermission(currentSession.user(), "members:create")) {
-            return authService.permissionRequired("members:create");
+        if (!memberRegistrationAuthorization.canRegisterMembers(currentSession.user())) {
+            return memberRegistrationSecretaryRequired();
         }
 
         String tenantId = tenantScope(currentSession, body.tenantId());
@@ -637,8 +663,8 @@ class MemberController {
             HttpServletRequest request) {
         AuthService.CurrentSession currentSession = authService.currentSession(authorization);
         if (currentSession == null) return authService.authRequired();
-        if (!authService.isPlatform(currentSession.user()) && !authService.hasPermission(currentSession.user(), "members:create")) {
-            return authService.permissionRequired("members:create");
+        if (!memberRegistrationAuthorization.canRegisterMembers(currentSession.user())) {
+            return memberRegistrationSecretaryRequired();
         }
 
         String tenantId = tenantScope(currentSession, body.tenantId());
@@ -656,6 +682,11 @@ class MemberController {
         if (!ALLOWED_MEMBER_TYPES.contains(memberType)) {
             return ResponseEntity.badRequest()
                     .body(ApiErrorResponse.of(400, "INVALID_MEMBER_TYPE", "Unsupported member type."));
+        }
+        String gender = normalizedOrDefault(body.gender(), "");
+        if (!gender.isEmpty() && !ALLOWED_MEMBER_GENDERS.contains(gender)) {
+            return ResponseEntity.badRequest()
+                    .body(ApiErrorResponse.of(400, "INVALID_MEMBER_GENDER", "Gender must be male, female, other, or prefer not to say."));
         }
 
         String nationalId = blankToDefault(body.nationalId());
@@ -687,6 +718,7 @@ class MemberController {
                 "pending_approval",
                 "pending_verification",
                 body.joiningDate() == null ? LocalDate.now() : body.joiningDate());
+        member.updateGender(gender.isEmpty() ? null : gender);
         member.recordCreatedBy(currentSession.user().getId());
         member = memberRepository.save(member);
         memberSubscriptionService.ensureMandatorySubscription(member);
@@ -750,6 +782,11 @@ class MemberController {
                         return ResponseEntity.badRequest()
                                 .body(ApiErrorResponse.of(400, "INVALID_MEMBER_TYPE", "Unsupported member type."));
                     }
+                    String gender = normalizedOrDefault(body.gender(), "");
+                    if (!gender.isEmpty() && !ALLOWED_MEMBER_GENDERS.contains(gender)) {
+                        return ResponseEntity.badRequest()
+                                .body(ApiErrorResponse.of(400, "INVALID_MEMBER_GENDER", "Gender must be male, female, other, or prefer not to say."));
+                    }
 
                     String status = normalizedOrDefault(body.status(), member.getStatus());
                     if (!ALLOWED_MEMBER_STATUSES.contains(status)) {
@@ -784,9 +821,10 @@ class MemberController {
                                         "Change KYC status with the separate KYC review action so evidence and approval are checked."));
                     }
 
-                    String phone = body.phone().trim();
-                    if (memberRepository.existsByTenantIdAndIdNotAndPhoneIgnoreCase(
-                            member.getTenantId(), member.getId(), phone)) {
+                    var phone = com.methaltech.sacco.security.PhoneNumberNormalizer.normalizeUgandan(body.phone());
+                    var phoneVariants = com.methaltech.sacco.security.PhoneNumberNormalizer.loginVariants(phone);
+                    if (memberRepository.existsByTenantIdAndIdNotAndPhoneIn(
+                            member.getTenantId(), member.getId(), phoneVariants)) {
                         return ResponseEntity.status(HttpStatus.CONFLICT)
                                 .body(ApiErrorResponse.of(409, "MEMBER_PHONE_EXISTS", "Another member already uses that phone number."));
                     }
@@ -810,6 +848,7 @@ class MemberController {
                             branchId,
                             body.fullName().trim(),
                             memberType,
+                            gender.isEmpty() ? null : gender,
                             phone,
                             email,
                             blankToDefault(body.address()),
@@ -969,6 +1008,54 @@ class MemberController {
     }
 
     record ActivationCredentialsResponse(String memberId, String membershipNo, String status, String channel, boolean sent) {
+    }
+
+    @GetMapping("/{memberId}/fund-balances")
+    ResponseEntity<?> getMemberFundBalances(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @PathVariable String memberId) {
+        AuthService.CurrentSession session = authService.currentSession(authorization);
+        if (session == null) return authService.authRequired();
+        if (!authService.hasPermission(session.user(), "transactions:view")) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(ApiErrorResponse.of(403, "PERMISSION_DENIED", "Member financial audit access is required."));
+        }
+        return memberRepository.findById(memberId).<ResponseEntity<?>>map(member -> {
+            if (!canAccessMember(session, member)) return memberAccessDenied(session, member);
+            var products = financialProductSourceService.fundProducts(member.getTenantId());
+            var balances = memberFundBalanceRepository.findByMemberIdOrderByFundCodeAsc(memberId).stream()
+                    .filter(balance -> member.getTenantId().equals(balance.getTenantId()))
+                    .map(balance -> {
+                        String code = balance.getFundCode();
+                        var product = products.get(code);
+                        return new AuditFundBalance(code, fundSource(code, product),
+                                product == null ? code : product.name(), balance.getBalance());
+                    }).toList();
+            return ResponseEntity.ok(ApiResponse.of(balances));
+        }).orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(ApiErrorResponse.of(404, "MEMBER_NOT_FOUND", "Member not found.")));
+    }
+
+    record AuditFundBalance(String fundCode, String fundSource, String fundName, BigDecimal balance) {}
+
+    @GetMapping("/{memberId}/share-register")
+    ResponseEntity<?> getMemberShareRegister(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @PathVariable String memberId,
+            @RequestParam(required = false) String month) {
+        AuthService.CurrentSession session = authService.currentSession(authorization);
+        if (session == null) return authService.authRequired();
+        if (authService.isPlatform(session.user()) || !authService.hasPermission(session.user(), "transactions:view")) {
+            return authService.permissionRequired("transactions:view");
+        }
+        return memberRepository.findByIdAndTenantId(memberId, session.user().getTenantId())
+                .<ResponseEntity<?>>map(member -> {
+                    if (!canAccessMember(session, member)) return memberAccessDenied(session, member);
+                    prepaidSharePosting.catchUpMember(member.getTenantId(), member.getId());
+                    return ResponseEntity.ok(ApiResponse.of(sharePurchases.register(member, SharePurchaseService.registerPeriod(month))));
+                })
+                .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
+                        .body(ApiErrorResponse.of(404, "MEMBER_NOT_FOUND", "Member not found.")));
     }
 
     @GetMapping("/{memberId}/statement")
@@ -1927,6 +2014,14 @@ class MemberController {
                 .body(ApiErrorResponse.of(403, "TENANT_ACCESS_DENIED", "Cannot access members for another tenant."));
     }
 
+    private ResponseEntity<ApiErrorResponse> memberRegistrationSecretaryRequired() {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .body(ApiErrorResponse.of(
+                        403,
+                        "MEMBER_REGISTRATION_SECRETARY_REQUIRED",
+                        "Only the currently assigned Secretary can register members."));
+    }
+
     private ResponseEntity<ApiErrorResponse> memberAccessDenied(AuthService.CurrentSession currentSession, Member member) {
         return canAccess(currentSession, member.getTenantId()) ? branchAccessDenied() : tenantAccessDenied();
     }
@@ -2408,6 +2503,7 @@ class MemberController {
             String membershipNo,
             @NotBlank String fullName,
             String memberType,
+            String gender,
             @NotBlank String phone,
             String email,
             String address,
@@ -2421,6 +2517,7 @@ class MemberController {
             @NotBlank String branchId,
             @NotBlank String fullName,
             String memberType,
+            String gender,
             @NotBlank String phone,
             String email,
             String address,

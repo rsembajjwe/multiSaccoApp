@@ -4,6 +4,7 @@ import com.methaltech.sacco.api.ApiErrorResponse;
 import com.methaltech.sacco.api.ApiResponse;
 import com.methaltech.sacco.identity.AuditService;
 import com.methaltech.sacco.identity.AuthService;
+import com.methaltech.sacco.member.MemberRepository;
 import com.methaltech.sacco.money.Money;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -37,14 +38,17 @@ import org.springframework.web.bind.annotation.RestController;
 class TreasuryCashController {
 
     private final TreasuryCashEntryRepository repository;
+    private final MemberRepository memberRepository;
     private final AuthService authService;
     private final AuditService auditService;
 
     TreasuryCashController(
             TreasuryCashEntryRepository repository,
+            MemberRepository memberRepository,
             AuthService authService,
             AuditService auditService) {
         this.repository = repository;
+        this.memberRepository = memberRepository;
         this.authService = authService;
         this.auditService = auditService;
     }
@@ -70,7 +74,11 @@ class TreasuryCashController {
         body.put("cashOnHand", Money.normalize(cashIn.subtract(cashOut)));
         body.put("totalIn", Money.normalize(cashIn));
         body.put("totalOut", Money.normalize(cashOut));
-        body.put("entries", entries.stream().map(TreasuryCashEntryResponse::from).toList());
+        Map<String, String> memberNames = memberNames(tenantId, entries);
+        body.put("entries", entries.stream()
+                .map(entry -> TreasuryCashEntryResponse.from(entry,
+                        entry.getMemberId() == null ? null : memberNames.get(entry.getMemberId())))
+                .toList());
         return ResponseEntity.ok(ApiResponse.of(body));
     }
 
@@ -120,8 +128,10 @@ class TreasuryCashController {
                 "treasury_cash_entry",
                 entry.getId(),
                 request.getRemoteAddr());
+        Map<String, String> memberNames = memberNames(tenantId, List.of(entry));
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(ApiResponse.of(TreasuryCashEntryResponse.from(entry)));
+                .body(ApiResponse.of(TreasuryCashEntryResponse.from(entry,
+                        entry.getMemberId() == null ? null : memberNames.get(entry.getMemberId()))));
     }
 
     private static BigDecimal sum(List<TreasuryCashEntry> entries, String direction) {
@@ -129,6 +139,22 @@ class TreasuryCashController {
                 .filter(e -> direction.equals(e.getDirection()))
                 .map(TreasuryCashEntry::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    private Map<String, String> memberNames(String tenantId, List<TreasuryCashEntry> entries) {
+        List<String> memberIds = entries.stream()
+                .map(TreasuryCashEntry::getMemberId)
+                .filter(id -> id != null && !id.isBlank())
+                .distinct()
+                .toList();
+        if (memberIds.isEmpty()) return Map.of();
+        Map<String, String> names = new java.util.HashMap<>();
+        memberRepository.findNamesByTenantIdAndIds(tenantId, memberIds).forEach(member -> {
+            if (member.getId() != null && member.getFullName() != null && !member.getFullName().isBlank()) {
+                names.put(member.getId(), member.getFullName());
+            }
+        });
+        return names;
     }
 
     private String tenantScope(AuthService.CurrentSession cs, String requestedTenantId) {

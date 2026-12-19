@@ -32,7 +32,7 @@ public class MemberGovernanceService {
                         meeting.getMeetingType(),
                         meeting.getScheduledAt(),
                         meeting.getStatus(),
-                        meeting.getMinutes() == null ? "" : meeting.getMinutes()))
+                        meeting.memberVisibleMinutes() == null ? "" : meeting.memberVisibleMinutes()))
                 .toList();
     }
 

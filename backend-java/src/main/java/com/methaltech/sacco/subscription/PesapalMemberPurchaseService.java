@@ -46,6 +46,7 @@ class PesapalMemberPurchaseService {
     PurchaseResponse create(Member beneficiary, String tenantId, PurchaseRequest request,
             String key, String purchaserType, String purchaserId,
             String payerName, String payerEmail, String payerPhone) {
+        String checkoutPhone = com.methaltech.sacco.security.PhoneNumberNormalizer.checkoutPhone(request.phone(), payerPhone);
         if (key == null || key.isBlank() || key.length() > 160) {
             throw new IllegalArgumentException("A valid Idempotency-Key is required.");
         }
@@ -90,7 +91,7 @@ class PesapalMemberPurchaseService {
         try {
             var submitted = gateway.submitOrder(new PesapalGatewayClient.SubmitOrder(
                     reference, amount, "UGX", PesapalPaymentNarration.description(saccoId, memberId, purpose(type, smsCount)),
-                    payerEmail, payerPhone, "UG", names[0], names[1]));
+                    payerEmail, checkoutPhone, "UG", names[0], names[1]));
             order.submitted(submitted.orderTrackingId(), submitted.redirectUrl());
             return response(orders.save(order));
         } catch (RuntimeException exception) {
@@ -166,7 +167,12 @@ class PesapalMemberPurchaseService {
     }
 
     record PurchaseRequest(String purchaseType, Integer smsCount, String beneficiaryMembershipNo,
-            String beneficiaryMemberId, String tenantId) {}
+            String beneficiaryMemberId, String tenantId, String phone) {
+        PurchaseRequest(String purchaseType, Integer smsCount, String beneficiaryMembershipNo,
+                String beneficiaryMemberId, String tenantId) {
+            this(purchaseType, smsCount, beneficiaryMembershipNo, beneficiaryMemberId, tenantId, null);
+        }
+    }
     record PurchaseResponse(String id, String purchaseType, String tenantId, String beneficiaryMemberId,
             Integer smsCount, BigDecimal amount, String currency, String merchantReference,
             String redirectUrl, String status, String statusMessage, Instant createdAt, Instant completedAt) {}

@@ -401,6 +401,12 @@ class SubscriptionController {
                 : body.externalReference().trim();
         SubscriptionPayment existing = paymentRepository.findByExternalReferenceIgnoreCase(externalReference).orElse(null);
         if (existing != null) {
+            if (!subscription.getId().equals(existing.getSubscriptionId())
+                    || !subscription.getTenantId().equals(existing.getTenantId())
+                    || amount.compareTo(existing.getAmount()) != 0 || !channel.equals(existing.getChannel())) {
+                return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.of(
+                        409, "SUBSCRIPTION_PAYMENT_REFERENCE_EXISTS", "That receipt reference belongs to a different payment."));
+            }
             return ResponseEntity.ok(ApiResponse.of(new SubscriptionPaymentResult(
                     SubscriptionResponse.from(subscription),
                     SubscriptionPaymentResponse.from(existing),

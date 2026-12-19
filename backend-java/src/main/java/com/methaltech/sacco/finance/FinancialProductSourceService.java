@@ -45,7 +45,7 @@ public class FinancialProductSourceService {
 
     public record ContributionOption(String purpose, String name, String category) {}
 
-    private static String contributionPurpose(String ledgerCode) {
+    static String contributionPurpose(String ledgerCode) {
         return switch (ledgerCode) {
             case "savings" -> "savings_deposit";
             case "shares" -> "share_purchase";

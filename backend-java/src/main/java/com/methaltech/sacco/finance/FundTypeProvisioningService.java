@@ -6,7 +6,8 @@ import org.springframework.stereotype.Service;
 
 /**
  * Seeds the three built-in fund sources (Savings, Shares, Welfare) for a newly created SACCO, so the
- * fund-source registry is populated from day one. A default product is also created under each source.
+ * fund-source registry is populated from day one. A default product is also created under each source,
+ * together with one General Loan product. Additional products remain optional SACCO configuration.
  * Public so tenant onboarding (a different package) can trigger provisioning while the entity and
  * repository stay package-private. Idempotent: existing funds for the tenant are left untouched.
  */
@@ -30,6 +31,7 @@ public class FundTypeProvisioningService {
         seedProduct(tenantId, "savings", "SAVINGS", "savings", "Ordinary Savings", createdByUserId);
         seedProduct(tenantId, "shares", "SHARES", "shares", "Ordinary Shares", createdByUserId);
         seedProduct(tenantId, "welfare", "WELFARE", "welfare", "General Welfare", createdByUserId);
+        seedProduct(tenantId, "loan", "GENERAL_LOAN", "general_loan", "General Loan", createdByUserId);
     }
 
     private void seed(String tenantId, String code, String name, int displayOrder, String createdByUserId) {

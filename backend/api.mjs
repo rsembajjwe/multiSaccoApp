@@ -115,6 +115,13 @@ export async function handleApi(request, response, url) {
       if (method === "POST" && path === "/member-auth/mobile-complaints") return createMemberMobileComplaint(request, response, memberAuth, correlationId);
       if (method === "GET" && path === "/member-auth/complaints") return listMemberComplaints(response, memberAuth);
       if (method === "GET" && path === "/member-auth/notifications") return listMemberNotifications(response, memberAuth);
+      if (method === "GET" && path === "/member-auth/governance-meetings") {
+        const meetings = db.governanceMeetings
+          .filter((meeting) => meeting.tenantId === memberAuth.member.tenantId && ["agm", "general"].includes(meeting.meetingType))
+          .sort((left, right) => right.scheduledAt.localeCompare(left.scheduledAt))
+          .map(({ id, title, meetingType, scheduledAt, status, minutes }) => ({ id, title, meetingType, scheduledAt, status, minutes: minutes || "" }));
+        return sendData(response, meetings);
+      }
       if (method === "GET" && path === "/member-auth/guarantor-requests") return listMemberGuarantorRequests(response, memberAuth);
       if (method === "PATCH" && path.startsWith("/member-auth/guarantor-requests/") && path.endsWith("/status")) {
         return updateMemberGuarantorRequest(request, response, memberAuth, path.split("/")[3], correlationId);
@@ -123,6 +130,7 @@ export async function handleApi(request, response, url) {
         removeMemberSession(memberAuth.token);
         return sendData(response, { loggedOut: true });
       }
+      return sendError(response, 404, "NOT_FOUND", "This Member endpoint is unavailable in the local demo API.", correlationId);
     }
 
     const auth = requireAuth(request, response, correlationId);
@@ -4125,22 +4133,11 @@ function publicLoan(loan) {
 }
 
 function loanApplicationCode(loan) {
-  const tenant = db.tenants.find((item) => item.id === loan?.tenantId) || {};
-  const saccoCode = String(tenant.abbreviation || tenant.code || "SACCO")
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, "")
-    .slice(0, 10) || "SACCO";
-  const date = String(loan?.createdAt || loan?.submittedAt || loan?.receivedAt || loan?.updatedAt || new Date().toISOString()).slice(0, 10).replace(/-/g, "");
-  const uniqueSource = String(loan?.id || "");
-  const digits = uniqueSource.replace(/\D/g, "");
-  const suffix = (digits || hashLoanCode(uniqueSource)).slice(-4).padStart(4, "0");
-  return `${saccoCode}-${date || "00000000"}-${suffix}`;
-}
-
-function hashLoanCode(value) {
-  let hash = 0;
-  for (const char of String(value || "loan")) hash = ((hash * 31) + char.charCodeAt(0)) % 10000;
-  return String(hash).padStart(4, "0");
+  const supplied = String(loan?.applicationNo || "").trim();
+  if (supplied) return supplied;
+  const source = String(loan?.id || "").replace(/^loan[_-]?/i, "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (!source) return "LN-UNKNOWN";
+  return `LN-${source.length <= 10 ? source : `${source.slice(0, 5)}${source.slice(-5)}`}`;
 }
 
 async function createLoan(request, response, auth, correlationId) {

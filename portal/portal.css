@@ -145,6 +145,7 @@ body:not(.portal-sign-in) .topbar .button.ghost { color: white; background: #064
 .workspace-heading > div { min-width: 0; overflow-wrap: anywhere; }
 .workspace-heading .button { flex-shrink: 0; }
 .metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin: 16px 0 22px; }
+.metric-grid.treasurer-overview-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
 .metric-card { min-width: 0; padding: clamp(12px, 2vw, 20px); background: white; border: 1px solid #dce5f4; border-radius: 16px; overflow-wrap: anywhere; }
 .metric-balance { background: #e1ebfc; border: 1px solid #cdddf7; box-shadow: inset 0 0 0 2px white; }
 .metric-balance strong { color: #003dd9; }
@@ -166,6 +167,113 @@ body:not(.portal-sign-in) .topbar .button.ghost { color: white; background: #064
 .detail-row span { color: var(--muted); }
 .detail-row strong { text-align: right; }
 .detail-row > * { min-width: 0; }
+.staff-member-row { align-items: center; }
+.staff-member-identity { flex: 0 1 190px; }
+.staff-member-account { flex: 1 1 420px; min-width: 0; }
+.staff-member-account h3 { margin: 0 0 6px; color: var(--muted); font-size: .82rem; text-transform: uppercase; letter-spacing: .04em; }
+.staff-member-account-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; margin: 0; }
+.staff-member-account-grid > div { min-width: 0; border: 1px solid var(--line); border-radius: 9px; background: #f8faf9; overflow: hidden; }
+.staff-member-account-grid > div > :not(.staff-member-fund-card) { display: block; padding-inline: 8px; }
+.staff-member-account-grid > div > .staff-member-fund-label { padding-top: 8px; color: var(--muted); font-size: .78rem; }
+.staff-member-account-grid > div > strong { padding-block: 3px 8px; overflow-wrap: anywhere; }
+.staff-member-fund-card { width: 100%; min-height: 78px; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 8px; border: 0; background: transparent; color: var(--text); text-align: left; }
+.staff-member-fund-card span { color: var(--muted); font-size: .78rem; }
+.staff-member-fund-card strong { overflow-wrap: anywhere; }
+.staff-member-fund-card small { margin-top: auto; color: var(--blue); font-size: .72rem; font-weight: 750; }
+.staff-member-fund-card:hover { background: var(--blue-soft); }
+.staff-member-fund-card:focus-visible { outline: 3px solid var(--blue); outline-offset: -3px; }
+.member-audit-loan-list { display: grid; gap: 9px; }
+.member-audit-loan { padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: #f8faf9; }
+.member-audit-loan-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 5px 12px; }
+.member-audit-loan .detail-row { padding-block: 8px; }
+.staff-member-guarantees { margin-top: 9px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--blue-soft); }
+.staff-member-guarantee-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.staff-member-guarantee-heading h4 { margin: 0; font-size: .9rem; }
+.staff-member-guarantee-totals { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; margin: 8px 0; }
+.staff-member-guarantee-totals div { min-width: 0; padding: 8px; border-radius: 8px; background: var(--surface); }
+.staff-member-guarantee-totals dt, .staff-member-guarantee dl dt { color: var(--muted); font-size: .76rem; }
+.staff-member-guarantee-totals dd, .staff-member-guarantee dl dd { margin: 3px 0 0; font-weight: 800; overflow-wrap: anywhere; }
+.staff-member-guarantee-list { display: grid; gap: 7px; }
+.staff-member-guarantee { min-width: 0; padding: 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
+.staff-member-guarantee > div:first-child { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
+.staff-member-guarantee small { color: var(--muted); overflow-wrap: anywhere; }
+.staff-member-guarantee dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 8px 0 5px; }
+.staff-member-guarantee dl div { min-width: 0; }
+.staff-member-actions { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; }
+.staff-member-actions > strong { text-align: left; }
+.member-register-controls { display: grid; grid-template-columns: minmax(220px, 2fr) repeat(3, minmax(125px, 1fr)) auto; gap: 10px; align-items: end; margin: 18px 0 12px; }
+.member-register-controls label { min-width: 0; }
+.member-register-controls :is(input, select, .button) { min-height: 42px; }
+.member-register-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 18px; margin-bottom: 6px; padding: 10px 12px; border-radius: 10px; background: #f3f6fa; color: var(--muted); }
+.member-register-summary strong { color: var(--text); }
+.member-register-pager { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px 18px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.member-register-page-buttons { display: flex; flex-wrap: wrap; gap: 7px; }
+.member-page-jump { display: flex; align-items: end; gap: 7px; }
+.member-page-jump label { width: 110px; }
+.member-page-jump input { min-height: 38px; padding: 8px 10px; }
+.loan-portfolio-metrics { margin-top: 0; }
+.loan-register-card { min-width: 0; }
+.loan-register-controls { display: grid; grid-template-columns: minmax(180px, 2fr) repeat(4, minmax(120px, 1fr)) auto; gap: 10px; align-items: end; margin: 18px 0 12px; }
+.loan-register-controls label { min-width: 0; }
+.loan-register-controls :is(input, select, .button) { min-height: 42px; }
+.loan-register-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 18px; margin-bottom: 8px; padding: 10px 12px; border-radius: 10px; background: var(--blue-soft); color: var(--muted); }
+.loan-register-summary strong { color: var(--text); }
+.active-loan-table { min-width: 980px; }
+.active-loan-table :is(th, td) { vertical-align: top; white-space: normal; }
+.active-loan-table th:nth-child(n+2):nth-child(-n+5),
+.active-loan-table td:nth-child(n+2):nth-child(-n+5) { font-variant-numeric: tabular-nums; }
+.active-loan-table td > strong, .loan-member-cell, .active-loan-table td > small { display: block; }
+.loan-member-cell { min-width: 145px; }
+.loan-member-cell small, .active-loan-table td > small { margin-top: 4px; color: var(--muted); line-height: 1.35; }
+.active-loan-table progress { display: block; width: min(100%, 120px); height: 6px; margin-top: 7px; accent-color: var(--blue); }
+.loan-arrears { color: var(--warning) !important; font-weight: 700; }
+.loan-register-details { min-width: 72px; }
+.loan-register-details > summary { min-height: 38px; cursor: pointer; color: var(--blue); font-weight: 800; }
+.loan-register-details .detail-list { min-width: 260px; padding-top: 4px; }
+.loan-register-details .detail-row { gap: 12px; padding-block: 8px; }
+.loan-register-details dd { overflow-wrap: anywhere; white-space: normal; }
+.loan-register-pager { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px 18px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.loan-register-page-buttons { display: flex; flex-wrap: wrap; gap: 7px; }
+.loan-page-jump { display: flex; align-items: end; gap: 7px; }
+.loan-page-jump label { width: 110px; }
+.loan-page-jump input { min-height: 38px; padding: 8px 10px; }
+@media (max-width: 980px) {
+  :is(.member-register-controls, .loan-register-controls) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  :is(.member-register-controls, .loan-register-controls) .button { width: 100%; }
+}
+@media (max-width: 720px) {
+  .staff-member-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 11px; }
+  .staff-member-identity { width: 100%; }
+  .staff-member-account-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .staff-member-guarantee dl { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .staff-member-actions { justify-content: flex-start; }
+  .member-register-pager { align-items: stretch; }
+  .member-register-page-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  .member-register-page-buttons .button { width: 100%; }
+  .member-page-jump { width: 100%; }
+  .member-page-jump label { flex: 1 1 auto; width: auto; }
+  .loan-register-pager { align-items: stretch; }
+  .loan-register-page-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  .loan-register-page-buttons .button { width: 100%; }
+  .loan-page-jump { width: 100%; }
+  .loan-page-jump label { flex: 1 1 auto; width: auto; }
+  .loan-register-card .table-wrap { overflow: visible; }
+  .active-loan-table { display: block; min-width: 0; }
+  .active-loan-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+  .active-loan-table :is(tbody, tr, td) { display: block; width: 100%; }
+  .active-loan-table tr { margin: 12px 0; border: 1px solid var(--line); border-radius: 12px; padding: 4px 12px; background: var(--surface); }
+  .active-loan-table td { display: grid; grid-template-columns: minmax(105px, .8fr) minmax(0, 1.2fr); gap: 10px; align-items: start; padding: 10px 0; }
+  .active-loan-table td::before { content: attr(data-label); color: var(--muted); font-size: .78rem; font-weight: 800; }
+  .active-loan-table td:first-child { display: block; padding-block: 13px; }
+  .active-loan-table td:first-child::before { display: none; }
+  .active-loan-table td:last-child { border-bottom: 0; }
+  .active-loan-table progress { width: min(100%, 150px); }
+  .loan-register-details, .loan-register-details .detail-list { min-width: 0; }
+}
+@media (max-width: 520px) {
+  :is(.member-register-controls, .loan-register-controls) { grid-template-columns: minmax(0, 1fr); }
+  .staff-member-guarantee-totals, .staff-member-guarantee dl { grid-template-columns: minmax(0, 1fr); }
+}
 .subscription-details { display: none; }
 .subscription-details dl { margin: 0; }
 .subscription-details dl + dl { margin-top: 12px; border-top: 2px solid var(--line); }
@@ -192,6 +300,7 @@ body:not(.portal-sign-in) .topbar .button.ghost { color: white; background: #064
 #accountDialog { max-height: calc(100dvh - 24px); }
 .registration-official { display: grid; gap: 12px; min-width: 0; margin: 0; border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
 .registration-official legend { padding-inline: 6px; font-weight: 750; }
+.registration-estimate { margin: -4px 0 0; border: 1px solid #8fb5a6; border-radius: 10px; background: #edf7f2; padding: 11px 12px; color: #153d30; font-weight: 750; line-height: 1.45; }
 .registration-success { display: grid; gap: 16px; padding: 26px; }
 .registration-success :is(p, ol) { margin: 0; }
 .registration-success ol { display: grid; gap: 9px; padding-inline-start: 22px; line-height: 1.5; }
@@ -775,6 +884,7 @@ body.member-workspace .purchase-dialog :is(label > span, input, select) { color:
   padding: 8px 7px;
   border: 1px solid var(--book-line);
   vertical-align: middle;
+  white-space: normal;
   overflow-wrap: anywhere;
 }
 .share-passbook-grid thead th { text-align: center; color: var(--book-ink); background: #e8ecdf; }
@@ -785,16 +895,16 @@ body.member-workspace .purchase-dialog :is(label > span, input, select) { color:
 .share-passbook-grid tbody td.share-passbook-empty { text-align: center; padding-block: 18px; color: var(--book-muted); }
 .share-passbook-grid tbody tr:nth-child(even) { background: #f5f4ea; }
 .share-calendar { margin-block: 16px; }
-.share-opening { margin-block: 16px; }
-.share-opening h3 { margin: 0 0 5px; color: var(--book-ink); }
-.share-opening p { margin: 0 0 8px; font-size: .85rem; color: var(--book-muted); }
-.share-opening-grid { display: grid; grid-template-columns: repeat(auto-fill, 1.45rem); gap: 3px; }
-.share-opening-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-.share-opening-grid .share-passbook-mark { line-height: 1; }
+.share-calendar-months { margin-block: 14px 8px; }
+.share-calendar-months > strong { display: block; margin-bottom: 6px; color: var(--book-ink); font-size: .85rem; }
+.share-calendar-months > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.share-calendar-months [aria-current="page"] { border-color: var(--book-ink); background: #e3ebd9; color: var(--book-ink); opacity: 1; }
 .share-calendar h3 { margin: 0 0 5px; color: var(--book-ink); }
 .share-calendar-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0 0 8px; font-size: .8rem; color: var(--book-muted); }
 .share-calendar-legend strong, .share-calendar-mark { color: #254e8c; }
-.share-calendar-legend span + span strong, .share-calendar-reversed .share-calendar-mark { color: #863c26; }
+.share-calendar-legend .opening strong, .share-calendar-opening .share-calendar-mark { color: #176b47; }
+.share-calendar-legend .scheduled strong, .share-calendar-scheduled .share-calendar-mark { color: #745600; }
+.share-calendar-legend .reversed strong, .share-calendar-reversed .share-calendar-mark { color: #863c26; }
 .share-calendar table { width: 100%; table-layout: fixed; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .share-calendar :is(th, td) { border: 1px solid var(--book-line); padding: 5px 3px; text-align: center; }
 .share-calendar th { background: #e8ecdf; font-size: .8rem; }
@@ -812,6 +922,8 @@ body.member-workspace .purchase-dialog :is(label > span, input, select) { color:
 .share-calendar-blank { background: #f1f0e5; }
 .share-calendar-multiple { align-content: center; font-size: .85rem; gap: 2px; }
 .share-calendar-bought { background: #e7eddf; }
+.share-calendar-opening { background: #e3f1e8; }
+.share-calendar-scheduled { background: #fff4c7; }
 .share-calendar-reversed { background: #f5e8e1; }
 .share-passbook-grid small { display: block; margin-top: 2px; color: var(--book-muted); font-weight: normal; }
 .share-passbook-grid tfoot th { font-weight: 600; }
@@ -831,7 +943,7 @@ body.member-workspace .purchase-dialog :is(label > span, input, select) { color:
   .share-passbook-period button { justify-self: start; }
   .share-passbook-grid { font-size: .76rem; }
   .share-passbook-grid :is(th, td) { padding: 7px 4px; }
-  .share-passbook-grid thead th { font-size: .72rem; }
+  .share-passbook-grid thead th { padding-inline: 2px; font-size: .65rem; overflow-wrap: normal; word-break: normal; }
   .share-passbook-tick-col { width: 18%; }
   .share-passbook-amount-col { width: 26%; }
 }

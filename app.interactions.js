@@ -1739,9 +1739,6 @@ function bindEvents() {
   document.querySelectorAll("[data-welfare-claim-action]").forEach((button) => {
     button.addEventListener("click", () => runWelfareClaimAction(button.dataset.welfareClaimAction));
   });
-  document.querySelectorAll("[data-member-guarantor-action]").forEach((button) => {
-    button.addEventListener("click", () => decideMemberGuarantor(button.dataset.rowId, button.dataset.memberGuarantorAction));
-  });
   document.querySelectorAll("[data-document-retention-action]").forEach((button) => {
     button.addEventListener("click", () => updateMemberDocumentRetention(button.dataset.rowId, button.dataset.documentRetentionAction));
   });

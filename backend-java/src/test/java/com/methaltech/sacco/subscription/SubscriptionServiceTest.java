@@ -86,7 +86,7 @@ class SubscriptionServiceTest {
 
     @Test
     void refreshBillingUsesSelectedFixedPackageInsteadOfRepricingByCurrentMemberCount() {
-        when(memberRepository.countByTenantId("tenant_green")).thenReturn(251L);
+        when(memberRepository.countSubscriptionBillablePeopleByTenantId("tenant_green")).thenReturn(251L);
         Subscription subscription = service.createInitialSubscription("tenant_green", "starter", true);
 
         Subscription refreshed = service.refreshBilling(subscription);
@@ -112,7 +112,7 @@ class SubscriptionServiceTest {
 
     @Test
     void packageUpgradeRetainsVerifiedPaymentAsCredit() {
-        when(memberRepository.countByTenantId("tenant_green")).thenReturn(120L);
+        when(memberRepository.countSubscriptionBillablePeopleByTenantId("tenant_green")).thenReturn(120L);
         Subscription subscription = service.createInitialSubscription("tenant_green", "community", false);
         service.refreshBilling(subscription);
         subscription.recordPayment(new BigDecimal("600000"), LocalDate.now().plusYears(1));

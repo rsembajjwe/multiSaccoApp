@@ -59,9 +59,12 @@ const requiredRoutes = [
   ["post", "/members"],
   ["get", "/financial-transactions"],
   ["post", "/financial-transactions"],
+  ["post", "/financial-transactions/{transactionId}/reversal"],
   ["patch", "/financial-transactions/{transactionId}/status"],
   ["get", "/loans"],
   ["post", "/loans"],
+  ["get", "/loans/products"],
+  ["post", "/loans/{loanId}/repayments/{repaymentId}/reversal"],
   ["post", "/integrations/mobile-money/callback"],
   ["get", "/notifications/provider-evidence"],
   ["post", "/statement-lines/batch"]
@@ -77,6 +80,7 @@ const requiredSchemas = [
   "MemberDashboard",
   "SaccoPaymentAccount",
   "FinancialTransaction",
+  "LoanProductOption",
   "MobileMoneyCallbackRequest"
 ];
 

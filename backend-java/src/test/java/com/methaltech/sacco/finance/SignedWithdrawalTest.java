@@ -57,8 +57,9 @@ class SignedWithdrawalTest {
         when(products.sourceTransactionType("tenant", "withdrawal")).thenReturn("withdrawal");
         controller = new FinancialTransactionController(transactions, members, branches, mock(TenantService.class),
                 null, auth, mock(AuditService.class), mock(AccountingPeriodService.class), null, null,
-                mock(MemberFundBalanceService.class), products, mock(NotificationService.class), access, null, cash,
-                window, guarantees, fees);
+                mock(MemberFundBalanceService.class), products, mock(NotificationService.class), access, null, null, cash,
+                window, guarantees, fees, mock(SharePurchaseService.class), mock(AnnualDepositPolicyService.class),
+                mock(SplitCashDepositService.class));
         when(auth.currentSession("treasurer")).thenReturn(new AuthService.CurrentSession(null, treasurer));
         when(auth.currentSession("chair")).thenReturn(new AuthService.CurrentSession(null, chair));
         when(auth.canPostSaccoFunds(treasurer)).thenReturn(true);
@@ -84,29 +85,22 @@ class SignedWithdrawalTest {
     }
 
     @Test
-    void cashSubmissionReservesSavingsAndOnlyChairCanPost() {
+    void cashSubmissionPostsImmediatelyAndRecordsCashPayout() {
         var withdrawal = submit();
-        assertEquals("pending_approval", withdrawal.getStatus());
-        assertEquals("FORM-1", withdrawal.getWithdrawalAuthorizationReference());
-        verify(member).placeSavingsHold(AMOUNT);
-        verify(member, never()).applyPostedTransaction(any(), any());
-        verify(cash, never()).recordMemberPayout(any(), any(), any(), any(), any(), any(), any());
-
-        var approve = new FinancialTransactionController.UpdateTransactionStatusRequest("posted", null);
-        assertEquals(HttpStatus.FORBIDDEN,
-                controller.updateTransactionStatus("treasurer", withdrawal.getId(), approve, request).getStatusCode());
-        assertEquals(HttpStatus.OK,
-                controller.updateTransactionStatus("chair", withdrawal.getId(), approve, request).getStatusCode());
         assertEquals("posted", withdrawal.getStatus());
-        verify(member).releaseSavingsHold(AMOUNT);
+        assertEquals("FORM-1", withdrawal.getWithdrawalAuthorizationReference());
+        verify(member, never()).placeSavingsHold(any());
         verify(member).applyPostedTransaction("withdrawal", AMOUNT);
         verify(cash).recordMemberPayout(eq("tenant"), eq("member"), eq(AMOUNT),
-                eq(withdrawal.getReference()), any(), eq(chair), any());
+                eq(withdrawal.getReference()), any(), eq(treasurer), any());
     }
 
     @Test
-    void rejectionReleasesSavingsWithoutPosting() {
-        var withdrawal = submit();
+    void legacyRejectionReleasesSavingsWithoutPosting() {
+        var withdrawal = new FinancialTransaction("legacy", "tenant", "branch", "member",
+                "withdrawal", "cash", AMOUNT, "LEGACY", "", "treasurer");
+        withdrawal.recordWithdrawalAuthorization("OLD-FORM", BigDecimal.ZERO);
+        when(transactions.lockDecision("legacy")).thenReturn(Optional.of(withdrawal));
         var reject = new FinancialTransactionController.UpdateTransactionStatusRequest("rejected", "Incorrect form");
         assertEquals(HttpStatus.OK,
                 controller.updateTransactionStatus("chair", withdrawal.getId(), reject, request).getStatusCode());
@@ -124,7 +118,7 @@ class SignedWithdrawalTest {
     }
 
     @Test
-    void bulkRefusesChangedPreviewAndReservesTheReviewedMaximum() {
+    void bulkRefusesChangedPreviewAndPostsTheReviewedMaximum() {
         when(members.withdrawalMemberIds("tenant")).thenReturn(java.util.List.of("member"));
         var stale = new FinancialTransactionController.BulkWithdrawalRequest(
                 "REGISTER-1", "cash", java.util.Map.of("member", AMOUNT.add(BigDecimal.ONE)));
@@ -134,12 +128,13 @@ class SignedWithdrawalTest {
         var reviewed = new FinancialTransactionController.BulkWithdrawalRequest(
                 "REGISTER-1", "cash", java.util.Map.of("member", AMOUNT));
         assertEquals(HttpStatus.CREATED, controller.bulkWithdrawals("treasurer", reviewed, request).getStatusCode());
-        verify(member).placeSavingsHold(AMOUNT);
-        verify(member, never()).applyPostedTransaction(any(), any());
+        verify(member, never()).placeSavingsHold(any());
+        verify(member).applyPostedTransaction(eq("withdrawal"),
+                org.mockito.ArgumentMatchers.argThat(amount -> amount.compareTo(AMOUNT) == 0));
     }
 
     @Test
-    void reviewedFeeIsReservedAndStaysFixedThroughApproval() {
+    void reviewedFeeIsDebitedAndOnlyPayoutIsRecordedAsCashOut() {
         var fee = new BigDecimal("5.00");
         var payout = new BigDecimal("75.00");
         when(fees.tiers("tenant")).thenReturn(java.util.List.of(
@@ -154,17 +149,11 @@ class SignedWithdrawalTest {
         verify(transactions).save(captured.capture());
         FinancialTransaction withdrawal = captured.getValue();
         assertEquals(fee, withdrawal.getWithdrawalFee());
-        verify(member).placeSavingsHold(AMOUNT);
-
-        when(fees.tiers("tenant")).thenReturn(java.util.List.of());
-        when(transactions.lockDecision(withdrawal.getId())).thenReturn(Optional.of(withdrawal));
-        var approve = new FinancialTransactionController.UpdateTransactionStatusRequest("posted", null);
-        assertEquals(HttpStatus.OK,
-                controller.updateTransactionStatus("chair", withdrawal.getId(), approve, request).getStatusCode());
-        verify(member).releaseSavingsHold(AMOUNT);
+        assertEquals("posted", withdrawal.getStatus());
+        verify(member, never()).placeSavingsHold(any());
         verify(member).applyPostedTransaction("withdrawal", AMOUNT);
         verify(cash).recordMemberPayout(eq("tenant"), eq("member"), eq(payout),
-                eq(withdrawal.getReference()), any(), eq(chair), any());
+                eq(withdrawal.getReference()), any(), eq(treasurer), any());
     }
 
     private FinancialTransaction submit() {

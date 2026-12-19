@@ -55,6 +55,35 @@ class FinancialProductController {
         this.setupService = setupService;
     }
 
+    @GetMapping("/confirm-setup")
+    ResponseEntity<?> setupStatus(@RequestHeader(name = "Authorization", required = false) String authorization,
+            @RequestParam(name = "tenantId", required = false) String requestedTenantId) {
+        AuthService.CurrentSession session = authService.currentSession(authorization);
+        if (session == null) return authService.authRequired();
+        if (authService.isPlatform(session.user())) {
+            if (!authService.hasPermission(session.user(), "tenants:view")) {
+                return authService.permissionRequired("tenants:view");
+            }
+            if (requestedTenantId == null || requestedTenantId.isBlank() || "tenant_platform".equals(requestedTenantId)) {
+                return ResponseEntity.badRequest().body(ApiErrorResponse.of(400, "SACCO_REQUIRED", "Select a SACCO."));
+            }
+            return ResponseEntity.ok(ApiResponse.of(setupService.status(requestedTenantId)));
+        }
+        if (!authService.isChairperson(session.user())) return authService.permissionRequired("fund-types:manage");
+        if (requestedTenantId != null && !requestedTenantId.equals(session.user().getTenantId())) return tenantAccessDenied();
+        return ResponseEntity.ok(ApiResponse.of(setupService.status(session.user().getTenantId())));
+    }
+
+    @PostMapping("/confirm-setup/fund-sources")
+    ResponseEntity<?> acknowledgeFundSources(@RequestHeader(name = "Authorization", required = false) String authorization) {
+        AuthService.CurrentSession session = authService.currentSession(authorization);
+        if (session == null) return authService.authRequired();
+        if (!authService.isChairperson(session.user())) return authService.permissionRequired("fund-types:manage");
+        String tenantId = session.user().getTenantId();
+        setupService.acknowledgeFundSources(tenantId);
+        return ResponseEntity.ok(ApiResponse.of(setupService.status(tenantId)));
+    }
+
     @PostMapping("/confirm-setup")
     ResponseEntity<?> confirmSetup(
             @RequestHeader(name = "Authorization", required = false) String authorization) {

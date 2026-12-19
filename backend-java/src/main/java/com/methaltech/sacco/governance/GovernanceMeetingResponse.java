@@ -2,6 +2,7 @@ package com.methaltech.sacco.governance;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 record GovernanceMeetingResponse(
         String id,
@@ -16,6 +17,12 @@ record GovernanceMeetingResponse(
         String createdByUserId,
         Instant createdAt,
         Instant updatedAt,
+        String minutesState,
+        String minutesSubmittedBy,
+        String minutesReviewedBy,
+        Instant minutesReviewedAt,
+        String minutesReviewNote,
+        Map<String, String> attendance,
         List<GovernanceResolutionResponse> resolutions,
         int openResolutions) {
 
@@ -36,6 +43,12 @@ record GovernanceMeetingResponse(
                 meeting.getCreatedByUserId(),
                 meeting.getCreatedAt(),
                 meeting.getUpdatedAt(),
+                meeting.getMinutesState(),
+                meeting.getMinutesSubmittedBy(),
+                meeting.getMinutesReviewedBy(),
+                meeting.getMinutesReviewedAt(),
+                meeting.getMinutesReviewNote(),
+                Map.copyOf(meeting.getAttendance()),
                 responseResolutions,
                 (int) resolutions.stream().filter(resolution -> !"closed".equals(resolution.getStatus())).count());
     }

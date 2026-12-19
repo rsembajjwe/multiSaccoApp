@@ -21,6 +21,20 @@ import org.slf4j.LoggerFactory;
 class GlobalApiExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(GlobalApiExceptionHandler.class);
 
+    @ExceptionHandler(com.methaltech.sacco.finance.SharePurchaseService.PurchaseException.class)
+    ResponseEntity<ApiErrorResponse> sharePurchaseRejected(
+            com.methaltech.sacco.finance.SharePurchaseService.PurchaseException error) {
+        return ResponseEntity.status(error.getStatusCode()).body(ApiErrorResponse.of(
+                error.getStatusCode().value(), "SHARE_PURCHASE_REJECTED", error.getReason()));
+    }
+
+    @ExceptionHandler(com.methaltech.sacco.finance.SplitCashDepositService.AllocationException.class)
+    ResponseEntity<ApiErrorResponse> splitCashDepositRejected(
+            com.methaltech.sacco.finance.SplitCashDepositService.AllocationException error) {
+        return ResponseEntity.status(error.getStatusCode()).body(ApiErrorResponse.of(
+                error.getStatusCode().value(), "SPLIT_CASH_DEPOSIT_REJECTED", error.getReason()));
+    }
+
     @ExceptionHandler({OptimisticLockException.class, OptimisticLockingFailureException.class})
     ResponseEntity<ApiErrorResponse> concurrentUpdate() {
         return ResponseEntity.status(HttpStatus.CONFLICT)

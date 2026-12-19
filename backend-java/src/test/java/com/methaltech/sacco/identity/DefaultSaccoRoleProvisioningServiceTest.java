@@ -1,6 +1,8 @@
 package com.methaltech.sacco.identity;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
@@ -44,6 +46,27 @@ class DefaultSaccoRoleProvisioningServiceTest {
     }
 
     @Test
+    void chairpersonProvisioningDoesNotGrantMemberRegistration() {
+        Role chairperson = new Role("role_chair", "tenant_one", "Chairperson", true, "system");
+        when(roleRepository.findByTenantIdAndNameIgnoreCase("tenant_one", "Chairperson"))
+                .thenReturn(Optional.of(chairperson));
+        when(rolePermissionRepository.findByIdRoleId("role_chair")).thenReturn(List.of());
+        when(permissionRepository.findAllById(any())).thenReturn(List.of());
+
+        service.ensureOfficialRole("tenant_one", "chairperson", "creator");
+
+        verify(permissionRepository).findAllById(argThat(permissionIds -> {
+            List<String> ids = java.util.stream.StreamSupport
+                    .stream(permissionIds.spliterator(), false)
+                    .map(String.class::cast)
+                    .toList();
+            assertTrue(ids.contains("members:view"));
+            assertFalse(ids.contains("members:create"));
+            return true;
+        }));
+    }
+
+    @Test
     void secretaryProvisioningIncludesSaccoSmsAuthority() {
         Role secretary = new Role("role_secretary", "tenant_one", "Secretary", true, "system");
         when(roleRepository.findByTenantIdAndNameIgnoreCase("tenant_one", "Secretary"))
@@ -59,7 +82,8 @@ class DefaultSaccoRoleProvisioningServiceTest {
                     .map(String.class::cast)
                     .toList();
             return ids.contains("notifications:view")
-                    && ids.contains("notifications:sms-manage");
+                    && ids.contains("notifications:sms-manage")
+                    && ids.contains("members:create");
         }));
     }
 

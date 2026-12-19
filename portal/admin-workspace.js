@@ -4,8 +4,7 @@ window.createTerekaAdminWorkspace = function ({ api, can, escapeHtml: esc, numbe
   const message = '<p class="message" role="status" hidden></p>';
   const loading = '<p class="loading">Loading…</p>';
   const phases = {
-    "fund-sources": "Review fund sources", "fund-products": "Add an active fund product",
-    "loan-products": "Add an active loan product", "withdrawal-fees": "Set withdrawal fees",
+    "fund-sources": "Review fund sources", "withdrawal-fees": "Set withdrawal fees",
     "withdrawal-window": "Set the withdrawal window", "loan-charge": "Set the loan administration charge",
   };
   const route = (path, params) => `${path}?${new URLSearchParams(params)}`;

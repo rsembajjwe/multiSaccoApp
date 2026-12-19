@@ -2,6 +2,7 @@ package com.methaltech.sacco.subscription;
 
 import com.methaltech.sacco.api.ApiErrorResponse;
 import com.methaltech.sacco.api.ApiResponse;
+import com.methaltech.sacco.branch.BranchRepository;
 import com.methaltech.sacco.identity.AuthService;
 import com.methaltech.sacco.member.Member;
 import com.methaltech.sacco.member.MemberAuthService;
@@ -21,13 +22,15 @@ class PesapalMemberPurchaseController {
     private final MemberRepository members;
     private final MemberAuthService memberAuth;
     private final AuthService staffAuth;
+    private final BranchRepository branches;
 
     PesapalMemberPurchaseController(PesapalMemberPurchaseService purchases, MemberRepository members,
-            MemberAuthService memberAuth, AuthService staffAuth) {
+            MemberAuthService memberAuth, AuthService staffAuth, BranchRepository branches) {
         this.purchases = purchases;
         this.members = members;
         this.memberAuth = memberAuth;
         this.staffAuth = staffAuth;
+        this.branches = branches;
     }
 
     @PostMapping("/api/v1/member-auth/pesapal-checkouts")
@@ -65,15 +68,29 @@ class PesapalMemberPurchaseController {
             @RequestBody PesapalMemberPurchaseService.PurchaseRequest body) {
         var session = staffAuth.currentSession(authorization);
         if (session == null) return staffAuth.authRequired();
-        if (!staffAuth.hasPermission(session.user(), "subscriptions:manage")) {
+        String purchaseType = body.purchaseType() == null ? "" : body.purchaseType().trim();
+        boolean saccoSms = "sacco_sms".equalsIgnoreCase(purchaseType);
+        boolean memberSms = "member_sms".equalsIgnoreCase(purchaseType);
+        boolean platform = staffAuth.isPlatform(session.user());
+        if ((platform || (!saccoSms && !memberSms)) && !staffAuth.hasPermission(session.user(), "subscriptions:manage")) {
             return staffAuth.permissionRequired("subscriptions:manage");
         }
-        String tenantId = staffAuth.isPlatform(session.user()) && body.tenantId() != null && !body.tenantId().isBlank()
-                ? body.tenantId().trim()
-                : session.user().getTenantId();
-        boolean saccoSms = "sacco_sms".equalsIgnoreCase(body.purchaseType());
+        String ownTenant = session.user().getTenantId();
+        String selectedTenant = body.tenantId() == null ? "" : body.tenantId().trim();
+        if (!platform && (saccoSms || memberSms) && !selectedTenant.isEmpty() && !selectedTenant.equals(ownTenant)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(ApiErrorResponse.of(
+                    403, "TENANT_ACCESS_DENIED", "Staff can purchase SMS credits only for their own SACCO."));
+        }
+        String tenantId = platform && !selectedTenant.isEmpty() ? selectedTenant : ownTenant;
         Member beneficiary = saccoSms ? null : staffBeneficiary(tenantId, body);
         if (!saccoSms && beneficiary == null) return beneficiaryNotFound();
+        if (memberSms && !platform && !staffAuth.hasPermission(session.user(), "tenants:manage")) {
+            var managedBranches = branches.findByTenantIdAndManagerUserIdOrderByCodeAsc(tenantId, session.user().getId());
+            if (!managedBranches.isEmpty() && managedBranches.stream()
+                    .noneMatch(branch -> branch.getId().equals(beneficiary.getBranchId()))) {
+                return beneficiaryNotFound();
+            }
+        }
         try {
             return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.of(purchases.create(
                     beneficiary, tenantId, body, key, "staff", session.user().getId(),

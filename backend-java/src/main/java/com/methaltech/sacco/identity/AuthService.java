@@ -108,6 +108,12 @@ public class AuthService {
         return hasTenantRole(user, Set.of("chairperson", "sacco chairperson"));
     }
 
+    public boolean canConfirmGovernanceResolution(User user) {
+        return hasTenantRole(user, Set.of("chairperson", "sacco chairperson", "vice chairperson",
+                "sacco vice chairperson", "vice-chairperson", "secretary", "sacco secretary",
+                "treasurer", "sacco treasurer"));
+    }
+
     private boolean hasTenantRole(User user, Set<String> acceptedNames) {
         if (user == null || isPlatform(user)) return false;
         Set<String> roleIds = userRoleRepository.findByIdUserIdAndTenantId(user.getId(), user.getTenantId()).stream()

@@ -10,9 +10,11 @@ import org.springframework.stereotype.Service;
 @Service
 class WithdrawalFeeService {
     private final JdbcTemplate jdbc;
+    private final FinancialSetupProgress setupProgress;
 
-    WithdrawalFeeService(JdbcTemplate jdbc) {
+    WithdrawalFeeService(JdbcTemplate jdbc, FinancialSetupProgress setupProgress) {
         this.jdbc = jdbc;
+        this.setupProgress = setupProgress;
     }
 
     List<Tier> tiers(String tenantId) {
@@ -30,6 +32,7 @@ class WithdrawalFeeService {
             jdbc.update("insert into withdrawal_fee_tiers (tenant_id, minimum_payout, upper_limit, fee) values (?, ?, ?, ?)",
                     tenantId, tier.minimumPayout(), tier.upperLimit(), tier.fee());
         }
+        setupProgress.record(tenantId, FinancialSetupProgress.WITHDRAWAL_FEES);
         return tiers;
     }
 

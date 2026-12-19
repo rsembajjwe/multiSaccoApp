@@ -22,7 +22,6 @@ public class DefaultSaccoRoleProvisioningService {
             "roles:view",
             "roles:create",
             "members:view",
-            "members:create",
             "members:approve",
             "transactions:view",
             "loans:view",
@@ -85,7 +84,7 @@ public class DefaultSaccoRoleProvisioningService {
                     "loans:view", "loans:create", "loans:disburse", "finance-source:view", "finance-source:manage",
                     "fund-types:view", "savings-transfer:view", "savings-transfer:manage", "savings-transfer:create",
                     "savings-transfer:approve", "welfare:view", "member-subscription:view", "member-subscription:manage",
-                    "loan-recovery:create"));
+                    "loan-recovery:create", "governance:view"));
 
     private final RoleRepository roleRepository;
     private final PermissionRepository permissionRepository;

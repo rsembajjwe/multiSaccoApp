@@ -22,7 +22,8 @@ services:
   clamav:
     image: clamav/clamav:1.4.7
     restart: unless-stopped
-    mem_limit: 1536m
+    # Signature reloads briefly keep two scanning engines in memory.
+    mem_limit: 3g
     pids_limit: 256
     stop_grace_period: 30s
     security_opt:

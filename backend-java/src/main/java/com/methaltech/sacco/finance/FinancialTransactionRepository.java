@@ -15,6 +15,18 @@ public interface FinancialTransactionRepository extends JpaRepository<FinancialT
     @org.springframework.data.jpa.repository.Query("select e from FinancialTransaction e where e.id = :id")
     java.util.Optional<FinancialTransaction> lockDecision(@org.springframework.data.repository.query.Param("id") String id);
 
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT t FROM FinancialTransaction t
+            WHERE t.tenantId = :tenantId
+              AND t.reference LIKE CONCAT(:referencePrefix, '%')
+              AND t.originalTransactionId IS NULL
+            ORDER BY t.createdAt ASC
+            """)
+    List<FinancialTransaction> lockSplitReceiptTransactions(
+            @Param("tenantId") String tenantId,
+            @Param("referencePrefix") String referencePrefix);
+
     List<FinancialTransaction> findAllByOrderByTenantIdAscCreatedAtDesc();
 
     boolean existsByTenantIdAndMemberIdAndTypeAndStatus(String tenantId, String memberId, String type, String status);
@@ -28,14 +40,14 @@ public interface FinancialTransactionRepository extends JpaRepository<FinancialT
     Page<FinancialTransaction> findByTenantIdAndBranchIdIn(String tenantId, List<String> branchIds, Pageable pageable);
     @Query("""
             SELECT t FROM FinancialTransaction t
-            WHERE LOWER(CONCAT(COALESCE(t.reference, ''), ' ', COALESCE(t.type, ''), ' ', COALESCE(t.channel, ''), ' ', COALESCE(t.status, ''), ' ', COALESCE(t.narration, ''), ' ', COALESCE(t.memberId, '')))
+            WHERE LOWER(CONCAT(COALESCE(t.reference, ''), ' ', COALESCE(t.externalPaymentReference, ''), ' ', COALESCE(t.type, ''), ' ', COALESCE(t.channel, ''), ' ', COALESCE(t.status, ''), ' ', COALESCE(t.narration, ''), ' ', COALESCE(t.memberId, '')))
                   LIKE LOWER(CONCAT('%', :search, '%'))
             """)
     Page<FinancialTransaction> searchAll(@Param("search") String search, Pageable pageable);
     @Query("""
             SELECT t FROM FinancialTransaction t
             WHERE t.tenantId = :tenantId
-              AND LOWER(CONCAT(COALESCE(t.reference, ''), ' ', COALESCE(t.type, ''), ' ', COALESCE(t.channel, ''), ' ', COALESCE(t.status, ''), ' ', COALESCE(t.narration, ''), ' ', COALESCE(t.memberId, '')))
+              AND LOWER(CONCAT(COALESCE(t.reference, ''), ' ', COALESCE(t.externalPaymentReference, ''), ' ', COALESCE(t.type, ''), ' ', COALESCE(t.channel, ''), ' ', COALESCE(t.status, ''), ' ', COALESCE(t.narration, ''), ' ', COALESCE(t.memberId, '')))
                   LIKE LOWER(CONCAT('%', :search, '%'))
             """)
     Page<FinancialTransaction> searchByTenantId(@Param("tenantId") String tenantId, @Param("search") String search, Pageable pageable);
@@ -43,7 +55,7 @@ public interface FinancialTransactionRepository extends JpaRepository<FinancialT
             SELECT t FROM FinancialTransaction t
             WHERE t.tenantId = :tenantId
               AND t.branchId IN :branchIds
-              AND LOWER(CONCAT(COALESCE(t.reference, ''), ' ', COALESCE(t.type, ''), ' ', COALESCE(t.channel, ''), ' ', COALESCE(t.status, ''), ' ', COALESCE(t.narration, ''), ' ', COALESCE(t.memberId, '')))
+              AND LOWER(CONCAT(COALESCE(t.reference, ''), ' ', COALESCE(t.externalPaymentReference, ''), ' ', COALESCE(t.type, ''), ' ', COALESCE(t.channel, ''), ' ', COALESCE(t.status, ''), ' ', COALESCE(t.narration, ''), ' ', COALESCE(t.memberId, '')))
                   LIKE LOWER(CONCAT('%', :search, '%'))
             """)
     Page<FinancialTransaction> searchByTenantIdAndBranchIds(
@@ -56,7 +68,7 @@ public interface FinancialTransactionRepository extends JpaRepository<FinancialT
             WHERE (t.type IN ('savings_deposit', 'share_purchase', 'welfare_contribution')
                    OR LOWER(t.type) LIKE '%contribution')
               AND (:search = '' OR
-                   LOWER(CONCAT(COALESCE(t.reference, ''), ' ', COALESCE(t.type, ''), ' ', COALESCE(t.channel, ''), ' ', COALESCE(t.status, ''), ' ', COALESCE(t.narration, ''), ' ', COALESCE(t.memberId, '')))
+                   LOWER(CONCAT(COALESCE(t.reference, ''), ' ', COALESCE(t.externalPaymentReference, ''), ' ', COALESCE(t.type, ''), ' ', COALESCE(t.channel, ''), ' ', COALESCE(t.status, ''), ' ', COALESCE(t.narration, ''), ' ', COALESCE(t.memberId, '')))
                        LIKE LOWER(CONCAT('%', :search, '%')))
             """)
     Page<FinancialTransaction> searchContributions(
@@ -68,7 +80,7 @@ public interface FinancialTransactionRepository extends JpaRepository<FinancialT
               AND (t.type IN ('savings_deposit', 'share_purchase', 'welfare_contribution')
                    OR LOWER(t.type) LIKE '%contribution')
               AND (:search = '' OR
-                   LOWER(CONCAT(COALESCE(t.reference, ''), ' ', COALESCE(t.type, ''), ' ', COALESCE(t.channel, ''), ' ', COALESCE(t.status, ''), ' ', COALESCE(t.narration, ''), ' ', COALESCE(t.memberId, '')))
+                   LOWER(CONCAT(COALESCE(t.reference, ''), ' ', COALESCE(t.externalPaymentReference, ''), ' ', COALESCE(t.type, ''), ' ', COALESCE(t.channel, ''), ' ', COALESCE(t.status, ''), ' ', COALESCE(t.narration, ''), ' ', COALESCE(t.memberId, '')))
                        LIKE LOWER(CONCAT('%', :search, '%')))
             """)
     Page<FinancialTransaction> searchContributionsByTenantId(
@@ -82,7 +94,7 @@ public interface FinancialTransactionRepository extends JpaRepository<FinancialT
               AND (t.type IN ('savings_deposit', 'share_purchase', 'welfare_contribution')
                    OR LOWER(t.type) LIKE '%contribution')
               AND (:search = '' OR
-                   LOWER(CONCAT(COALESCE(t.reference, ''), ' ', COALESCE(t.type, ''), ' ', COALESCE(t.channel, ''), ' ', COALESCE(t.status, ''), ' ', COALESCE(t.narration, ''), ' ', COALESCE(t.memberId, '')))
+                   LOWER(CONCAT(COALESCE(t.reference, ''), ' ', COALESCE(t.externalPaymentReference, ''), ' ', COALESCE(t.type, ''), ' ', COALESCE(t.channel, ''), ' ', COALESCE(t.status, ''), ' ', COALESCE(t.narration, ''), ' ', COALESCE(t.memberId, '')))
                        LIKE LOWER(CONCAT('%', :search, '%')))
             """)
     Page<FinancialTransaction> searchContributionsByTenantIdAndBranchIds(
@@ -96,6 +108,8 @@ public interface FinancialTransactionRepository extends JpaRepository<FinancialT
             String tenantId, String memberId, String status);
     long countByTenantId(String tenantId);
     boolean existsByTenantIdAndReferenceIgnoreCase(String tenantId, String reference);
+    boolean existsByTenantIdAndChannelAndExternalPaymentReferenceIgnoreCase(
+            String tenantId, String channel, String externalPaymentReference);
     boolean existsByOriginalTransactionId(String originalTransactionId);
 
     @Query("""
@@ -104,7 +118,7 @@ public interface FinancialTransactionRepository extends JpaRepository<FinancialT
               AND (:tenantId IS NULL OR t.tenantId = :tenantId)
               AND (:channel IS NULL OR t.channel = :channel)
               AND (:search = '' OR
-                   LOWER(CONCAT(COALESCE(t.reference, ''), ' ', COALESCE(t.type, ''), ' ', COALESCE(t.channel, ''), ' ', COALESCE(t.narration, ''), ' ', COALESCE(t.memberId, ''), ' ', COALESCE(t.tenantId, '')))
+                   LOWER(CONCAT(COALESCE(t.reference, ''), ' ', COALESCE(t.externalPaymentReference, ''), ' ', COALESCE(t.type, ''), ' ', COALESCE(t.channel, ''), ' ', COALESCE(t.narration, ''), ' ', COALESCE(t.memberId, ''), ' ', COALESCE(t.tenantId, '')))
                        LIKE LOWER(CONCAT('%', :search, '%')) OR
                    EXISTS (SELECT m.id FROM Member m WHERE m.id = t.memberId AND LOWER(CONCAT(COALESCE(m.fullName, ''), ' ', COALESCE(m.membershipNo, ''))) LIKE LOWER(CONCAT('%', :search, '%'))) OR
                    EXISTS (SELECT tenant.id FROM Tenant tenant WHERE tenant.id = t.tenantId AND LOWER(CONCAT(COALESCE(tenant.name, ''), ' ', COALESCE(tenant.abbreviation, ''))) LIKE LOWER(CONCAT('%', :search, '%'))))

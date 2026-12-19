@@ -98,7 +98,8 @@ class PesapalSubscriptionPaymentService {
         TenantResponse tenant = tenantService.findById(subscription.getTenantId())
                 .orElseThrow(() -> new IllegalArgumentException("SACCO not found for this subscription."));
         String email = safe(request.email(), user.getEmail());
-        String phone = safe(request.phone(), user.getPhone());
+        String phone = com.methaltech.sacco.security.PhoneNumberNormalizer.checkoutPhone(
+                request.phone(), safe(null, user.getPhone()));
         if (email.isBlank() && phone.isBlank()) {
             throw new IllegalArgumentException("A payer email address or telephone number is required by Pesapal.");
         }

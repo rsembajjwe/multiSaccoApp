@@ -48,6 +48,13 @@ class LoanDefaultChargeControllerTest {
                 "loan_credit_policy", "tenant", "127.0.0.1");
     }
 
+    @Test
+    void chairpersonCanExplicitlySaveZeroCharge() {
+        when(auth.isChairperson(user)).thenReturn(true);
+        assertEquals(200, update("0"));
+        verify(settings).updateLoanDefaultCharge("tenant", new BigDecimal("0.00"));
+    }
+
     private int update(String amount) {
         var request = new MockHttpServletRequest();
         request.setRemoteAddr("127.0.0.1");

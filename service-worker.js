@@ -1,7 +1,6 @@
-const CACHE_VERSION = "tereka-shell-v20261204-signed-paid-loans";
+const CACHE_VERSION = "tereka-shell-v20261206-portal-entry";
 const APP_SHELL = [
-  "/",
-  "/index.html",
+  "/?workspace=portal",
   "/styles.css?v=sacco-management-redesign-20261110-2",
   "/app.i18n.js?v=member-subscriptions-20260821",
   "/app.js?v=20260807-bootstrap-1",
@@ -31,7 +30,12 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return;
 
   if (request.mode === "navigate") {
-    event.respondWith(fetch(request).catch(() => caches.match("/index.html")));
+    event.respondWith(fetch(request).catch(async () => {
+      if (url.pathname === "/" && url.searchParams.get("workspace") === "portal") {
+        return (await caches.match("/?workspace=portal")) || Response.error();
+      }
+      return Response.error();
+    }));
     return;
   }
 

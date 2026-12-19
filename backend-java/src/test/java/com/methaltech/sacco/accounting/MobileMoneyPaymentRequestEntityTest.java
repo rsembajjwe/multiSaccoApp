@@ -78,6 +78,19 @@ class MobileMoneyPaymentRequestEntityTest {
     }
 
     @Test
+    void markReversedExplainsThatProviderRefundIsSeparate() {
+        MobileMoneyPaymentRequestEntity request = pendingRequest();
+        request.markPosted("financial_transaction", "txn_1");
+
+        request.markReversed("financial transaction", "txn_1", "Duplicate payment receipt");
+
+        assertEquals("reversed", request.getStatus());
+        assertTrue(request.getStatusMessage().contains("accounting correction, not a provider refund"));
+        assertTrue(request.getStatusMessage().contains("Duplicate payment receipt"));
+        assertNotNull(request.getCompletedAt());
+    }
+
+    @Test
     void manualFailureStatusCompletesRequestAndUsesDefaultReasonWhenBlank() {
         MobileMoneyPaymentRequestEntity request = pendingRequest();
 

@@ -6,6 +6,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
 
 @Entity
 @Table(name = "financial_transactions")
@@ -32,6 +33,9 @@ public class FinancialTransaction {
     private String status;
 
     private String reference;
+
+    @Column(name = "external_payment_reference", length = 120)
+    private String externalPaymentReference;
 
     private String narration;
 
@@ -62,6 +66,21 @@ public class FinancialTransaction {
 
     @Column(name = "posted_at")
     private Instant postedAt;
+
+    @Column(name = "share_purchase_day")
+    private LocalDate sharePurchaseDay;
+
+    public LocalDate getSharePurchaseDay() { return sharePurchaseDay; }
+
+    public void recordSharePurchaseDay(LocalDate day) { this.sharePurchaseDay = day; }
+
+    @Column(name = "share_purchase_slot", nullable = false)
+    private int sharePurchaseSlot = 1;
+
+    void recordSharePurchaseSlot(LocalDate day, int slot) {
+        this.sharePurchaseDay = day;
+        this.sharePurchaseSlot = slot;
+    }
 
     @Column(name = "rejection_reason")
     private String rejectionReason;
@@ -125,7 +144,7 @@ public class FinancialTransaction {
             String reference,
             String narration,
             String userId) {
-        return new FinancialTransaction(
+        FinancialTransaction transaction = new FinancialTransaction(
                 id,
                 tenantId,
                 branchId,
@@ -136,6 +155,8 @@ public class FinancialTransaction {
                 reference,
                 narration,
                 userId);
+        transaction.recordExternalPaymentReference(reference);
+        return transaction;
     }
 
     public static FinancialTransaction postedProviderTransaction(
@@ -175,6 +196,7 @@ public class FinancialTransaction {
                 reference,
                 narration,
                 userId);
+        transaction.recordExternalPaymentReference(reference);
         transaction.status = "posted";
         transaction.checkerUserId = userId;
         transaction.postedAt = postedAt == null ? transaction.createdAt : postedAt;
@@ -277,6 +299,14 @@ public class FinancialTransaction {
 
     public String getReference() {
         return reference;
+    }
+
+    public String getExternalPaymentReference() {
+        return externalPaymentReference;
+    }
+
+    void recordExternalPaymentReference(String reference) {
+        this.externalPaymentReference = reference == null || reference.isBlank() ? null : reference.trim();
     }
 
     public String getNarration() {

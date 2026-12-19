@@ -49,7 +49,7 @@ class RelworxSaccoSettingsController {
     @GetMapping
     ResponseEntity<?> settings(@RequestHeader(name = "Authorization", required = false) String authorization,
                                @PathVariable String tenantId) {
-        return requirePlatform(authorization, session -> {
+        return requireAccess(authorization, session -> {
             Tenant tenant = tenants.findById(tenantId).orElseThrow(RelworxSaccoSettingsController::missing);
             return response(tenant);
         });
@@ -59,7 +59,7 @@ class RelworxSaccoSettingsController {
     @Transactional
     ResponseEntity<?> save(@RequestHeader(name = "Authorization", required = false) String authorization,
                            @PathVariable String tenantId, @RequestBody Setup body, HttpServletRequest request) {
-        return requirePlatform(authorization, session -> {
+        return requireAccess(authorization, session -> {
             Tenant tenant = lock(tenantId);
             Map<String, String> current = relworx.settings(tenantId);
             String account = body.accountNumber() == null ? "" : body.accountNumber().strip();
@@ -95,7 +95,7 @@ class RelworxSaccoSettingsController {
     @Transactional
     ResponseEntity<?> verify(@RequestHeader(name = "Authorization", required = false) String authorization,
                              @PathVariable String tenantId) {
-        return requirePlatform(authorization, session -> {
+        return requireAccess(authorization, session -> {
             Tenant tenant = lock(tenantId);
             Map<String, String> current = relworx.settings(tenantId);
             if (!supplied(current.get(ACCOUNT)) || !supplied(current.get(API_KEY))
@@ -117,7 +117,7 @@ class RelworxSaccoSettingsController {
     @Transactional
     ResponseEntity<?> activate(@RequestHeader(name = "Authorization", required = false) String authorization,
                                @PathVariable String tenantId, @RequestBody Activation body, HttpServletRequest request) {
-        return requirePlatform(authorization, session -> {
+        return requireAccess(authorization, session -> {
             Tenant tenant = lock(tenantId);
             Map<String, String> current = relworx.settings(tenantId);
             if (body.enabled() && (!flag(current, API_VERIFIED) || !flag(current, WEBHOOK_VERIFIED))) {
@@ -160,13 +160,13 @@ class RelworxSaccoSettingsController {
                 "webhookUrl", webhookUrl(tenantId))));
     }
 
-    private ResponseEntity<?> requirePlatform(String authorization, Function<AuthService.CurrentSession, ResponseEntity<?>> action) {
+    private ResponseEntity<?> requireAccess(String authorization,
+            Function<AuthService.CurrentSession, ResponseEntity<?>> action) {
         AuthService.CurrentSession session = auth.currentSession(authorization);
         if (session == null) return auth.authRequired();
-        if (!auth.isPlatform(session.user()) || !auth.hasPermission(session.user(), "tenants:manage")) {
-            return auth.permissionRequired("tenants:manage");
-        }
-        return action.apply(session);
+        var user = session.user();
+        boolean platformManager = auth.isPlatform(user) && auth.hasPermission(user, "tenants:manage");
+        return platformManager ? action.apply(session) : auth.permissionRequired("tenants:manage");
     }
 
     private Tenant lock(String id) {

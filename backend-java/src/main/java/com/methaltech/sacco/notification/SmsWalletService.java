@@ -123,20 +123,43 @@ public class SmsWalletService {
             Instant createdAt) {
     }
 
-    @Transactional(noRollbackFor = InsufficientSmsBalanceException.class)
+    public List<WalletCredit> recentWalletCredits(String tenantId) {
+        return jdbcTemplate.query("""
+                SELECT wallet, reference, quantity, amount, description, created_at FROM (
+                    SELECT 'sacco' AS wallet, id, reference, quantity, amount, description, created_at
+                    FROM sms_wallet_ledger WHERE tenant_id = ? AND direction = 'credit'
+                    UNION ALL
+                    SELECT 'member' AS wallet, id, reference, quantity, amount, description, created_at
+                    FROM member_sms_wallet_ledger WHERE tenant_id = ? AND direction = 'credit'
+                ) credits ORDER BY created_at DESC, id DESC LIMIT 20
+                """, (row, number) -> new WalletCredit(row.getString("wallet"), row.getString("reference"),
+                row.getInt("quantity"), row.getBigDecimal("amount"), row.getString("description"),
+                row.getTimestamp("created_at").toInstant()), tenantId, tenantId);
+    }
+
+    public record WalletCredit(String wallet, String reference, int quantity, BigDecimal amount,
+                               String description, Instant createdAt) {}
+
+    @Transactional
     public void debit(String tenantId, int quantity, String reference, String description) {
-        if (quantity <= 0) return;
+        if (!tryDebit(tenantId, quantity, reference, description)) {
+            throw new IllegalStateException("Insufficient SMS balance. Buy SMS credits before sending.");
+        }
+    }
+
+    @Transactional
+    public boolean tryDebit(String tenantId, int quantity, String reference, String description) {
+        if (quantity <= 0) return true;
         ensureWallet(tenantId);
         int updated = jdbcTemplate.update(
                 "UPDATE sms_wallets SET balance = balance - ?, updated_at = CURRENT_TIMESTAMP WHERE tenant_id = ? AND balance >= ?",
                 quantity,
                 tenantId,
                 quantity);
-        if (updated == 0) {
-            throw new InsufficientSmsBalanceException("Insufficient SMS balance. Buy SMS credits before sending.");
-        }
+        if (updated == 0) return false;
         BigDecimal rate = smsRate();
         ledger(tenantId, "debit", quantity, rate, amountFor(quantity), reference, description);
+        return true;
     }
 
     @Transactional

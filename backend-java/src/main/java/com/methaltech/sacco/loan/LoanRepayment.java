@@ -42,6 +42,18 @@ public class LoanRepayment {
     @Column(name = "approved_at")
     private Instant approvedAt;
 
+    @Column(name = "original_repayment_id")
+    private String originalRepaymentId;
+
+    @Column(name = "reversal_reason")
+    private String reversalReason;
+
+    @Column(name = "source_financial_transaction_id")
+    private String sourceFinancialTransactionId;
+
+    @Column(name = "security_release_amount")
+    private BigDecimal securityReleaseAmount;
+
     @Column(name = "received_at")
     private Instant receivedAt;
 
@@ -150,6 +162,46 @@ public class LoanRepayment {
         return repayment;
     }
 
+    public static LoanRepayment reversalOf(
+            LoanRepayment original,
+            String id,
+            String reference,
+            String reason,
+            String actorUserId) {
+        LoanRepayment repayment = new LoanRepayment(
+                id,
+                original.getTenantId(),
+                original.getLoanId(),
+                original.getMemberId(),
+                original.getAmount().abs(),
+                original.getChannel(),
+                reference,
+                reversalNarration(original, reason),
+                actorUserId);
+        repayment.originalRepaymentId = original.getId();
+        repayment.reversalReason = reason == null ? "" : reason.trim();
+        repayment.securityReleaseAmount = BigDecimal.ZERO;
+        repayment.approvedByUserId = actorUserId;
+        repayment.approvedAt = repayment.receivedAt;
+        return repayment;
+    }
+
+    public void linkSourceFinancialTransaction(String transactionId) {
+        this.sourceFinancialTransactionId = transactionId == null || transactionId.isBlank()
+                ? null
+                : transactionId.trim();
+    }
+
+    public void recordSecurityRelease(BigDecimal amount) {
+        this.securityReleaseAmount = amount == null ? BigDecimal.ZERO : amount.max(BigDecimal.ZERO);
+    }
+
+    private static String reversalNarration(LoanRepayment original, String reason) {
+        String value = "Reversal of " + original.getReference()
+                + (reason == null || reason.isBlank() ? "" : ": " + reason.trim());
+        return value.length() <= 240 ? value : value.substring(0, 240);
+    }
+
     public String getId() {
         return id;
     }
@@ -196,6 +248,26 @@ public class LoanRepayment {
 
     public Instant getApprovedAt() {
         return approvedAt;
+    }
+
+    public String getOriginalRepaymentId() {
+        return originalRepaymentId;
+    }
+
+    public String getReversalReason() {
+        return reversalReason;
+    }
+
+    public String getSourceFinancialTransactionId() {
+        return sourceFinancialTransactionId;
+    }
+
+    public BigDecimal getSecurityReleaseAmount() {
+        return securityReleaseAmount;
+    }
+
+    public boolean isReversal() {
+        return originalRepaymentId != null;
     }
 
     public Instant getReceivedAt() {

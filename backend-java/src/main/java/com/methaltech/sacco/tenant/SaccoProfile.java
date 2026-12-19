@@ -38,6 +38,9 @@ class SaccoProfile {
     private String phone;
     private String website;
 
+    @Column(name = "expected_member_count")
+    private Integer expectedMemberCount;
+
     @Column(name = "membership_dues_period")
     private String membershipDuesPeriod;
 
@@ -146,6 +149,11 @@ class SaccoProfile {
         this.email = email;
         this.phone = phone;
         this.website = website;
+        this.updatedAt = Instant.now();
+    }
+
+    void updateExpectedMemberCount(Integer expectedMemberCount) {
+        this.expectedMemberCount = expectedMemberCount;
         this.updatedAt = Instant.now();
     }
 

@@ -2,6 +2,8 @@ package com.methaltech.sacco.member;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -11,7 +13,6 @@ import com.methaltech.sacco.api.ApiErrorResponse;
 import com.methaltech.sacco.api.ApiResponse;
 import com.methaltech.sacco.branch.Branch;
 import com.methaltech.sacco.identity.AuditService;
-import com.methaltech.sacco.security.PasswordHasher;
 import com.methaltech.sacco.tenant.OrganizationRegistrationService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,38 +22,41 @@ import org.springframework.http.ResponseEntity;
 
 class PublicGroupRegistrationControllerTest {
 
-    private final MemberRepository memberRepository = mock(MemberRepository.class);
-    private final GroupOfficialRepository officialRepository = mock(GroupOfficialRepository.class);
     private final OrganizationRegistrationService registrationService = mock(OrganizationRegistrationService.class);
-    private final PasswordHasher passwordHasher = mock(PasswordHasher.class);
     private final AuditService auditService = mock(AuditService.class);
     private final SaccoOfficialOnboardingService onboarding = mock(SaccoOfficialOnboardingService.class);
     private final com.methaltech.sacco.config.RateLimiter limits = mock(com.methaltech.sacco.config.RateLimiter.class);
     private final HttpServletRequest request = mock(HttpServletRequest.class);
     private final PublicGroupRegistrationController controller = new PublicGroupRegistrationController(
-            memberRepository, officialRepository, registrationService, passwordHasher, auditService,
-            onboarding, limits, new com.methaltech.sacco.security.TokenGenerator());
+            registrationService, auditService, onboarding, limits,
+            new com.methaltech.sacco.security.TokenGenerator());
 
     @BeforeEach
     void configureDefaults() {
         when(request.getRemoteAddr()).thenReturn("127.0.0.1");
-        when(memberRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
-        when(officialRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        Member chairperson = mock(Member.class);
+        when(chairperson.getId()).thenReturn("member_chairperson");
+        when(chairperson.getMembershipNo()).thenReturn("VIL-0001");
+        when(onboarding.onboardSelfRegistered(
+                anyString(), anyString(), anyString(), any(Branch.class), anyList()))
+                .thenReturn(java.util.List.of(
+                        chairperson, mock(Member.class), mock(Member.class), mock(Member.class)));
     }
 
     @Test
     void activatesTheOrganizationFromTheMemberAppsExactJsonContract() {
         Branch branch = mock(Branch.class);
         when(branch.getId()).thenReturn("branch_main");
-        when(registrationService.register("Village Savers", "Kampala", "+256700000001", ""))
+        when(registrationService.register("Village Savers", "Kampala", "+256700000001", "", 40))
                 .thenReturn(new OrganizationRegistrationService.Registration(
-                        "tenant_village", "VIL", "Village Savers", branch, null));
-        when(passwordHasher.hash(any())).thenReturn(new PasswordHasher.PasswordHash("hash", "salt"));
+                        "tenant_village", "VIL", "Village Savers", branch, null,
+                        40, java.math.BigDecimal.valueOf(5000), java.math.BigDecimal.valueOf(200000)));
         when(limits.tryAcquire(any(), org.mockito.ArgumentMatchers.anyInt(), any())).thenReturn(true);
         var body = new tools.jackson.databind.ObjectMapper().readValue("""
                 {
                   "groupName": "Village Savers",
                   "address": "Kampala",
+                  "expectedMemberCount": 40,
                   "chairman": {"fullName": "Chair", "phone": "0700000001"},
                   "secretary": {"fullName": "Secretary", "phone": "0700000002"},
                   "treasurer": {"fullName": "Treasurer", "phone": "0700000003"},
@@ -62,8 +66,14 @@ class PublicGroupRegistrationControllerTest {
         ResponseEntity<?> response = controller.register(body, request);
 
         assertEquals(HttpStatus.CREATED, response.getStatusCode());
-        assertEquals("active", ((PublicGroupRegistrationController.GroupRegistrationResponse)
-                ((ApiResponse<?>) response.getBody()).data()).status());
+        PublicGroupRegistrationController.GroupRegistrationResponse responseBody =
+                (PublicGroupRegistrationController.GroupRegistrationResponse) ((ApiResponse<?>) response.getBody()).data();
+        assertEquals("active", responseBody.status());
+        assertEquals("member_chairperson", responseBody.memberId());
+        assertEquals("VIL-0001", responseBody.reference());
+        assertEquals(40, responseBody.expectedMemberCount());
+        assertEquals(java.math.BigDecimal.valueOf(5000), responseBody.annualMemberPrice());
+        assertEquals(java.math.BigDecimal.valueOf(200000), responseBody.estimatedAnnualSubscription());
         var ordered = org.mockito.Mockito.inOrder(onboarding, registrationService);
         ordered.verify(onboarding).onboardSelfRegistered(eq("tenant_village"), eq("VIL"), eq("Kampala"),
                 eq(branch), org.mockito.ArgumentMatchers.argThat(inputs -> inputs.size() == 4
@@ -76,7 +86,7 @@ class PublicGroupRegistrationControllerTest {
     @Test
     void rejectsMissingViceChairpersonBeforeSavingAnyRecords() {
         assertError(controller.register(new PublicGroupRegistrationController.GroupRegistrationRequest(
-                "Village Savers", "Kampala", official("Chair", "0700000001", null),
+                "Village Savers", "Kampala", 40, official("Chair", "0700000001", null),
                 official("Secretary", "0700000002", null), official("Treasurer", "0700000003", null),
                 null), request), "VICE_CHAIRPERSON_REQUIRED");
         org.mockito.Mockito.verifyNoInteractions(registrationService, onboarding);
@@ -108,10 +118,10 @@ class PublicGroupRegistrationControllerTest {
     void registersGroupOfficialsWithNormalizedContactsAndAudit() {
         Branch branch = mock(Branch.class);
         when(branch.getId()).thenReturn("branch_main");
-        when(registrationService.register("Village Savers", "Kampala", "+256700000001", "chair@example.com"))
+        when(registrationService.register("Village Savers", "Kampala", "+256700000001", "chair@example.com", 40))
                 .thenReturn(new OrganizationRegistrationService.Registration(
-                        "tenant_village", "VIL", "Village Savers", branch, null));
-        when(passwordHasher.hash(any())).thenReturn(new PasswordHasher.PasswordHash("hash", "salt"));
+                        "tenant_village", "VIL", "Village Savers", branch, null,
+                        40, java.math.BigDecimal.valueOf(5000), java.math.BigDecimal.valueOf(200000)));
         when(limits.tryAcquire(any(), org.mockito.ArgumentMatchers.anyInt(), any())).thenReturn(true);
 
         ResponseEntity<?> response = controller.register(request(
@@ -125,9 +135,8 @@ class PublicGroupRegistrationControllerTest {
         assertEquals("VIL-0001", body.reference());
         assertEquals("VIL", body.organizationCode());
         assertEquals("active", body.status());
-        verify(officialRepository, org.mockito.Mockito.times(4)).save(any(GroupOfficial.class));
-        verify(auditService).record(eq("tenant_village"), eq(null), any(), eq("member"),
-                eq(body.memberId()), eq("127.0.0.1"));
+        verify(auditService).record(eq("tenant_village"), eq(null), any(), eq("tenant"),
+                eq("tenant_village"), eq("127.0.0.1"));
     }
 
     private PublicGroupRegistrationController.GroupRegistrationRequest request(
@@ -135,7 +144,7 @@ class PublicGroupRegistrationControllerTest {
             PublicGroupRegistrationController.OfficialRequest secretary,
             PublicGroupRegistrationController.OfficialRequest treasurer) {
         return new PublicGroupRegistrationController.GroupRegistrationRequest(
-                "Village Savers", "Kampala", chairman, secretary, treasurer,
+                "Village Savers", "Kampala", 40, chairman, secretary, treasurer,
                 official("Vice chair", "0700000004", null));
     }
 

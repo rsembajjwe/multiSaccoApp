@@ -8,6 +8,7 @@ import com.methaltech.sacco.identity.AuthService;
 import java.time.LocalDate;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -24,6 +25,26 @@ class DepositReportController {
     private final DepositReportService reportService;
     private final AuthService authService;
     private final BranchRepository branchRepository;
+
+    @GetMapping("/platform-reports/sacco-deposit-channels")
+    ResponseEntity<?> depositChannels(
+            @RequestHeader(name = "Authorization", required = false) String authorization,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(defaultValue = "") String tenantId,
+            @RequestParam(defaultValue = "") String product,
+            @RequestParam(defaultValue = "0") int page) {
+        AuthService.CurrentSession session = authService.currentSession(authorization);
+        if (session == null) return authService.authRequired();
+        if (!authService.isPlatform(session.user()) || !authService.hasPermission(session.user(), "reports:view")) {
+            return authService.permissionRequired("reports:view");
+        }
+        if (to.isBefore(from) || to.isAfter(from.plusDays(365)) || page < 0) {
+            return ResponseEntity.badRequest().body(ApiErrorResponse.of(400, "INVALID_REPORT_FILTERS",
+                    "Choose a valid page and a date range of up to 366 days."));
+        }
+        return ResponseEntity.ok(ApiResponse.of(reportService.depositChannels(from, to, tenantId, product, page)));
+    }
 
     @GetMapping("/reports/fund-deposits")
     ResponseEntity<?> fundDeposits(

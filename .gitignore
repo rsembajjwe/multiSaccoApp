@@ -1,6 +1,7 @@
 node_modules/
 dist/
 dist-vite/
+/.frontend-release.*/
 coverage/
 target/
 backups/

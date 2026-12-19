@@ -1902,6 +1902,19 @@ export const db = {
   ],
   governanceMeetings: [
     {
+      id: "meeting_green_demo_agm",
+      tenantId: "tenant_green",
+      title: "Sample Annual General Meeting",
+      meetingType: "agm",
+      scheduledAt: "2026-12-05T07:00:00.000Z",
+      chairUserId: "user_green_admin",
+      status: "completed",
+      minutes: "Demo minutes for the Member portal.\nThe Chairperson presented the annual report, the Treasurer reviewed savings and loans, and members discussed priorities for the next year.",
+      createdByUserId: "user_green_admin",
+      createdAt: now(),
+      updatedAt: now()
+    },
+    {
       id: "meeting_green_0001",
       tenantId: "tenant_green",
       title: "Quarterly Credit Committee",

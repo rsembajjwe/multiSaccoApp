@@ -39,6 +39,22 @@ public class TenantPurgeService {
 
     private static final Logger log = LoggerFactory.getLogger(TenantPurgeService.class);
     private static final Pattern SAFE_TABLE_NAME = Pattern.compile("[A-Za-z0-9_]+");
+    private static final List<String> FINANCIAL_RECORD_TABLES = List.of(
+            "asset_lifecycle_events", "assets", "expenses", "financial_accounts", "financial_transactions",
+            "loan_appraisals", "loan_extensions", "loan_guarantors", "loan_payout_requests",
+            "loan_penalty_assessments", "loan_recovery_allocations", "loan_recovery_cases",
+            "loan_repayment_schedules", "loan_repayments", "loan_write_offs", "loans",
+            "member_sms_wallet_ledger", "mobile_money_callbacks", "mobile_money_payment_requests",
+            "pesapal_member_purchase_orders", "pesapal_payment_orders", "sacco_funding_sources",
+            "savings_transfers", "sms_wallet_ledger", "statement_lines", "subscription_payments",
+            "treasury_cash_entries", "welfare_claims");
+    private static final List<FinancialCheck> BALANCE_CHECKS = List.of(
+            new FinancialCheck("member_fund_balances", "balance <> 0"),
+            new FinancialCheck("member_sms_wallets", "balance <> 0"),
+            new FinancialCheck("member_subscriptions", "paid <> 0"),
+            new FinancialCheck("members", "savings_balance <> 0 OR shares_balance <> 0 OR welfare_balance <> 0 OR savings_hold <> 0"),
+            new FinancialCheck("sms_wallets", "balance <> 0"),
+            new FinancialCheck("subscriptions", "paid <> 0"));
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -85,8 +101,13 @@ public class TenantPurgeService {
     @Transactional
     public int purgeTenantsStrict(Collection<String> tenantIds) {
         List<String> targets = normalizeTargets(tenantIds);
+        if (targets.isEmpty()) return 0;
+        String schema = tenantSchema();
+        if (schema == null) throw new TenantPurgeIncompleteException(List.of("tenants"));
+        List<FinancialCheck> checks = financialChecks(schema);
+        lockFinancialTables(schema, checks);
         List<String> protectedTenants = targets.stream()
-                .filter(this::hasPostedFinancialHistory)
+                .filter(tenant -> hasFinancialHistory(schema, checks, tenant))
                 .toList();
         if (!protectedTenants.isEmpty()) {
             throw new TenantHasFinancialHistoryException(protectedTenants);
@@ -214,7 +235,7 @@ public class TenantPurgeService {
         private final transient List<String> tenantIds;
 
         TenantHasFinancialHistoryException(List<String> tenantIds) {
-            super("Tenant purge blocked because posted financial history exists: " + tenantIds);
+            super("Tenant purge blocked because financial records or balances exist: " + tenantIds);
             this.tenantIds = List.copyOf(tenantIds);
         }
 
@@ -223,18 +244,44 @@ public class TenantPurgeService {
         }
     }
 
-    private boolean hasPostedFinancialHistory(String tenantId) {
-        String schema = tenantSchema();
-        if (schema == null || !tableExists(schema, "financial_transactions")) {
-            return false;
+    private List<FinancialCheck> financialChecks(String schema) {
+        List<FinancialCheck> checks = new ArrayList<>();
+        for (String table : FINANCIAL_RECORD_TABLES) {
+            if (tableExists(schema, table)) checks.add(new FinancialCheck(table, "1 = 1"));
         }
-        Integer count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM " + qualifiedName(schema, "financial_transactions")
-                        + " WHERE tenant_id = ? AND LOWER(status) = 'posted'",
-                Integer.class,
-                tenantId);
-        return count != null && count > 0;
+        for (FinancialCheck check : BALANCE_CHECKS) {
+            if (tableExists(schema, check.table())) checks.add(check);
+        }
+        return checks;
     }
+
+    private boolean hasFinancialHistory(String schema, List<FinancialCheck> checks, String tenantId) {
+        return checks.stream().anyMatch(check -> Boolean.TRUE.equals(jdbcTemplate.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM " + qualifiedName(schema, check.table())
+                        + " WHERE tenant_id = ? AND (" + check.predicate() + "))",
+                Boolean.class, tenantId)));
+    }
+
+    private void lockFinancialTables(String schema, List<FinancialCheck> checks) {
+        jdbcTemplate.execute((org.springframework.jdbc.core.ConnectionCallback<Void>) connection -> {
+            if (!"PostgreSQL".equals(connection.getMetaData().getDatabaseProductName())) return null;
+            try (var statement = connection.createStatement()) {
+                statement.execute("SET LOCAL lock_timeout = '3s'");
+                // Prevent new finance activity between the eligibility check and the delete sweep.
+                String tables = checks.stream().map(check -> qualifiedName(schema, check.table()))
+                        .sorted().collect(Collectors.joining(", "));
+                if (!tables.isEmpty()) statement.execute("LOCK TABLE " + tables + " IN SHARE ROW EXCLUSIVE MODE");
+            } catch (java.sql.SQLException error) {
+                if ("55P03".equals(error.getSQLState())) {
+                    throw new TenantPurgeIncompleteException(List.of("financial activity in progress"));
+                }
+                throw error;
+            }
+            return null;
+        });
+    }
+
+    private record FinancialCheck(String table, String predicate) {}
 
     private List<String> normalizeTargets(Collection<String> tenantIds) {
         if (tenantIds == null) {

@@ -31,16 +31,29 @@ class MemberSession {
     @Column(name = "created_at")
     private Instant createdAt;
 
+    @Column(name = "device_label", length = 80)
+    private String deviceLabel;
+
+    @Column(length = 20)
+    private String platform;
+
     protected MemberSession() {
     }
 
     MemberSession(String id, String memberId, String tenantId, String tokenHash, Instant expiresAt) {
+        this(id, memberId, tenantId, tokenHash, expiresAt, "Unknown device", "unknown");
+    }
+
+    MemberSession(String id, String memberId, String tenantId, String tokenHash, Instant expiresAt,
+            String deviceLabel, String platform) {
         this.id = id;
         this.memberId = memberId;
         this.tenantId = tenantId;
         this.tokenHash = tokenHash;
         this.expiresAt = expiresAt;
         this.createdAt = Instant.now();
+        this.deviceLabel = deviceLabel;
+        this.platform = platform;
     }
 
     String getId() {
@@ -51,8 +64,24 @@ class MemberSession {
         return memberId;
     }
 
+    String getTenantId() {
+        return tenantId;
+    }
+
     Instant getExpiresAt() {
         return expiresAt;
+    }
+
+    Instant getCreatedAt() {
+        return createdAt;
+    }
+
+    String getDeviceLabel() {
+        return deviceLabel;
+    }
+
+    String getPlatform() {
+        return platform;
     }
 
     void extendTo(Instant expiresAt) {

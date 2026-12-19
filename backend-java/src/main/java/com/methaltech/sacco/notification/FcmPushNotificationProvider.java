@@ -7,6 +7,7 @@ import com.google.firebase.messaging.FirebaseMessaging;
 import com.google.firebase.messaging.Message;
 import com.google.firebase.messaging.Notification;
 import com.methaltech.sacco.member.Member;
+import com.methaltech.sacco.member.MemberRepository;
 import java.io.InputStream;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -16,8 +17,8 @@ import org.springframework.stereotype.Component;
 /**
  * Real mobile push via Firebase Cloud Messaging. Active when
  * {@code sacco.providers.push=fcm} (set {@code SACCO_PUSH_PROVIDER=fcm}); otherwise the
- * demo stub stays in charge. The member app subscribes to the topic {@code member_<id>}
- * at sign-in, so this sends to that topic — no per-device tokens are stored server-side.
+ * demo stub stays in charge. Delivery uses device tokens registered through an authenticated
+ * member or staff session; clients cannot select another account's notification audience.
  */
 @Component
 @ConditionalOnProperty(name = "sacco.providers.push", havingValue = "fcm")
@@ -25,14 +26,20 @@ class FcmPushNotificationProvider implements NotificationProvider {
 
     private final String providerId;
     private final String credentialsResource;
+    private final MemberRepository memberRepository;
+    private final PushDeviceRegistrationService registrations;
     private volatile boolean initialised;
 
     FcmPushNotificationProvider(
             @Value("${sacco.providers.push:fcm}") String providerId,
             @Value("${sacco.providers.push.fcm.credentials:firebase-service-account.json}")
-                    String credentialsResource) {
+                    String credentialsResource,
+            MemberRepository memberRepository,
+            PushDeviceRegistrationService registrations) {
         this.providerId = providerId;
         this.credentialsResource = credentialsResource;
+        this.memberRepository = memberRepository;
+        this.registrations = registrations;
     }
 
     private synchronized void ensureInitialised() {
@@ -72,28 +79,19 @@ class FcmPushNotificationProvider implements NotificationProvider {
         if (recipient == null || recipient.isBlank()) {
             return NotificationSendResult.failed("No member id for push delivery.");
         }
-        return sendToTopic("member_" + recipient, title, message);
-    }
-
-    /** Sends a notification-type push to an arbitrary FCM topic (e.g. a staff topic). */
-    NotificationSendResult sendToTopic(String topic, String title, String message) {
-        if (topic == null || topic.isBlank()) {
-            return NotificationSendResult.failed("No topic for push delivery.");
+        Member member = memberRepository.findById(recipient).orElse(null);
+        if (member == null) {
+            return NotificationSendResult.failed("Member not found for push delivery.");
         }
-        try {
-            ensureInitialised();
-            Message push = Message.builder()
-                    .setTopic(topic)
-                    .setNotification(Notification.builder()
-                            .setTitle(title == null || title.isBlank() ? "SACCO" : title)
-                            .setBody(message == null ? "" : message)
-                            .build())
-                    .build();
-            String id = FirebaseMessaging.getInstance().send(push);
-            return NotificationSendResult.sent(id, "FCM push sent to topic " + topic);
-        } catch (Exception exception) {
-            return NotificationSendResult.failed("FCM push failed: " + exception.getMessage());
+        var tokens = registrations.memberTokens(member.getTenantId(), member.getId());
+        if (tokens.isEmpty()) {
+            return NotificationSendResult.failed("No registered member devices for push delivery.");
         }
+        NotificationSendResult last = null;
+        for (String token : tokens) {
+            last = sendToToken(token, title, message);
+        }
+        return last;
     }
 
     NotificationSendResult sendToToken(String token, String title, String message) {

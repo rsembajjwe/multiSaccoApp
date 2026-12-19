@@ -1,8 +1,11 @@
 package com.methaltech.sacco.tenant;
 
+import com.methaltech.sacco.finance.FinancialSetupProgress;
 import java.math.BigDecimal;
+import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class SaccoSettingsService {
@@ -11,10 +14,13 @@ public class SaccoSettingsService {
 
     private final SaccoProfileRepository profileRepository;
     private final JdbcTemplate jdbcTemplate;
+    private final FinancialSetupProgress setupProgress;
 
-    SaccoSettingsService(SaccoProfileRepository profileRepository, JdbcTemplate jdbcTemplate) {
+    SaccoSettingsService(SaccoProfileRepository profileRepository, JdbcTemplate jdbcTemplate,
+            FinancialSetupProgress setupProgress) {
         this.profileRepository = profileRepository;
         this.jdbcTemplate = jdbcTemplate;
+        this.setupProgress = setupProgress;
     }
 
     public MemberKycPolicy memberKycPolicy(String tenantId) {
@@ -36,6 +42,28 @@ public class SaccoSettingsService {
 
     public record MemberKycPolicy(boolean kycRequired, boolean ninRequired) {}
 
+    public List<MemberDuesRate> memberDuesRates(String tenantId) {
+        return jdbcTemplate.query("""
+                SELECT billing_year, frequency, new_member_amount, continuing_member_amount
+                FROM sacco_member_dues_rates WHERE tenant_id = ? ORDER BY billing_year DESC
+                """, (row, index) -> new MemberDuesRate(row.getInt(1), row.getString(2),
+                row.getBigDecimal(3), row.getBigDecimal(4)), tenantId);
+    }
+
+    void saveMemberDuesRate(String tenantId, MemberDuesRate rate) {
+        jdbcTemplate.update("""
+                INSERT INTO sacco_member_dues_rates
+                    (tenant_id, billing_year, frequency, new_member_amount, continuing_member_amount)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (tenant_id, billing_year) DO UPDATE SET
+                    frequency = EXCLUDED.frequency,
+                    new_member_amount = EXCLUDED.new_member_amount,
+                    continuing_member_amount = EXCLUDED.continuing_member_amount
+                """, tenantId, rate.year(), rate.frequency(), rate.newMemberAmount(), rate.continuingMemberAmount());
+    }
+
+    public record MemberDuesRate(int year, String frequency, BigDecimal newMemberAmount, BigDecimal continuingMemberAmount) {}
+
     public BigDecimal loanInterestRateForTenant(String tenantId) {
         if (tenantId == null || tenantId.isBlank()) return DEFAULT_LOAN_INTEREST_RATE;
         return profileRepository.findByTenantId(tenantId)
@@ -51,6 +79,16 @@ public class SaccoSettingsService {
 
     public void updateLoanDefaultCharge(String tenantId, BigDecimal charge) {
         jdbcTemplate.update("update tenants set loan_default_charge = ? where id = ?", charge, tenantId);
+        setupProgress.record(tenantId, FinancialSetupProgress.LOAN_CHARGE);
+    }
+
+    @Transactional
+    public SaccoProfile saveProfile(SaccoProfile profile, boolean withdrawalWindowSelected) {
+        SaccoProfile saved = profileRepository.save(profile);
+        if (withdrawalWindowSelected) {
+            setupProgress.record(saved.getTenantId(), FinancialSetupProgress.WITHDRAWAL_WINDOW);
+        }
+        return saved;
     }
 
     public LoanCreditPolicy loanCreditPolicyForTenant(String tenantId) {

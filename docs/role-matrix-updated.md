@@ -6,9 +6,13 @@
 
 > **V200 policy:** `Chairperson` is the single protected SACCO tenant-administrator role. The separate `SACCO Administrator` and `SACCO Administrator / Chairperson` role names are retired and cannot be recreated.
 
-> **V204 posting policy:** only the protected tenant `Treasurer` role may hold or exercise `transactions:create`, `transactions:approve`, or `accounting:post`. This rule supersedes older role entries below that list posting permissions for Chairperson, Accountant, or Teller roles. The backend also enforces Treasurer identity, so granting one of these permissions to another SACCO role does not authorize fund posting.
+> **Current fund-posting policy.** V204 reserves accounting posting (`accounting:post`) for the Treasurer. V226 grants the Secretary `transactions:create` and `transactions:approve` alongside the Treasurer. The fund-posting endpoint checks both the tenant role and the permission.
+
+> **Current loan workflow.** The Chairperson or Treasurer records a signed form after payment. Existing applications can still use appraisal, final approval, and disbursement. See the [signed paper loan workflow](loan-requisition-workflow.md).
 
 > **V214 communication policy:** only the protected tenant `Secretary` role may hold or exercise `notifications:sms-manage`. The Secretary sends immediate or multi-date scheduled SACCO bulk SMS messages to all or selected members and may simultaneously email active members with usable addresses. The Chairperson retains notification configuration and oversight but cannot send these broadcasts.
+
+> **V249 member-intake policy:** public SACCO registration provisions the four founding officials. Every later direct or bulk member registration requires both `members:create` and the live Secretary assignment linked to the signed-in staff account. A stale/custom permission grant is not sufficient.
 
 This reflects the permission catalog **after migrations V109–V112**. Where a role's authority changed in this pass, it is marked **[changed]**.
 
@@ -45,7 +49,7 @@ New permissions introduced: `audit:view`, `welfare:view`, `welfare:manage`, `mem
 ## Current SACCO role → permissions
 
 ### Chairperson  *(protected SACCO tenant administrator)*
-`audit:view` · `accounting:post/view` · `approvals:decide/view` · `complaints:manage/view` · `dashboard:view` · `finance-source:manage/view` · `fund-types:manage/view` · `governance:manage/view` · `loans:approve/create/view/`**`disburse`** · `member-subscription:view/manage` · `members:approve/create/view` · `notifications:manage/view` · `operations:view` · `reports:view` · `roles:create/view` · `sacco-profile:manage` · `savings-transfer:approve/create/view` · `subscriptions:view` · `tenants:manage/view` · `transactions:approve/create/view` · `users:create/view` · `welfare:view/manage`
+`audit:view` · `accounting:post/view` · `approvals:decide/view` · `complaints:manage/view` · `dashboard:view` · `finance-source:manage/view` · `fund-types:manage/view` · `governance:manage/view` · `loans:approve/create/view/`**`disburse`** · `member-subscription:view/manage` · `members:approve/view` · `notifications:manage/view` · `operations:view` · `reports:view` · `roles:create/view` · `sacco-profile:manage` · `savings-transfer:approve/create/view` · `subscriptions:view` · `tenants:manage/view` · `transactions:approve/create/view` · `users:create/view` · `welfare:view/manage`
 
 ### Treasurer  *(finance; transfer maker, disbursing officer)*  **[changed]**
 `accounting:post/view` · `approvals:view` · `complaints:view` · `dashboard:view` · `finance-source:manage/view` · `fund-types:view` · `loans:disburse` · `member-subscription:view/manage` · `members:view` · `operations:view` · `reports:view` · `savings-transfer:approve/create/view` · `transactions:approve/create/view` · `welfare:view`

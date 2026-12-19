@@ -492,6 +492,11 @@ function sum(rows, ...keys) {
 }
 
 function formatValue(row, column) {
+  const normalizedColumn = String(column || "").toLowerCase();
+  if (["reference", "reversalreference", "receiptno"].includes(normalizedColumn)) {
+    const value = row[column] ?? row[snake(column)] ?? row[camelFallback(column)] ?? "";
+    return escapeHtml(transactionDisplayReference(value) || "-");
+  }
   return TerekaFormatters.formatTableValue(row, column, currentRegion());
 }
 
@@ -585,30 +590,35 @@ function escapeHtml(value) {
 
 function loanApplicationCode(loan) {
   if (!loan) return "";
-  const tenant = tenantRows().find((item) => item.id === loan.tenantId) || dataRows("tenants").find((item) => item.id === loan.tenantId) || {};
-  const saccoCode = String(tenant.abbreviation || tenant.code || loan.saccoCode || "SACCO")
+  const supplied = String(loan.applicationNo || "").trim();
+  if (supplied) return supplied;
+  const source = String(loan.id || loan.reference || "")
+    .replace(/^loan[_-]?/i, "")
     .toUpperCase()
-    .replace(/[^A-Z0-9]/g, "")
-    .slice(0, 10) || "SACCO";
-  const receivedAt = loan.createdAt || loan.submittedAt || loan.appliedAt || loan.receivedAt || loan.updatedAt || new Date().toISOString();
-  const date = String(receivedAt).slice(0, 10).replace(/-/g, "") || "00000000";
-  const uniqueSource = String(loan.id || loan.applicationNo || loan.reference || "");
-  const digits = uniqueSource.replace(/\D/g, "");
-  const suffix = (digits || loanApplicationHash(uniqueSource)).slice(-4).padStart(4, "0");
-  return `${saccoCode}-${date}-${suffix}`;
+    .replace(/[^A-Z0-9]/g, "");
+  if (!source) return "LN-UNKNOWN";
+  return `LN-${source.length <= 10 ? source : `${source.slice(0, 5)}${source.slice(-5)}`}`;
 }
 
-function loanApplicationHash(value) {
-  let hash = 0;
-  String(value || "loan").split("").forEach((char) => {
-    hash = ((hash * 31) + char.charCodeAt(0)) % 10000;
-  });
-  return String(hash).padStart(4, "0");
+function transactionDisplayReference(value) {
+  const reference = String(value || "").trim();
+  if (!reference) return reference;
+  if (reference.startsWith("RCT-")) return `RCT-${transactionDisplayReference(reference.slice(4))}`;
+  if (/^loan-payout-loan_/i.test(reference)) {
+    return loanApplicationCode({ id: reference.slice("loan-payout-".length) });
+  }
+  if (/^loan_/i.test(reference)) return loanApplicationCode({ id: reference });
+  const legacyRepayment = reference.match(/^[A-Z0-9]{2,16}-LR-([A-F0-9]{10})$/i);
+  if (legacyRepayment) return `LR-${legacyRepayment[1].toUpperCase()}`;
+  const legacySplit = reference.match(/^SPLIT-([A-F0-9]{16,32})(.*)$/i);
+  if (!legacySplit) return reference;
+  const token = legacySplit[1].toUpperCase();
+  return `SPL-${token.slice(0, 5)}${token.slice(-5)}${legacySplit[2].toUpperCase()}`;
 }
 
 function financeLoanDisplayRows(rows = []) {
   return (rows || []).map((row) => ({
     ...row,
-    applicationNo: loanApplicationCode(row)
+    applicationNo: row.applicationNo || loanApplicationCode(row)
   }));
 }

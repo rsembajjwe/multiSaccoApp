@@ -32,4 +32,13 @@ public final class PhoneNumberNormalizer {
     public static boolean isUgandanMobile(String value) {
         return value != null && normalizeUgandan(value).matches("^\\+2567[0-9]{8}$");
     }
+
+    public static String checkoutPhone(String supplied, String fallback) {
+        if (supplied == null || supplied.isBlank()) return fallback;
+        String normalized = normalizeUgandan(supplied);
+        if (!isUgandanMobile(normalized)) {
+            throw new IllegalArgumentException("Enter a valid Ugandan mobile number for the payer.");
+        }
+        return normalized;
+    }
 }

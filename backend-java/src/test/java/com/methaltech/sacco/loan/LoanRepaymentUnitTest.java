@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigDecimal;
@@ -83,6 +84,46 @@ class LoanRepaymentUnitTest {
     }
 
     @Test
+    void repaymentReversalKeepsOriginalAndCreatesLinkedPositiveCorrection() {
+        LoanRepayment original = new LoanRepayment(
+                "repayment_original", TENANT, LOAN, MEMBER, new BigDecimal("60000"),
+                "cash", "LR-ORIGINAL", "Counter repayment", "user_green_treasurer");
+        original.recordSecurityRelease(new BigDecimal("25000"));
+
+        LoanRepayment reversal = LoanRepayment.reversalOf(
+                original,
+                "repayment_reversal",
+                "LR-ORIGINAL-REV-123",
+                "Payment recorded twice",
+                "user_green_treasurer");
+
+        assertEquals("repayment_original", reversal.getOriginalRepaymentId());
+        assertEquals("Payment recorded twice", reversal.getReversalReason());
+        assertEquals(0, reversal.getAmount().compareTo(new BigDecimal("60000")));
+        assertEquals(0, original.getSecurityReleaseAmount().compareTo(new BigDecimal("25000")));
+        assertEquals(0, reversal.getSecurityReleaseAmount().compareTo(BigDecimal.ZERO));
+        assertEquals(LoanRepayment.STATUS_POSTED, reversal.getStatus());
+        assertTrue(reversal.isReversal());
+        assertFalse(original.isReversal());
+    }
+
+    @Test
+    void repaymentRecordsExactCollateralReleasedInsteadOfAssumingPaymentAmount() {
+        Loan loan = LoanFixtures.activeLoanWithBalance(new BigDecimal("100000"));
+        loan.setSecuredHoldAmount(new BigDecimal("25000"));
+        LoanRepayment repayment = new LoanRepayment(
+                "repayment_security", TENANT, LOAN, MEMBER, new BigDecimal("60000"),
+                "cash", "LR-SECURITY", "Counter repayment", "user_green_treasurer");
+
+        BigDecimal released = loan.reduceSecuredHold(repayment.getAmount());
+        repayment.recordSecurityRelease(released);
+        loan.restoreSecuredHold(repayment.getSecurityReleaseAmount());
+
+        assertEquals(0, repayment.getSecurityReleaseAmount().compareTo(new BigDecimal("25000")));
+        assertEquals(0, loan.getSecuredHoldAmount().compareTo(new BigDecimal("25000")));
+    }
+
+    @Test
     void recordRepaymentReducesBalanceAndKeepsLoanActive() {
         Loan loan = LoanFixtures.activeLoanWithBalance(new BigDecimal("100000"));
 
@@ -103,14 +144,28 @@ class LoanRepaymentUnitTest {
     }
 
     @Test
-    void recordRepaymentClampsOverpaymentAtZero() {
+    void restoringReversedRepaymentReopensLoanAndRestoresBalance() {
+        Loan loan = LoanFixtures.activeLoanWithBalance(new BigDecimal("100000"));
+        loan.recordRepayment(new BigDecimal("100000"));
+
+        loan.restoreReversedRepayment(new BigDecimal("100000"));
+
+        assertEquals(0, loan.getBalance().compareTo(new BigDecimal("100000")));
+        assertEquals("active", loan.getStatus());
+        assertEquals("Repayment Reversed", loan.getStage());
+    }
+
+    @Test
+    void recordRepaymentRejectsOverpaymentWithoutChangingLoan() {
         Loan loan = LoanFixtures.activeLoanWithBalance(new BigDecimal("100000"));
 
-        loan.recordRepayment(new BigDecimal("120000"));
+        IllegalArgumentException error = assertThrows(
+                IllegalArgumentException.class,
+                () -> loan.recordRepayment(new BigDecimal("120000")));
 
-        assertEquals(0, loan.getBalance().compareTo(BigDecimal.ZERO));
-        assertEquals("paid", loan.getStatus());
-        assertEquals("Paid", loan.getStage());
+        assertEquals("Repayment amount cannot exceed the outstanding loan balance.", error.getMessage());
+        assertEquals(0, loan.getBalance().compareTo(new BigDecimal("100000")));
+        assertEquals("active", loan.getStatus());
     }
 
     @Test

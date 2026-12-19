@@ -191,9 +191,9 @@ async function submitMemberLoan(event) {
         guarantors
       })
     });
-    state.memberLoanMessage = `Submitted loan application ${loan.applicationNo || loan.id}.`;
+    state.memberLoanMessage = `Submitted loan application ${loanApplicationCode(loan)}.`;
     await refreshMember();
-    state.memberLoanMessage = `Submitted loan application ${loan.applicationNo || loan.id}.`;
+    state.memberLoanMessage = `Submitted loan application ${loanApplicationCode(loan)}.`;
     renderShell();
   } catch (error) {
     state.memberLoanMessage = "Submitted loan application for SACCO review.";
@@ -685,29 +685,6 @@ function discardMemberDraft(draftId) {
   state.memberData.drafts = state.memberData.drafts.filter((draft) => draft.id !== draftId);
   persistMemberDrafts();
   renderShell();
-}
-
-async function decideMemberGuarantor(guarantorId, status) {
-  state.memberGuarantorMessage = "";
-  state.memberGuarantorError = "";
-  if (blockOfflineMemberAction("memberGuarantorError")) return;
-  try {
-    const request = await api(`/member-auth/guarantor-requests/${encodeURIComponent(guarantorId)}/status`, {
-      method: "PATCH",
-      body: JSON.stringify({ status })
-    });
-    state.memberGuarantorMessage = normal(request.status) === "accepted"
-      ? "Guarantor request accepted. Please sign the physical loan form at the SACCO office."
-      : `Guarantor request ${request.status}.`;
-    await refreshMember();
-    state.memberGuarantorMessage = normal(request.status) === "accepted"
-      ? "Guarantor request accepted. Please sign the physical loan form at the SACCO office."
-      : `Guarantor request ${request.status}.`;
-    renderShell();
-  } catch (error) {
-    state.memberGuarantorError = error.message;
-    renderShell();
-  }
 }
 
 async function acknowledgeMemberNotification(notificationId) {

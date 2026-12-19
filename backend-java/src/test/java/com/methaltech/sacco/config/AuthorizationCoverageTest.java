@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -28,8 +29,12 @@ class AuthorizationCoverageTest {
     private static final Pattern FIRST_STRING = Pattern.compile("\"([^\"]*)\"");
 
     private static final List<String> GUARD_TOKENS = List.of(
-            "currentSession(", "requirePlatform(", "hasPermission(", "currentUser(",
-            "platformReportGuard(", "context(authorization,");
+            "currentSession(", "requirePlatform(", "hasPermission(", "currentUser(");
+    private static final Map<String, String> DELEGATED_GUARDS = Map.of(
+            "DepositReportController.java", "platformReportGuard",
+            "GovernanceController.java", "updateMeetingRecord",
+            "LoanServicingController.java", "context",
+            "RelworxSaccoSettingsController.java", "requireAccess");
 
     private static final Set<String> PUBLIC_ENDPOINTS = Set.of(
             "GET /api/v1/health",
@@ -72,6 +77,7 @@ class AuthorizationCoverageTest {
         String src = Files.readString(controller);
         Matcher classMapping = CLASS_MAPPING.matcher(src);
         String prefix = classMapping.find() ? classMapping.group(1) : "";
+        String delegatedGuard = delegatedGuard(controller, src);
         Matcher handler = HANDLER.matcher(src);
         while (handler.find()) {
             String verb = handler.group(1).toUpperCase();
@@ -84,12 +90,23 @@ class AuthorizationCoverageTest {
             }
             String route = path.startsWith("/api/v1") ? path : prefix + path;
             String body = methodBody(src, handler.end());
-            boolean guarded = GUARD_TOKENS.stream().anyMatch(body::contains);
+            boolean guarded = GUARD_TOKENS.stream().anyMatch(body::contains)
+                    || (delegatedGuard != null && body.contains(delegatedGuard + "(authorization"));
             String key = verb + " " + route;
             if (!guarded && !isPublic(route, key)) {
                 violations.add(key + "   (" + controller.getFileName() + ")");
             }
         }
+    }
+
+    private String delegatedGuard(Path controller, String source) {
+        String name = DELEGATED_GUARDS.get(controller.getFileName().toString());
+        if (name == null) return null;
+        Pattern declaration = Pattern.compile("(?m)^\\s*private\\s+[\\w<>?]+\\s+" + Pattern.quote(name) + "\\(");
+        Matcher match = declaration.matcher(source);
+        if (!match.find()) return null;
+        String body = methodBody(source, match.end());
+        return body.contains("currentSession(authorization)") && body.contains("hasPermission(") ? name : null;
     }
 
     private boolean isPublic(String route, String key) {

@@ -8,9 +8,9 @@ import org.springframework.stereotype.Component;
 /**
  * Mobile-app push channel. Config-swappable stub matching the demo SMS/email/WhatsApp providers; swapping
  * {@code sacco.providers.push} to a real provider id (e.g. Firebase Cloud Messaging) lets a production
- * implementation take over. The recipient is the member id — the mobile app subscribes to the FCM topic
- * {@code member_<id>} at sign-in, so no device token needs to be persisted server-side for the stub. Push
- * is a free/included channel and is not metered for billing.
+ * implementation take over. The recipient is the member id; a production provider resolves that identity
+ * to device tokens registered through authenticated sessions. Push is a free/included channel and is not
+ * metered for billing.
  */
 @Component
 @ConditionalOnProperty(name = "sacco.providers.push", havingValue = "demo_push", matchIfMissing = true)

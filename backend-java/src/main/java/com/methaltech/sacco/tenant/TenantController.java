@@ -1,5 +1,6 @@
 package com.methaltech.sacco.tenant;
 
+
 import com.methaltech.sacco.api.ApiErrorResponse;
 import com.methaltech.sacco.api.ApiResponse;
 import com.methaltech.sacco.api.PageParams;
@@ -74,6 +75,7 @@ class TenantController {
     private final SmsWalletService smsWalletService;
     private final SaccoKycReadinessService saccoKycReadinessService;
     private final OrganizationCodeGenerator organizationCodeGenerator;
+    private final SaccoSettingsService saccoSettings;
     private final boolean provisionStarterMembers;
     private final boolean tenantPurgeEnabled;
     private final boolean mobileMoneyPaymentsEnabled;
@@ -98,6 +100,7 @@ class TenantController {
             SmsWalletService smsWalletService,
             SaccoKycReadinessService saccoKycReadinessService,
             OrganizationCodeGenerator organizationCodeGenerator,
+            SaccoSettingsService saccoSettings,
             @org.springframework.beans.factory.annotation.Value("${sacco.provision-starter-members:false}") boolean provisionStarterMembers,
             @org.springframework.beans.factory.annotation.Value("${sacco.tenant-purge.enabled:false}") boolean tenantPurgeEnabled,
             @org.springframework.beans.factory.annotation.Value("${sacco.integrations.mobile-money.payments-enabled:false}") boolean mobileMoneyPaymentsEnabled) {
@@ -120,6 +123,7 @@ class TenantController {
         this.smsWalletService = smsWalletService;
         this.saccoKycReadinessService = saccoKycReadinessService;
         this.organizationCodeGenerator = organizationCodeGenerator;
+        this.saccoSettings = saccoSettings;
         this.provisionStarterMembers = provisionStarterMembers;
         this.tenantPurgeEnabled = tenantPurgeEnabled;
         this.mobileMoneyPaymentsEnabled = mobileMoneyPaymentsEnabled;
@@ -1029,7 +1033,9 @@ class TenantController {
             }
             profile.updateBranding(logoDataUrl);
         }
-        SaccoProfile savedProfile = saccoProfileRepository.save(profile);
+        boolean withdrawalWindowSelected = body.savingsCyclePeriod() != null && !body.savingsCyclePeriod().isBlank()
+                && authService.isChairperson(currentSession.user());
+        SaccoProfile savedProfile = saccoSettings.saveProfile(profile, withdrawalWindowSelected);
         auditService.record(
                 tenantId,
                 currentSession.user(),

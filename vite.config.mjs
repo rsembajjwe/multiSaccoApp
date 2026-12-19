@@ -5,7 +5,7 @@ import { defineConfig } from "vite";
 import { transform } from "esbuild";
 
 const root = process.cwd();
-const outDir = "dist-vite";
+const outDir = process.env.SACCO_VITE_OUT_DIR || "dist-vite";
 const classicBundleVersion = "20261201-member-kyc";
 
 export default defineConfig({
@@ -28,39 +28,15 @@ export default defineConfig({
       input: path.join(root, "vite-entry.html")
     }
   },
-  plugins: [portalEntryRoutes(), classicScriptAssetBridge()]
+  plugins: [classicScriptAssetBridge()]
 });
-
-function portalEntryRoutes() {
-  const portalEntries = new Set(["/portal", "/portal/", "/AdminPortal", "/AdminPortal/"]);
-  const retiredRootEntries = new Set(["/", "/index.html"]);
-  return {
-    name: "tereka-portal-entry-routes",
-    apply: "serve",
-    configureServer(server) {
-      server.middlewares.use((request, response, next) => {
-        const url = new URL(request.url || "/", "http://127.0.0.1");
-        if (retiredRootEntries.has(url.pathname)) {
-          response.statusCode = 404;
-          response.setHeader("Content-Type", "text/plain; charset=utf-8");
-          response.end("Not found");
-          return;
-        }
-        if (portalEntries.has(url.pathname)) {
-          request.url = `/portal/index.html${url.search}`;
-        }
-        next();
-      });
-    }
-  };
-}
 
 function classicScriptAssetBridge() {
   return {
     name: "tereka-classic-script-asset-bridge",
     apply: "build",
     async closeBundle() {
-      const outputRoot = path.join(root, outDir);
+      const outputRoot = path.resolve(root, outDir);
       const indexHtml = await readText("index.html");
       const { scriptSources, linkSources } = referencedAssets(indexHtml);
       const assets = Array.from(new Set([
@@ -72,7 +48,11 @@ function classicScriptAssetBridge() {
         "portal/index.html",
         "portal/portal.css",
         "portal/portal.js",
-        "portal/admin-workspace.js"
+        "portal/admin-workspace.js",
+        "portal-worker.js",
+        ...["sacco", "admin"].flatMap((app) => [
+          `portal/${app}.webmanifest`, `portal/${app}-192.png`, `portal/${app}-512.png`
+        ])
       ]));
 
       const missing = assets.filter((asset) => !existsSync(path.join(root, asset)));

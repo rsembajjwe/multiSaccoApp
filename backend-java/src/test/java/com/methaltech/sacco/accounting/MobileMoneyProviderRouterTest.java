@@ -1,6 +1,7 @@
 package com.methaltech.sacco.accounting;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -8,6 +9,7 @@ import com.methaltech.sacco.config.ProviderCredentialService;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class MobileMoneyProviderRouterTest {
@@ -37,6 +39,23 @@ class MobileMoneyProviderRouterTest {
                 "mtn_momo");
 
         assertEquals("mtn_momo", router.resolve("mtn").providerId());
+    }
+
+    @Test
+    void saccoCollectionsUseOnlyTheSelectedTenantMerchant() {
+        ProviderCredentialService credentials = credentialService("mtn_momo");
+        when(credentials.storedValues("sacco_a", "airtel_money"))
+                .thenReturn(Map.of("client_id", "tenant-client", "client_secret", "tenant-secret"));
+        MobileMoneyProviderRouter router = new MobileMoneyProviderRouter(
+                List.of(provider("mtn_momo", true), provider("airtel_money", false)),
+                credentials,
+                "mtn_momo");
+
+        assertEquals("airtel_money", router.saccoCollectionProvider("sacco_a", "airtel").providerId());
+        assertNull(router.saccoCollectionProvider("sacco_a", "mtn"));
+        assertNull(router.saccoCollectionProvider("sacco_b", "airtel"));
+        assertNull(router.saccoCollectionProvider("sacco_a", "demo"));
+        assertEquals("airtel_money", router.resolveRecordedProvider("airtel_money").providerId());
     }
 
     private ProviderCredentialService credentialService(String activeProvider) {

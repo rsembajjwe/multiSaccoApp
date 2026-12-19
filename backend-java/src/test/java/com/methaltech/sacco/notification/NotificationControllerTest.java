@@ -48,6 +48,8 @@ class NotificationControllerTest {
     private final PlatformSmsBroadcastService platformSmsBroadcastService = mock(PlatformSmsBroadcastService.class);
     private final SaccoSmsBroadcastService saccoSmsBroadcastService = mock(SaccoSmsBroadcastService.class);
     private final SaccoSmsScheduleService saccoSmsScheduleService = mock(SaccoSmsScheduleService.class);
+    private final com.methaltech.sacco.branch.BranchRepository branchRepository =
+            mock(com.methaltech.sacco.branch.BranchRepository.class);
     private final HttpServletRequest request = mock(HttpServletRequest.class);
     private final User saccoUser = user("user_one", "tenant_one", "SACCO User");
     private final User platformUser = user("platform_one", "tenant_platform", "Platform User");
@@ -55,7 +57,7 @@ class NotificationControllerTest {
             notificationRepository, memberRepository, notificationService, broadcastDispatcher, List.of(provider),
             evidenceService, runHistoryService, reconciliationJob, authService, auditService,
             afroSmsCreditService, smsWalletService, platformSmsBroadcastService,
-            saccoSmsBroadcastService, saccoSmsScheduleService);
+            saccoSmsBroadcastService, saccoSmsScheduleService, branchRepository);
 
     @BeforeEach
     void configureDefaults() {
@@ -289,6 +291,20 @@ class NotificationControllerTest {
                 (NotificationController.SaccoSmsScheduleResponse) ((ApiResponse<?>) response.getBody()).data();
         assertEquals(nextDayNoon, result.scheduledAt());
         assertEquals("scheduled", result.status());
+    }
+
+    @Test
+    void branchScopedSecretaryCannotManageSaccoWideMessages() {
+        allow("Bearer branch-secretary", saccoUser, "notifications:sms-manage");
+        when(branchRepository.findByTenantIdAndManagerUserIdOrderByCodeAsc("tenant_one", "user_one"))
+                .thenReturn(List.of(mock(com.methaltech.sacco.branch.Branch.class)));
+        var message = new NotificationController.BroadcastMessageRequest(null, "AGM", "Reminder", List.of());
+        assertError(controller.sendSmsMessage("Bearer branch-secretary", message, request),
+                HttpStatus.FORBIDDEN, "BRANCH_ACCESS_DENIED");
+        assertError(controller.smsSchedules("Bearer branch-secretary"),
+                HttpStatus.FORBIDDEN, "BRANCH_ACCESS_DENIED");
+        assertError(controller.cancelSmsSchedule("Bearer branch-secretary", "schedule_one", request),
+                HttpStatus.FORBIDDEN, "BRANCH_ACCESS_DENIED");
     }
 
     @Test

@@ -1,6 +1,5 @@
 package com.methaltech.sacco.notification;
 
-import com.fasterxml.jackson.annotation.JsonCreator;
 import com.methaltech.sacco.api.ApiErrorResponse;
 import com.methaltech.sacco.api.ApiResponse;
 import com.methaltech.sacco.api.PageParams;
@@ -9,6 +8,7 @@ import com.methaltech.sacco.accounting.IntegrationJobRunHistoryService;
 import com.methaltech.sacco.accounting.MobileMoneyProviderEvidence;
 import com.methaltech.sacco.accounting.MobileMoneyProviderEvidenceService;
 import com.methaltech.sacco.accounting.MobileMoneyReconciliationJob;
+import com.methaltech.sacco.branch.BranchRepository;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
@@ -58,6 +58,7 @@ class NotificationController {
     private final PlatformSmsBroadcastService platformSmsBroadcastService;
     private final SaccoSmsBroadcastService saccoSmsBroadcastService;
     private final SaccoSmsScheduleService saccoSmsScheduleService;
+    private final BranchRepository branchRepository;
 
     @GetMapping("/deliveries")
     ResponseEntity<?> listDeliveries(
@@ -669,11 +670,17 @@ class NotificationController {
     }
 
     private ResponseEntity<?> smsAuthorization(AuthService.CurrentSession currentSession) {
-        if (!authService.isSecretary(currentSession.user())) {
+        var user = currentSession.user();
+        if (!authService.isSecretary(user)) {
             return authService.secretaryRequired();
         }
-        if (!authService.hasPermission(currentSession.user(), "notifications:sms-manage")) {
+        if (!authService.hasPermission(user, "notifications:sms-manage")) {
             return authService.permissionRequired("notifications:sms-manage");
+        }
+        if (!authService.hasPermission(user, "tenants:manage")
+                && !branchRepository.findByTenantIdAndManagerUserIdOrderByCodeAsc(user.getTenantId(), user.getId()).isEmpty()) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(ApiErrorResponse.of(
+                    403, "BRANCH_ACCESS_DENIED", "SACCO-wide messages require a SACCO-wide Secretary account."));
         }
         return null;
     }
@@ -704,20 +711,20 @@ class NotificationController {
             String mode,
             Instant scheduledAt,
             List<Instant> scheduledAtList,
-			boolean sendEmail) {
-		@JsonCreator
-		BroadcastMessageRequest {
-		}
+            Boolean sendEmail) {
+        BroadcastMessageRequest {
+            sendEmail = Boolean.TRUE.equals(sendEmail);
+        }
 
-		BroadcastMessageRequest(String tenantId, String title, String body, List<String> memberIds,
-				String mode, Instant scheduledAt) {
-			this(tenantId, title, body, memberIds, mode, scheduledAt, List.of(), false);
-		}
+        BroadcastMessageRequest(String tenantId, String title, String body, List<String> memberIds,
+                String mode, Instant scheduledAt) {
+            this(tenantId, title, body, memberIds, mode, scheduledAt, List.of(), false);
+        }
 
-		BroadcastMessageRequest(String tenantId, String title, String body, List<String> memberIds) {
-			this(tenantId, title, body, memberIds, "custom", null, List.of(), false);
-		}
-	}
+        BroadcastMessageRequest(String tenantId, String title, String body, List<String> memberIds) {
+            this(tenantId, title, body, memberIds, "custom", null, List.of(), false);
+        }
+    }
 
     record BroadcastMessageResponse(int recipients, String title) {
     }

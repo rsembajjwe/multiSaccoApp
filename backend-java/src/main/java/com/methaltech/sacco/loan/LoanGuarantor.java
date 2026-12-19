@@ -98,6 +98,12 @@ public class LoanGuarantor {
         this.updatedAt = Instant.now();
     }
 
+    public void reinstateAfterRepaymentReversal() {
+        if (!"released".equals(this.status)) return;
+        this.status = "accepted";
+        this.updatedAt = Instant.now();
+    }
+
     public String getId() {
         return id;
     }

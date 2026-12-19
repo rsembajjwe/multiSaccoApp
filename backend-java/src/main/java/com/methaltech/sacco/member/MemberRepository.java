@@ -10,6 +10,31 @@ import org.springframework.data.repository.query.Param;
 
 public interface MemberRepository extends JpaRepository<Member, String> {
 
+    interface TreasurerOverviewView {
+        java.math.BigDecimal getTotalSavings();
+        java.math.BigDecimal getTotalShares();
+        java.math.BigDecimal getTotalWelfare();
+        long getTotalMembers();
+        long getMaleMembers();
+        long getFemaleMembers();
+    }
+
+    @Query("""
+            SELECT COALESCE(SUM(m.savingsBalance), 0) AS totalSavings,
+                   COALESCE(SUM(m.sharesBalance), 0) AS totalShares,
+                   COALESCE(SUM(m.welfareBalance), 0) AS totalWelfare,
+                   COUNT(m) AS totalMembers,
+                   COALESCE(SUM(CASE WHEN m.gender = 'male' THEN 1 ELSE 0 END), 0) AS maleMembers,
+                   COALESCE(SUM(CASE WHEN m.gender = 'female' THEN 1 ELSE 0 END), 0) AS femaleMembers
+            FROM Member m
+            WHERE m.tenantId = :tenantId
+              AND (m.memberType IS NULL OR LOWER(m.memberType) <> 'group')
+            """)
+    TreasurerOverviewView summarizeForTreasurer(@Param("tenantId") String tenantId);
+
+    Optional<Member> findByIdAndTenantId(String id, String tenantId);
+    List<Member> findByTenantIdInAndIdIn(List<String> tenantIds, List<String> ids);
+
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
     @org.springframework.data.jpa.repository.Query("select e from Member e where e.id = :id and e.tenantId = :tenantId")
     java.util.Optional<Member> lockWithdrawalMember(@org.springframework.data.repository.query.Param("id") String id, @org.springframework.data.repository.query.Param("tenantId") String tenantId);
@@ -73,8 +98,20 @@ public interface MemberRepository extends JpaRepository<Member, String> {
     // Lightweight id+name projection for member-name lookups (no PII/balances).
     @Query("SELECT m.id AS id, m.fullName AS fullName FROM Member m WHERE m.tenantId = :tenantId")
     List<MemberNameView> findNamesByTenantId(@Param("tenantId") String tenantId);
+    @Query("SELECT m.id AS id, m.fullName AS fullName FROM Member m WHERE m.tenantId = :tenantId AND m.id IN :ids")
+    List<MemberNameView> findNamesByTenantIdAndIds(@Param("tenantId") String tenantId,
+            @Param("ids") List<String> ids);
+    @Query("SELECT m.id AS id, m.fullName AS fullName FROM Member m WHERE m.id IN :ids")
+    List<MemberNameView> findNamesByIds(@Param("ids") List<String> ids);
     @Query("SELECT m.id AS id, m.fullName AS fullName FROM Member m WHERE m.tenantId = :tenantId AND LOWER(m.status) = 'active'")
     List<MemberNameView> findActiveNamesByTenantId(@Param("tenantId") String tenantId);
+    @Query("""
+            SELECT m.id AS id, m.fullName AS fullName FROM Member m
+            WHERE m.tenantId = :tenantId AND m.branchId IN :branches
+              AND (:activeOnly = false OR LOWER(m.status) = 'active')
+            """)
+    List<MemberNameView> findNamesByTenantAndBranches(@Param("tenantId") String tenantId,
+            @Param("branches") List<String> branches, @Param("activeOnly") boolean activeOnly);
     List<Member> findByTenantIdAndBranchIdInOrderByMembershipNoAsc(String tenantId, List<String> branchIds);
     Page<Member> findByTenantId(String tenantId, Pageable pageable);
     Page<Member> findByTenantIdAndBranchIdIn(String tenantId, List<String> branchIds, Pageable pageable);
@@ -135,6 +172,17 @@ public interface MemberRepository extends JpaRepository<Member, String> {
             @Param("search") String search,
             Pageable pageable);
     long countByTenantId(String tenantId);
+    /**
+     * Counts people covered by the SACCO subscription. A self-registration also creates one
+     * organizational member record with member_type=group; that record is not a person and must
+     * never increase the subscription invoice.
+     */
+    @Query("""
+            SELECT COUNT(m) FROM Member m
+            WHERE m.tenantId = :tenantId
+              AND (m.memberType IS NULL OR LOWER(m.memberType) <> 'group')
+            """)
+    long countSubscriptionBillablePeopleByTenantId(@Param("tenantId") String tenantId);
     // Count of members with a usable phone number: the size of an "all members" SMS broadcast.
     @Query("SELECT COUNT(m) FROM Member m WHERE m.tenantId = :tenantId AND m.phone IS NOT NULL AND TRIM(m.phone) <> ''")
     long countSmsRecipientsByTenantId(@Param("tenantId") String tenantId);
@@ -143,6 +191,7 @@ public interface MemberRepository extends JpaRepository<Member, String> {
     boolean existsByTenantIdAndMembershipNoIgnoreCase(String tenantId, String membershipNo);
     // Targeted duplicate checks for member updates (avoid scanning all members).
     boolean existsByTenantIdAndIdNotAndPhoneIgnoreCase(String tenantId, String id, String phone);
+    boolean existsByTenantIdAndIdNotAndPhoneIn(String tenantId, String id, List<String> phones);
     boolean existsByTenantIdAndIdNotAndEmailIgnoreCase(String tenantId, String id, String email);
     // Count of active members that sort before :membershipNo (case-insensitive),
     // i.e. a member's 1-based rank minus one in the paid-capacity ordering.

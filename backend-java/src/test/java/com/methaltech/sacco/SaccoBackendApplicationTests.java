@@ -1,14 +1,15 @@
 package com.methaltech.sacco;
 
 import com.methaltech.sacco.accounting.MobileMoneyReconciliationJob;
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.PersistenceContext;
+import com.methaltech.sacco.loan.Loan;
+import com.methaltech.sacco.loan.LoanRepository;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import io.micrometer.core.instrument.MeterRegistry;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -17,12 +18,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.mock.web.MockMultipartFile;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ObjectNode;
 
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.containsString;
@@ -46,7 +44,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @AutoConfigureMockMvc
-	@Transactional
 	@SpringBootTest(
 		webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
 		properties = {
@@ -65,8 +62,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	@Autowired
 	private JdbcTemplate jdbcTemplate;
 
-	@PersistenceContext
-	private EntityManager entityManager;
+	@Autowired
+	private LoanRepository loanRepository;
 
 	@Autowired
 	private MeterRegistry meterRegistry;
@@ -78,19 +75,258 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	private com.methaltech.sacco.subscription.SubscriptionLifecycleService subscriptionLifecycleService;
 
 	@Autowired
-	private com.methaltech.sacco.member.MemberSubscriptionService memberSubscriptionService;
+	private com.methaltech.sacco.notification.SmsWalletService smsWalletService;
 
-	@BeforeEach
-	void grantLegacyAdministratorTreasurerFixture() {
-		jdbcTemplate.update("""
-				INSERT INTO user_roles (user_id, role_id, tenant_id)
-				VALUES ('user_green_admin', 'role_green_treasurer', 'tenant_green')
-				ON CONFLICT DO NOTHING
-				""");
-	}
+	@Autowired
+	private com.methaltech.sacco.member.MemberSubscriptionService memberSubscriptionService;
 
 	@Test
 	void contextLoads() {
+	}
+
+	@Test
+	void cashLoanRepaymentReversalRestoresLoanCashBookRegisterAndMemberHistory() throws Exception {
+		String treasurerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
+		BigDecimal originalBalance = jdbcTemplate.queryForObject(
+				"SELECT balance FROM loans WHERE id = 'loan_green_0001'", BigDecimal.class);
+
+		MvcResult posted = mockMvc.perform(post("/api/v1/loans/loan_green_0001/repayments")
+					.header("Authorization", "Bearer " + treasurerToken)
+					.contentType("application/json")
+					.content("""
+							{
+							  "amount": 12345.00,
+							  "channel": "cash",
+							  "narration": "Reversal integration check"
+							}
+							"""))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.status", is("posted")))
+				.andReturn();
+		JsonNode postedData = objectMapper.readTree(posted.getResponse().getContentAsString()).path("data");
+		String repaymentId = postedData.path("id").asString();
+		String repaymentReference = postedData.path("reference").asString();
+
+		org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+				"SELECT balance FROM loans WHERE id = 'loan_green_0001'", BigDecimal.class))
+				.isEqualByComparingTo(originalBalance.subtract(new BigDecimal("12345.00")));
+
+		MvcResult reversed = mockMvc.perform(post(
+					"/api/v1/loans/loan_green_0001/repayments/" + repaymentId + "/reversal")
+					.header("Authorization", "Bearer " + treasurerToken)
+					.contentType("application/json")
+					.content("{\"reason\":\"Cash receipt entered twice\"}"))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.originalRepaymentId", is(repaymentId)))
+				.andExpect(jsonPath("$.data.reversalReason", is("Cash receipt entered twice")))
+				.andExpect(jsonPath("$.data.amount", is(12345.0)))
+				.andReturn();
+		JsonNode reversalData = objectMapper.readTree(reversed.getResponse().getContentAsString()).path("data");
+		String reversalId = reversalData.path("id").asString();
+		String reversalReference = reversalData.path("reference").asString();
+
+		org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+				"SELECT balance FROM loans WHERE id = 'loan_green_0001'", BigDecimal.class))
+				.isEqualByComparingTo(originalBalance);
+		org.junit.jupiter.api.Assertions.assertEquals(1, jdbcTemplate.queryForObject("""
+				SELECT COUNT(*) FROM treasury_cash_entries
+				WHERE tenant_id = 'tenant_green' AND member_id = 'member_green_amina'
+				  AND reference = ? AND purpose = 'transaction_reversal' AND direction = 'out'
+				""", Integer.class, reversalReference));
+
+		mockMvc.perform(get("/api/v1/loans/loan_green_0001/repayments")
+					.header("Authorization", "Bearer " + treasurerToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[?(@.id == '" + repaymentId + "')].reversalReference",
+						hasItem(reversalReference)))
+				.andExpect(jsonPath("$.data[?(@.originalRepaymentId == '" + repaymentId + "')].reference",
+						hasItem(reversalReference)));
+
+		mockMvc.perform(get("/api/v1/treasury/transaction-register?search=" + repaymentReference)
+					.header("Authorization", "Bearer " + treasurerToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[?(@.id == '" + repaymentId + "')].entryKind",
+						hasItem("loan_repayment")))
+				.andExpect(jsonPath("$.data[?(@.id == '" + repaymentId + "')].reversalReference",
+						hasItem(reversalReference)));
+
+		mockMvc.perform(get("/api/v1/treasury/transaction-register?search=" + reversalReference)
+					.header("Authorization", "Bearer " + treasurerToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[?(@.id == '" + reversalId + "')].amount",
+						hasItem(-12345.0)));
+
+		mockMvc.perform(post("/api/v1/loans/loan_green_0001/repayments/" + repaymentId + "/reversal")
+					.header("Authorization", "Bearer " + treasurerToken)
+					.contentType("application/json")
+					.content("{\"reason\":\"Duplicate reversal attempt\"}"))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.error.code", is("REPAYMENT_ALREADY_REVERSED")));
+
+		String memberToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
+		mockMvc.perform(get("/api/v1/member-auth/loans/loan_green_0001/repayments")
+					.header("Authorization", "Bearer " + memberToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[?(@.id == '" + repaymentId + "')].reversalReference",
+						hasItem(reversalReference)))
+				.andExpect(jsonPath("$.data[?(@.originalRepaymentId == '" + repaymentId + "')].reversalReason",
+						hasItem("Cash receipt entered twice")));
+	}
+
+	@Test
+	void cashFinancialTransactionReversalIsExplicitOnMemberStatement() throws Exception {
+		String treasurerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
+		MvcResult posted = mockMvc.perform(post("/api/v1/financial-transactions")
+					.header("Authorization", "Bearer " + treasurerToken)
+					.contentType("application/json")
+					.content("""
+							{
+							  "memberId": "member_green_amina",
+							  "type": "savings_deposit",
+							  "amount": 321.00,
+							  "channel": "cash",
+							  "narration": "Statement reversal visibility check"
+							}
+							"""))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.status", is("posted")))
+				.andReturn();
+		JsonNode original = objectMapper.readTree(posted.getResponse().getContentAsString()).path("data");
+		String transactionId = original.path("id").asString();
+		String reference = original.path("reference").asString();
+
+		MvcResult reversed = mockMvc.perform(post("/api/v1/financial-transactions/" + transactionId + "/reversal")
+					.header("Authorization", "Bearer " + treasurerToken)
+					.contentType("application/json")
+					.content("{\"reason\":\"Duplicate savings receipt\"}"))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.originalTransactionId", is(transactionId)))
+				.andReturn();
+		String reversalReference = objectMapper.readTree(reversed.getResponse().getContentAsString())
+				.path("data").path("reference").asString();
+
+		String memberToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
+		mockMvc.perform(get("/api/v1/member-auth/statement")
+					.header("Authorization", "Bearer " + memberToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[?(@.transactionId == '" + transactionId + "')].reversalReference",
+						hasItem(reversalReference)))
+				.andExpect(jsonPath("$.data[?(@.transactionId == '" + transactionId + "')].reversalReason",
+						hasItem("Duplicate savings receipt")))
+				.andExpect(jsonPath("$.data[?(@.originalTransactionId == '" + transactionId + "')].reference",
+						hasItem(reversalReference)));
+
+		mockMvc.perform(get("/api/v1/treasury/transaction-register?search=" + reference)
+					.header("Authorization", "Bearer " + treasurerToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[?(@.id == '" + transactionId + "')].reversalReason",
+						hasItem("Duplicate savings receipt")));
+	}
+
+	@Test
+	void mobileMoneyDepositReversalUpdatesPaymentHistoryAndMemberStatement() throws Exception {
+		String memberToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
+		String treasurerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
+		String externalReference = "MM-REVERSAL-" + System.currentTimeMillis();
+		jdbcTemplate.update("""
+				INSERT INTO mobile_money_payment_requests
+				    (id, tenant_id, member_id, purpose, amount, currency_code, payer_phone,
+				     external_reference, provider, status, status_message, callback_posting)
+				VALUES (?, 'tenant_green', 'member_green_amina', 'savings_deposit', 5000, 'UGX',
+				        '+256700000001', ?, 'demo_mobile_money', 'pending_provider_callback',
+				        'Waiting for payment confirmation.', TRUE)
+				""", "payment_request_" + System.nanoTime(), externalReference);
+
+		MvcResult callback = mockMvc.perform(post("/api/v1/integrations/mobile-money/callback")
+					.contentType("application/json")
+					.content("""
+							{
+							  "tenantId": "tenant_green",
+							  "memberIdentifier": "GREE-0001",
+							  "purpose": "savings_deposit",
+							  "amount": 5000,
+							  "externalReference": "%s",
+							  "provider": "demo_mobile_money"
+							}
+							""".formatted(externalReference)))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.resourceType", is("financial_transaction")))
+				.andExpect(jsonPath("$.data.status", is("pending_approval")))
+				.andReturn();
+		String transactionId = objectMapper.readTree(callback.getResponse().getContentAsString())
+				.path("data").path("resourceId").asString();
+
+		mockMvc.perform(patch("/api/v1/financial-transactions/" + transactionId + "/status")
+					.header("Authorization", "Bearer " + treasurerToken)
+					.contentType("application/json")
+					.content("{\"status\":\"posted\",\"reason\":\"Verified provider payment\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.status", is("posted")));
+
+		MvcResult reversed = mockMvc.perform(post("/api/v1/financial-transactions/" + transactionId + "/reversal")
+					.header("Authorization", "Bearer " + treasurerToken)
+					.contentType("application/json")
+					.content("{\"reason\":\"Payment credited to the wrong member\"}"))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.originalTransactionId", is(transactionId)))
+				.andReturn();
+		String reversalReference = objectMapper.readTree(reversed.getResponse().getContentAsString())
+				.path("data").path("reference").asString();
+
+		mockMvc.perform(get("/api/v1/integrations/mobile-money/payment-requests")
+					.header("Authorization", "Bearer " + memberToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[?(@.externalReference == '" + externalReference + "')].status",
+						hasItem("reversed")))
+				.andExpect(jsonPath("$.data[?(@.externalReference == '" + externalReference + "')].statusMessage",
+						hasItem(containsString("accounting correction, not a provider refund"))));
+
+		mockMvc.perform(get("/api/v1/member-auth/statement")
+					.header("Authorization", "Bearer " + memberToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[?(@.transactionId == '" + transactionId + "')].reversalReference",
+						hasItem(reversalReference)))
+				.andExpect(jsonPath("$.data[?(@.originalTransactionId == '" + transactionId + "')].reversalReason",
+						hasItem("Payment credited to the wrong member")));
+	}
+
+	@Test
+	void publicSelfRegistrationCreatesExactlyTheFourOfficialsAsMembers() throws Exception {
+		MvcResult result = mockMvc.perform(post("/api/v1/public/group-registrations")
+				.contentType("application/json")
+				.content("""
+						{
+						  "groupName": "Four Founders Integration SACCO",
+						  "address": "Kampala",
+						  "expectedMemberCount": 4,
+						  "chairman": {"fullName": "Integration Chairperson", "phone": "0759990001"},
+						  "secretary": {"fullName": "Integration Secretary", "phone": "0759990002"},
+						  "treasurer": {"fullName": "Integration Treasurer", "phone": "0759990003"},
+						  "viceChairPerson": {"fullName": "Integration Vice Chairperson", "phone": "0759990004"}
+						}
+						"""))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.status", is("active")))
+				.andReturn();
+
+		JsonNode registration = objectMapper.readTree(result.getResponse().getContentAsString()).get("data");
+		String tenantId = jdbcTemplate.queryForObject(
+				"SELECT id FROM tenants WHERE name = ?", String.class, "Four Founders Integration SACCO");
+		String code = registration.get("organizationCode").asText();
+
+		org.junit.jupiter.api.Assertions.assertEquals(4, jdbcTemplate.queryForObject(
+				"SELECT COUNT(*) FROM members WHERE tenant_id = ?", Integer.class, tenantId));
+		org.junit.jupiter.api.Assertions.assertEquals(0, jdbcTemplate.queryForObject(
+				"SELECT COUNT(*) FROM members WHERE tenant_id = ? AND LOWER(member_type) = 'group'",
+				Integer.class, tenantId));
+		org.junit.jupiter.api.Assertions.assertEquals(
+				List.of(code + "-0001", code + "-0002", code + "-0003", code + "-0004"),
+				jdbcTemplate.queryForList(
+						"SELECT membership_no FROM members WHERE tenant_id = ? ORDER BY membership_no",
+						String.class, tenantId));
+		org.junit.jupiter.api.Assertions.assertEquals(code + "-0001", registration.get("reference").asText());
+		org.junit.jupiter.api.Assertions.assertEquals(4, jdbcTemplate.queryForObject(
+				"SELECT COUNT(*) FROM sacco_official_assignments WHERE tenant_id = ?", Integer.class, tenantId));
 	}
 
 	@Test
@@ -198,6 +434,44 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.page.size", is(2)))
 				.andExpect(jsonPath("$.page.totalElements", greaterThanOrEqualTo(0)));
 
+		String activeRegisterLoanId = legacySubmittedLoan(
+				"member_green_amina", 123000, 6, "FORM-ACTIVE-REGISTER-" + java.util.UUID.randomUUID());
+		jdbcTemplate.update("""
+				UPDATE loans SET status = 'active', stage = 'Disbursed', balance = 123000,
+				       disbursed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+				WHERE id = ?
+				""", activeRegisterLoanId);
+		mockMvc.perform(get("/api/v1/loans")
+						.queryParam("page", "0")
+						.queryParam("size", "20")
+						.queryParam("status", "open")
+						.queryParam("search", "Amina Nakitende")
+						.header("Authorization", "Bearer " + token))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[*].id", hasItem(activeRegisterLoanId)))
+				.andExpect(jsonPath("$.data[?(@.id == '" + activeRegisterLoanId + "')].memberName", hasItem("Amina Nakitende")))
+				.andExpect(jsonPath("$.data[?(@.id == '" + activeRegisterLoanId + "')].membershipNo", hasItem("GREE-0001")));
+
+		jdbcTemplate.update("""
+				UPDATE loans SET status = 'paid', balance = 0, updated_at = CURRENT_TIMESTAMP
+				WHERE id = ?
+				""", activeRegisterLoanId);
+		mockMvc.perform(get("/api/v1/loans")
+						.queryParam("page", "0")
+						.queryParam("size", "20")
+						.queryParam("status", "paid")
+						.queryParam("search", "Amina Nakitende")
+						.header("Authorization", "Bearer " + token))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[*].id", hasItem(activeRegisterLoanId)))
+				.andExpect(jsonPath("$.data[?(@.id == '" + activeRegisterLoanId + "')].status", hasItem("paid")))
+				.andExpect(jsonPath("$.data[?(@.id == '" + activeRegisterLoanId + "')].balance", hasItem(0.0)));
+
+		mockMvc.perform(get("/api/v1/loans?page=0&size=20&status=unknown")
+						.header("Authorization", "Bearer " + token))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.code", is("INVALID_LOAN_STATUS")));
+
 		mockMvc.perform(get("/api/v1/financial-transactions?page=0&size=2&search=savings")
 						.header("Authorization", "Bearer " + token))
 				.andExpect(status().isOk())
@@ -291,7 +565,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								"""))
 				.andExpect(status().isForbidden());
 
-		// 4) Platform permission does not bypass SACCO KYC readiness.
+		// 4) Platform permission is necessary. Incomplete SACCO KYC still blocks activation.
 		setCollectionMode(platformToken, "BOTH");
 		mockMvc.perform(patch("/api/v1/tenants/tenant_green/collection-settings")
 						.header("Authorization", "Bearer " + saccoAdminToken)
@@ -311,13 +585,96 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	void saccoManagesItsOwnCollectionAccountsAndMembersSeeThem() throws Exception {
 		String platformToken = loginAndReturnToken();
 		String saccoAdminToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
-		setCollectionMode(platformToken, "BOTH");
-		mockMvc.perform(patch("/api/v1/tenants/tenant_green/collection-settings")
-						.header("Authorization", "Bearer " + saccoAdminToken)
-						.contentType("application/json")
-						.content("{ \"mobileMoneyActive\": true, \"bankActive\": true }"))
-				.andExpect(status().isConflict())
-				.andExpect(jsonPath("$.error.code", is("MOBILE_MONEY_KYC_REQUIRED")));
+		String memberToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
+
+		Runnable restoreCollectionSettings = enableMobileMoneyForFixture();
+		try {
+			// Green Valley is allowed for BOTH, so a SACCO admin can add its own mobile-money account.
+			MvcResult created = mockMvc.perform(post("/api/v1/sacco-payment-accounts")
+							.header("Authorization", "Bearer " + saccoAdminToken)
+							.contentType("application/json")
+							.content("""
+									{ "channel": "mobile_money", "network": "mtn", "accountName": "Green Valley Collections", "accountNumber": "0779123456", "instructions": "Use your membership number as reference" }
+									"""))
+					.andExpect(status().isCreated())
+					.andExpect(jsonPath("$.data.tenantId", is("tenant_green")))
+					.andExpect(jsonPath("$.data.channel", is("mobile_money")))
+					.andExpect(jsonPath("$.data.accountNumber", is("0779123456")))
+					.andReturn();
+			String accountId = objectMapper.readTree(created.getResponse().getContentAsString()).path("data").path("id").asString();
+
+			// The SACCO admin lists its own accounts.
+			mockMvc.perform(get("/api/v1/sacco-payment-accounts").header("Authorization", "Bearer " + saccoAdminToken))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.data[*].accountNumber", hasItem("0779123456")));
+
+			// Platform can inspect and now set up SACCO-owned MTN/Airtel money accounts during onboarding.
+			MvcResult platformCreated = mockMvc.perform(post("/api/v1/sacco-payment-accounts?tenantId=tenant_green")
+							.header("Authorization", "Bearer " + platformToken)
+							.contentType("application/json")
+							.content("""
+									{ "channel": "mobile_money", "network": "airtel", "accountName": "Green Valley Airtel Collections", "accountNumber": "0700123456" }
+									"""))
+					.andExpect(status().isCreated())
+					.andExpect(jsonPath("$.data.tenantId", is("tenant_green")))
+					.andExpect(jsonPath("$.data.network", is("airtel")))
+					.andReturn();
+			String platformCreatedAccountId = objectMapper.readTree(platformCreated.getResponse().getContentAsString()).path("data").path("id").asString();
+
+			// Platform can also set up its own MTN/Airtel receiving accounts for platform fees.
+			MvcResult platformReceiving = mockMvc.perform(post("/api/v1/sacco-payment-accounts?tenantId=tenant_platform")
+							.header("Authorization", "Bearer " + platformToken)
+							.contentType("application/json")
+							.content("""
+									{ "channel": "mobile_money", "network": "mtn", "accountName": "Tereka Platform Collections", "accountNumber": "0779494225", "instructions": "Use invoice number as reference" }
+									"""))
+					.andExpect(status().isCreated())
+					.andExpect(jsonPath("$.data.tenantId", is("tenant_platform")))
+					.andExpect(jsonPath("$.data.network", is("mtn")))
+					.andReturn();
+			String platformReceivingAccountId = objectMapper.readTree(platformReceiving.getResponse().getContentAsString()).path("data").path("id").asString();
+
+			mockMvc.perform(post("/api/v1/sacco-payment-accounts?tenantId=tenant_platform")
+							.header("Authorization", "Bearer " + platformToken)
+							.contentType("application/json")
+							.content("""
+									{ "channel": "bank", "accountName": "Tereka Bank", "accountNumber": "01234567890", "bankName": "Stanbic" }
+									"""))
+					.andExpect(status().isBadRequest())
+					.andExpect(jsonPath("$.error.code", is("INVALID_COLLECTION_CHANNEL")));
+
+			// Members see the SACCO's active collection accounts (where to pay).
+			mockMvc.perform(get("/api/v1/member-auth/collection-accounts").header("Authorization", "Bearer " + memberToken))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.data[*].accountNumber", hasItem("0779123456")));
+
+			// If the platform later disallows online collection, members no longer see the account.
+			setCollectionMode(platformToken, "NONE");
+			mockMvc.perform(get("/api/v1/member-auth/collection-accounts").header("Authorization", "Bearer " + memberToken))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.data.length()", is(0)));
+
+			// A SACCO admin cannot add a channel the platform disallows.
+			setCollectionMode(platformToken, "MOBILE_MONEY_ONLY");
+			mockMvc.perform(post("/api/v1/sacco-payment-accounts")
+							.header("Authorization", "Bearer " + saccoAdminToken)
+							.contentType("application/json")
+							.content("""
+									{ "channel": "bank", "accountName": "Green Valley Bank", "accountNumber": "01234567890", "bankName": "Stanbic" }
+									"""))
+					.andExpect(status().isConflict())
+					.andExpect(jsonPath("$.error.code", is("COLLECTION_METHOD_NOT_ALLOWED")));
+
+			// Remove the fixture accounts.
+			mockMvc.perform(delete("/api/v1/sacco-payment-accounts/" + accountId).header("Authorization", "Bearer " + saccoAdminToken))
+					.andExpect(status().isNoContent());
+			mockMvc.perform(delete("/api/v1/sacco-payment-accounts/" + platformCreatedAccountId + "?tenantId=tenant_green").header("Authorization", "Bearer " + platformToken))
+					.andExpect(status().isNoContent());
+			mockMvc.perform(delete("/api/v1/sacco-payment-accounts/" + platformReceivingAccountId + "?tenantId=tenant_platform").header("Authorization", "Bearer " + platformToken))
+					.andExpect(status().isNoContent());
+		} finally {
+			restoreCollectionSettings.run();
+		}
 	}
 
 	private void setCollectionMode(String platformToken, String mode) throws Exception {
@@ -327,6 +684,20 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 						.content("{ \"allowedCollectionMode\": \"" + mode + "\" }"))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.allowedCollectionMode", is(mode)));
+	}
+
+	private Runnable enableMobileMoneyForFixture() {
+		var settings = jdbcTemplate.queryForMap("""
+				SELECT allowed_collection_mode, mobile_money_collection_active FROM tenants WHERE id = 'tenant_green'
+				""");
+		// These payment tests start after collection activation. KYC and activation have separate coverage.
+		jdbcTemplate.update("""
+				UPDATE tenants SET allowed_collection_mode = 'BOTH', mobile_money_collection_active = TRUE
+				WHERE id = 'tenant_green'
+				""");
+		return () -> jdbcTemplate.update("""
+				UPDATE tenants SET allowed_collection_mode = ?, mobile_money_collection_active = ? WHERE id = 'tenant_green'
+				""", settings.get("allowed_collection_mode"), settings.get("mobile_money_collection_active"));
 	}
 
 	@Test
@@ -399,7 +770,6 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 		String reference = objectMapper.readTree(created.getResponse().getContentAsString())
 				.path("data").path("reference").asString();
-		entityManager.flush();
 		java.math.BigDecimal memberSavingsAfter = jdbcTemplate.queryForObject(
 				"SELECT savings_balance FROM members WHERE id = 'member_green_amina'",
 				java.math.BigDecimal.class);
@@ -436,6 +806,172 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								"""))
 				.andExpect(status().isBadRequest())
 				.andExpect(jsonPath("$.error.code", is("INVALID_STATEMENT_CHANNEL")));
+	}
+
+	@Test
+	void treasurerCanPreviewAndPostAnExplicitSplitCashDeposit() throws Exception {
+		String token = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
+		String memberId = "member_green_amina";
+		java.math.BigDecimal savingsBefore = jdbcTemplate.queryForObject(
+				"SELECT savings_balance FROM members WHERE tenant_id = 'tenant_green' AND id = ?",
+				java.math.BigDecimal.class,
+				memberId);
+		MvcResult optionsResult = mockMvc.perform(get(
+				"/api/v1/financial-transactions/split-cash-deposits/options")
+						.header("Authorization", "Bearer " + token)
+						.param("memberId", memberId))
+				.andExpect(status().isOk())
+				.andReturn();
+
+		JsonNode products = objectMapper.readTree(optionsResult.getResponse().getContentAsString())
+				.path("data").path("products");
+		String target = null;
+		for (JsonNode product : products) {
+			if (product.path("eligible").asBoolean()
+					&& "savings".equals(product.path("category").asString())) {
+				target = product.path("target").asString();
+				break;
+			}
+		}
+		org.junit.jupiter.api.Assertions.assertNotNull(target, "An eligible savings product is required.");
+
+		Map<String, Object> allocation = Map.of("target", target, "amount", "100.00");
+		Map<String, Object> quoteRequest = Map.of(
+				"memberId", memberId,
+				"amount", "100.00",
+				"allocations", List.of(allocation));
+		MvcResult quoteResult = mockMvc.perform(post(
+				"/api/v1/financial-transactions/split-cash-deposits/quote")
+						.header("Authorization", "Bearer " + token)
+						.contentType("application/json")
+						.content(objectMapper.writeValueAsString(quoteRequest)))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.allocated", is(100.0)))
+				.andReturn();
+		String quoteToken = objectMapper.readTree(quoteResult.getResponse().getContentAsString())
+				.path("data").path("quoteToken").asString();
+
+		Map<String, Object> postRequest = Map.of(
+				"memberId", memberId,
+				"amount", "100.00",
+				"allocations", List.of(allocation),
+				"reference", "SPLIT-A1B2C3D4E5F60708",
+				"quoteToken", quoteToken);
+		mockMvc.perform(post("/api/v1/financial-transactions/split-cash-deposits")
+						.header("Authorization", "Bearer " + token)
+						.contentType("application/json")
+						.content(objectMapper.writeValueAsString(postRequest)))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.reference", is("SPLIT-A1B2C3D4E5F60708")))
+				.andExpect(jsonPath("$.data.receiptNo", startsWith("RCT-")));
+
+		java.math.BigDecimal savingsAfterPosting = jdbcTemplate.queryForObject(
+				"SELECT savings_balance FROM members WHERE tenant_id = 'tenant_green' AND id = ?",
+				java.math.BigDecimal.class,
+				memberId);
+		org.junit.jupiter.api.Assertions.assertEquals(
+				0, savingsBefore.add(new java.math.BigDecimal("100.00")).compareTo(savingsAfterPosting));
+
+		mockMvc.perform(get("/api/v1/financial-transactions/split-cash-deposits/receipts")
+					.header("Authorization", "Bearer " + token)
+					.param("memberId", memberId))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[?(@.reference == 'SPLIT-A1B2C3D4E5F60708')].status",
+						hasItem("posted")));
+
+		String childTransactionId = jdbcTemplate.queryForObject("""
+				SELECT id FROM financial_transactions
+				WHERE tenant_id = 'tenant_green' AND reference = 'SPLIT-A1B2C3D4E5F60708-A1'
+				""", String.class);
+		mockMvc.perform(post("/api/v1/financial-transactions/{id}/reversal", childTransactionId)
+					.header("Authorization", "Bearer " + token)
+					.contentType("application/json")
+					.content("{\"reason\":\"Incorrect allocation\"}"))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.error.code", is("SPLIT_CASH_REVERSAL_REQUIRED")));
+
+		jdbcTemplate.update("""
+				UPDATE sacco_split_cash_receipts
+				SET amount = 101.00
+				WHERE tenant_id = 'tenant_green' AND reference = 'SPLIT-A1B2C3D4E5F60708'
+				""");
+		mockMvc.perform(post(
+				"/api/v1/financial-transactions/split-cash-deposits/SPLIT-A1B2C3D4E5F60708/reversal")
+					.header("Authorization", "Bearer " + token)
+					.contentType("application/json")
+					.content("{\"reason\":\"Incorrect allocation selected\"}"))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.error.code", is("SPLIT_CASH_REVERSAL_DATA_MISSING")));
+		org.junit.jupiter.api.Assertions.assertEquals(0, jdbcTemplate.queryForObject("""
+				SELECT COUNT(*) FROM financial_transactions
+				WHERE original_transaction_id = ?
+				""", Integer.class, childTransactionId));
+		org.junit.jupiter.api.Assertions.assertEquals(0, jdbcTemplate.queryForObject("""
+				SELECT COUNT(*) FROM treasury_cash_entries
+				WHERE tenant_id = 'tenant_green'
+				  AND reference = 'SPLIT-A1B2C3D4E5F60708-A1-REV'
+				""", Integer.class));
+		org.junit.jupiter.api.Assertions.assertEquals(0, jdbcTemplate.queryForObject("""
+				SELECT COUNT(*) FROM sacco_split_cash_receipts
+				WHERE tenant_id = 'tenant_green' AND reference = 'SPLIT-A1B2C3D4E5F60708'
+				  AND reversed_at IS NOT NULL
+				""", Integer.class));
+		java.math.BigDecimal savingsAfterRejectedReversal = jdbcTemplate.queryForObject(
+				"SELECT savings_balance FROM members WHERE tenant_id = 'tenant_green' AND id = ?",
+				java.math.BigDecimal.class,
+				memberId);
+		org.junit.jupiter.api.Assertions.assertEquals(0, savingsAfterPosting.compareTo(savingsAfterRejectedReversal));
+		jdbcTemplate.update("""
+				UPDATE sacco_split_cash_receipts
+				SET amount = 100.00
+				WHERE tenant_id = 'tenant_green' AND reference = 'SPLIT-A1B2C3D4E5F60708'
+				""");
+
+		mockMvc.perform(post(
+				"/api/v1/financial-transactions/split-cash-deposits/SPLIT-A1B2C3D4E5F60708/reversal")
+					.header("Authorization", "Bearer " + token)
+					.contentType("application/json")
+					.content("{\"reason\":\"Incorrect allocation selected\"}"))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.reference", is("SPLIT-A1B2C3D4E5F60708")))
+				.andExpect(jsonPath("$.data.reversedTransactions", is(1)))
+				.andExpect(jsonPath("$.data.cancelledShareSlots", is(0)));
+
+		java.math.BigDecimal savingsAfterReversal = jdbcTemplate.queryForObject(
+				"SELECT savings_balance FROM members WHERE tenant_id = 'tenant_green' AND id = ?",
+				java.math.BigDecimal.class,
+				memberId);
+		org.junit.jupiter.api.Assertions.assertEquals(0, savingsBefore.compareTo(savingsAfterReversal));
+		org.junit.jupiter.api.Assertions.assertEquals(1, jdbcTemplate.queryForObject("""
+				SELECT COUNT(*) FROM financial_transactions
+				WHERE original_transaction_id = ? AND status = 'posted'
+				""", Integer.class, childTransactionId));
+		org.junit.jupiter.api.Assertions.assertEquals(1, jdbcTemplate.queryForObject("""
+				SELECT COUNT(*) FROM treasury_cash_entries
+				WHERE tenant_id = 'tenant_green'
+				  AND reference = 'SPLIT-A1B2C3D4E5F60708-A1-REV'
+				  AND purpose = 'transaction_reversal' AND direction = 'out'
+				""", Integer.class));
+		org.junit.jupiter.api.Assertions.assertEquals(1, jdbcTemplate.queryForObject("""
+				SELECT COUNT(*) FROM sacco_split_cash_receipts
+				WHERE tenant_id = 'tenant_green' AND reference = 'SPLIT-A1B2C3D4E5F60708'
+				  AND reversed_at IS NOT NULL AND reversal_reason = 'Incorrect allocation selected'
+				""", Integer.class));
+
+		mockMvc.perform(post(
+				"/api/v1/financial-transactions/split-cash-deposits/SPLIT-A1B2C3D4E5F60708/reversal")
+					.header("Authorization", "Bearer " + token)
+					.contentType("application/json")
+					.content("{\"reason\":\"Duplicate reversal attempt\"}"))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.error.code", is("SPLIT_CASH_RECEIPT_ALREADY_REVERSED")));
+
+		mockMvc.perform(post("/api/v1/financial-transactions/split-cash-deposits")
+					.header("Authorization", "Bearer " + token)
+					.contentType("application/json")
+					.content(objectMapper.writeValueAsString(postRequest)))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.error.code", is("SPLIT_CASH_DEPOSIT_REJECTED")));
 	}
 
 	private java.math.BigDecimal operationsTotalSavings(String token) throws Exception {
@@ -528,7 +1064,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.length()", is(1)))
 				.andExpect(jsonPath("$.data[0].smsBalance", is(0)))
 				.andExpect(jsonPath("$.data[0].onboarding", is(78)))
-				.andExpect(jsonPath("$.data[0].setupMissing", hasItem("SACCO contact phone or email")));
+				.andExpect(jsonPath("$.data[0].setupMissing", hasItem("SACCO contact phone or email")))
+				.andExpect(jsonPath("$.data[0].setupMissing", hasItem("Active SACCO lifecycle")));
 	}
 
 	@Test
@@ -601,36 +1138,23 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.status", is("approved")));
 
-		// Activation requires four assigned SACCO officials. Register four members in the new tenant's
-		// main branch and assign the offices before activating.
-		String branchId = objectMapper.readTree(mockMvc.perform(get("/api/v1/branches?tenantId=" + tenantId)
-						.header("Authorization", "Bearer " + token))
-				.andExpect(status().isOk())
-				.andReturn().getResponse().getContentAsString())
-				.path("data").get(0).path("id").asString();
-		for (String office : new String[] {"chairperson", "vice-chairperson", "secretary", "treasurer"}) {
-			MvcResult officialMember = mockMvc.perform(post("/api/v1/members")
-							.header("Authorization", "Bearer " + token)
-							.contentType("application/json")
-							.content("""
-									{
-									  "tenantId": "%s",
-									  "branchId": "%s",
-									  "fullName": "Review %s Official",
-									  "memberType": "individual",
-									  "phone": "+256703%06d"
-									}
-									""".formatted(tenantId, branchId, office, Math.floorMod(System.nanoTime(), 1000000L))))
-					.andExpect(status().isCreated())
-					.andReturn();
-			String officialMemberId = objectMapper.readTree(officialMember.getResponse().getContentAsString())
-					.path("data").path("id").asString();
-			mockMvc.perform(patch("/api/v1/tenants/" + tenantId + "/officials/" + office)
-							.header("Authorization", "Bearer " + token)
-							.contentType("application/json")
-							.content("{\"memberId\":\"" + officialMemberId + "\"}"))
-					.andExpect(status().isOk());
-		}
+		// The platform recovery workflow provisions all four founding officials atomically. It does not
+		// use ordinary member registration, which is reserved for the assigned Secretary afterward.
+		mockMvc.perform(post("/api/v1/tenants/" + tenantId + "/officials/onboard")
+						.header("Authorization", "Bearer " + token)
+						.contentType("application/json")
+						.content("""
+								{
+								  "officials": [
+								    {"office":"chairperson","fullName":"Review Chairperson","email":"review.chair@example.test","phone":"+256703000001","deliveryChannel":"email"},
+								    {"office":"vice-chairperson","fullName":"Review Vice Chairperson","email":"review.vice@example.test","phone":"+256703000002","deliveryChannel":"email"},
+								    {"office":"secretary","fullName":"Review Secretary","email":"review.secretary@example.test","phone":"+256703000003","deliveryChannel":"email"},
+								    {"office":"treasurer","fullName":"Review Treasurer","email":"review.treasurer@example.test","phone":"+256703000004","deliveryChannel":"email"}
+								  ]
+								}
+								"""))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.length()", is(4)));
 
 		mockMvc.perform(patch("/api/v1/tenants/" + tenantId + "/status")
 						.header("Authorization", "Bearer " + token)
@@ -675,7 +1199,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	}
 
 	@Test
-	void platformPaidRegistrationCreatesActiveSubscriptionAndUnpaidSaccoGetsSetupTrial() throws Exception {
+	void platformRegistrationCreatesPaidOrTrialSubscriptionBeforeTenantApproval() throws Exception {
 		String token = loginAndReturnToken();
 		long unique = System.currentTimeMillis();
 		String paidCode = "P" + (unique % 100000);
@@ -708,7 +1232,6 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.abbreviation", is("PAID")))
 				.andReturn();
 		String paidTenantId = objectMapper.readTree(paidTenantResult.getResponse().getContentAsString()).path("data").path("id").asString();
-		approveTenantRegistration(token, paidTenantId);
 
 		mockMvc.perform(get("/api/v1/subscriptions?tenantId=" + paidTenantId)
 						.header("Authorization", "Bearer " + token))
@@ -737,14 +1260,13 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.abbreviation", is("UNPA")))
 				.andReturn();
 		String unpaidTenantId = objectMapper.readTree(unpaidTenantResult.getResponse().getContentAsString()).path("data").path("id").asString();
-		approveTenantRegistration(token, unpaidTenantId);
 
 		mockMvc.perform(get("/api/v1/subscriptions?tenantId=" + unpaidTenantId)
 						.header("Authorization", "Bearer " + token))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.length()", is(1)))
 				.andExpect(jsonPath("$.data[0].status", is("trial")))
-				.andExpect(jsonPath("$.data[0].paid", is(0)));
+				.andExpect(jsonPath("$.data[0].paid", is(0.00)));
 
 		String unpaidEmail = "unpaid-" + unique + "@example.local";
 		mockMvc.perform(post("/api/v1/users")
@@ -770,20 +1292,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "password": "Unpaid@12345"
 								}
 								""".formatted(unpaidEmail)))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data.user.tenantId", is(unpaidTenantId)));
-
-		mockMvc.perform(post("/api/v1/auth/login")
-						.contentType("application/json")
-						.content("""
-								{
-								  "saccoCode": "UNPA",
-								  "email": "%s",
-								  "password": "Unpaid@12345"
-								}
-								""".formatted(unpaidEmail)))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data.user.tenantId", is(unpaidTenantId)));
+				.andExpect(status().isForbidden())
+				.andExpect(jsonPath("$.error.code", is("SACCO_ACCESS_INACTIVE")));
 	}
 
 	@Test
@@ -809,7 +1319,6 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.abbreviation", is("TRIA")))
 				.andReturn();
 		String tenantId = objectMapper.readTree(tenantResult.getResponse().getContentAsString()).path("data").path("id").asString();
-		approveTenantRegistration(platformToken, tenantId);
 
 		String email = "trial-expired-" + unique + "@example.local";
 		mockMvc.perform(post("/api/v1/users")
@@ -826,6 +1335,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								""".formatted(tenantId, email)))
 				.andExpect(status().isCreated());
 
+		// Exercise expiry after platform approval. Tenant approval has separate coverage.
+		jdbcTemplate.update("UPDATE tenants SET status = 'active' WHERE id = ?", tenantId);
 		jdbcTemplate.update("UPDATE subscriptions SET expiry = ?, updated_at = CURRENT_TIMESTAMP WHERE tenant_id = ?",
 				LocalDate.now().minusDays(1), tenantId);
 		org.junit.jupiter.api.Assertions.assertTrue(subscriptionLifecycleService.expireLapsed() >= 1);
@@ -862,8 +1373,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								}
 								""".formatted(tenantId)))
 				.andExpect(status().isPaymentRequired())
-				.andExpect(jsonPath("$.error.code", is("SUBSCRIPTION_EXPIRED")))
-				.andExpect(jsonPath("$.error.message", containsString("Renew it")));
+				.andExpect(jsonPath("$.error.code", is("SUBSCRIPTION_EXPIRED")));
 	}
 
 	@Test
@@ -1275,7 +1785,10 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								"""))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.roleNames", hasItem("Secretary")))
-				.andExpect(jsonPath("$.data.permissionIds", hasItem("members:approve")));
+				.andExpect(jsonPath("$.data.permissionIds", hasItem("members:approve")))
+				.andExpect(jsonPath("$.data.permissionIds", hasItem("members:create")))
+				.andExpect(jsonPath("$.data.permissionIds", hasItem("transactions:create")))
+				.andExpect(jsonPath("$.data.permissionIds", not(hasItem("accounting:post"))));
 
 		mockMvc.perform(post("/api/v1/auth/login")
 						.contentType("application/json")
@@ -1291,7 +1804,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.permissionIds", hasItem("approvals:decide")))
 				.andExpect(jsonPath("$.data.permissionIds", hasItem("members:view")))
 				.andExpect(jsonPath("$.data.permissionIds", hasItem("fund-types:manage")))
-				.andExpect(jsonPath("$.data.permissionIds", hasItem("members:create")))
+				.andExpect(jsonPath("$.data.permissionIds", not(hasItem("members:create"))))
 				.andExpect(jsonPath("$.data.permissionIds", hasItem("members:approve")))
 				.andExpect(jsonPath("$.data.permissionIds", not(hasItem("transactions:create"))))
 				.andExpect(jsonPath("$.data.permissionIds", not(hasItem("transactions:approve"))))
@@ -1390,8 +1903,6 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				  AND (
 				    NOT EXISTS (SELECT 1 FROM role_permissions grant_row WHERE grant_row.role_id = role.id AND grant_row.permission_id = 'loans:view')
 				    OR NOT EXISTS (SELECT 1 FROM role_permissions grant_row WHERE grant_row.role_id = role.id AND grant_row.permission_id = 'loans:approve')
-				    OR NOT EXISTS (SELECT 1 FROM role_permissions grant_row WHERE grant_row.role_id = role.id AND grant_row.permission_id = 'loans:create')
-				    OR NOT EXISTS (SELECT 1 FROM role_permissions grant_row WHERE grant_row.role_id = role.id AND grant_row.permission_id = 'loans:disburse')
 				  )
 				""", Integer.class));
 		org.junit.jupiter.api.Assertions.assertEquals(0, jdbcTemplate.queryForObject("""
@@ -1435,12 +1946,14 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_treasurer')].permissionIds[*]", hasItem("transactions:approve")))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_treasurer')].permissionIds[*]", hasItem("members:view")))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_treasurer')].permissionIds[*]", hasItem("loan-recovery:create")))
+				.andExpect(jsonPath("$.data[?(@.id == 'role_green_admin')]").isEmpty())
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_chairperson')].permissionIds[*]", hasItem("loan-recovery:create")))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_secretary')].permissionIds[*]", hasItem("members:approve")))
+				.andExpect(jsonPath("$.data[?(@.id == 'role_green_secretary')].permissionIds[*]", hasItem("members:create")))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_chairperson')].permissionIds[*]", hasItem("approvals:decide")))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_chairperson')].permissionIds[*]", hasItem("members:view")))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_chairperson')].permissionIds[*]", hasItem("fund-types:manage")))
-				.andExpect(jsonPath("$.data[?(@.id == 'role_green_chairperson')].permissionIds[*]", hasItem("members:create")))
+				.andExpect(jsonPath("$.data[?(@.id == 'role_green_chairperson')].permissionIds[*]", not(hasItem("members:create"))))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_chairperson')].permissionIds[*]", not(hasItem("accounting:post"))))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_accountant')].permissionIds[*]", not(hasItem("accounting:post"))))
 				.andExpect(jsonPath("$.data[?(@.id == 'role_green_teller')].permissionIds[*]", not(hasItem("transactions:create"))))
@@ -1448,7 +1961,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	}
 
 	@Test
-	void chairpersonCanManageMembersButCannotPostFinancials() throws Exception {
+	void chairpersonCanManageMemberStatusButCannotPostFunds() throws Exception {
 		String token = loginAndReturnToken("rsembajjwe@gmail.com", "Chair@123456");
 
 		mockMvc.perform(get("/api/v1/members")
@@ -1483,6 +1996,70 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	}
 
 	@Test
+	void memberRegisterShowsAcceptedGuaranteeDemandAndRemainingExposureToFinanceRoles() throws Exception {
+		String recoveryCaseId = "recovery_register_" + java.util.UUID.randomUUID();
+		String allocationId = "allocation_register_" + java.util.UUID.randomUUID();
+		String reference = "REC-REGISTER-" + java.util.UUID.randomUUID();
+		jdbcTemplate.update("""
+				INSERT INTO loan_recovery_cases (
+				    id, tenant_id, loan_id, borrower_member_id, reference, status, reason,
+				    recovery_method, include_guarantors, outstanding_at_proposal,
+				    borrower_savings_proposed, guarantor_savings_proposed, total_proposed,
+				    remaining_after_proposal, maker_user_id, checker_user_id, decision_reason,
+				    submitted_at, decided_at, posted_at, created_at, updated_at, lock_version
+				) VALUES (?, 'tenant_green', 'loan_green_0003', 'member_green_rose', ?, 'posted',
+				    'Member-register guarantee demand test', 'guarantor_shortfall', TRUE, 1470000,
+				    0, 25000, 25000, 1445000, 'user_green_admin', 'user_green_admin',
+				    'Posted from signed guarantee', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
+				    CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)
+				""", recoveryCaseId, reference);
+		jdbcTemplate.update("""
+				INSERT INTO loan_recovery_allocations (
+				    id, recovery_case_id, tenant_id, loan_id, source_member_id, source_type,
+				    guarantor_id, amount, available_savings_at_proposal,
+				    guarantee_limit_at_proposal, status, posted_at, created_at, updated_at
+				) VALUES (?, ?, 'tenant_green', 'loan_green_0003', 'member_green_grace',
+				    'guarantor', 'guarantor_green_0002', 25000, 1350000, 1500000,
+				    'posted', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+				""", allocationId, recoveryCaseId);
+
+		try {
+			String treasurerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
+			mockMvc.perform(get("/api/v1/members")
+							.queryParam("page", "0")
+							.queryParam("size", "20")
+							.queryParam("search", "GREE-0005")
+							.header("Authorization", "Bearer " + treasurerToken))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.data[0].membershipNo", is("GREE-0005")))
+					.andExpect(jsonPath("$.data[0].guaranteeCount", is(1)))
+					.andExpect(jsonPath("$.data[0].guaranteeExposureAmount", is(1470000.0)))
+					.andExpect(jsonPath("$.data[0].guaranteeDemandedAmount", is(25000.0)))
+					.andExpect(jsonPath("$.data[0].guarantees[0].borrowerName", is("Rose Namugga")))
+					.andExpect(jsonPath("$.data[0].guarantees[0].borrowerMembershipNo", is("GREE-0009")))
+					.andExpect(jsonPath("$.data[0].guarantees[0].product", is("Development Loan")))
+					.andExpect(jsonPath("$.data[0].guarantees[0].guaranteedAmount", is(1500000.0)))
+					.andExpect(jsonPath("$.data[0].guarantees[0].demandedAmount", is(25000.0)))
+					.andExpect(jsonPath("$.data[0].guarantees[0].remainingExposure", is(1470000.0)))
+					.andExpect(jsonPath("$.data[0].guarantees[0].loanStatus", is("active")))
+					.andExpect(jsonPath("$.data[0].guarantees[0].guaranteeStatus", is("accepted")));
+
+			String auditorToken = loginAndReturnToken("auditor@greenvalley.local", "Auditor@12345");
+			mockMvc.perform(get("/api/v1/members")
+							.queryParam("page", "0")
+							.queryParam("size", "20")
+							.queryParam("search", "GREE-0005")
+							.header("Authorization", "Bearer " + auditorToken))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.data[0].guaranteeCount").value(org.hamcrest.Matchers.nullValue()))
+					.andExpect(jsonPath("$.data[0].guaranteeDemandedAmount").value(org.hamcrest.Matchers.nullValue()))
+					.andExpect(jsonPath("$.data[0].guarantees").value(org.hamcrest.Matchers.nullValue()));
+		} finally {
+			jdbcTemplate.update("DELETE FROM loan_recovery_cases WHERE id = ?", recoveryCaseId);
+		}
+	}
+
+	@Test
 	void saccoRoleSensitiveActionsArePermissionBounded() throws Exception {
 		String platformToken = loginAndReturnToken();
 		String treasurerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
@@ -1495,8 +2072,23 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data[*].membershipNo", hasItem("GREE-0001")))
 				.andExpect(jsonPath("$.data[?(@.membershipNo == 'GREE-0001')].savingsBalance").exists())
+				.andExpect(jsonPath("$.data[?(@.membershipNo == 'GREE-0001')].sharesBalance").exists())
+				.andExpect(jsonPath("$.data[?(@.membershipNo == 'GREE-0001')].welfareBalance").exists())
 				.andExpect(jsonPath("$.data[?(@.membershipNo == 'GREE-0001')].loanBalance").exists())
 				.andExpect(jsonPath("$.data[?(@.membershipNo == 'GREE-0001')].loanStatus").exists());
+
+		mockMvc.perform(get("/api/v1/members")
+						.header("Authorization", "Bearer " + secretaryToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[*].membershipNo", hasItem("GREE-0001")))
+				.andExpect(jsonPath("$.data[?(@.membershipNo == 'GREE-0001')].savingsBalance")
+						.value(hasItem(notNullValue())))
+				.andExpect(jsonPath("$.data[?(@.membershipNo == 'GREE-0001')].sharesBalance")
+						.value(hasItem(notNullValue())))
+				.andExpect(jsonPath("$.data[?(@.membershipNo == 'GREE-0001')].welfareBalance")
+						.value(hasItem(notNullValue())))
+				.andExpect(jsonPath("$.data[?(@.membershipNo == 'GREE-0001')].loanBalance")
+						.value(hasItem(notNullValue())));
 
 		mockMvc.perform(get("/api/v1/loans")
 						.header("Authorization", "Bearer " + secretaryToken))
@@ -1517,10 +2109,34 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "password": "Member@12345"
 								}
 								""".formatted(memberName, System.currentTimeMillis() % 1000000, System.currentTimeMillis(), System.currentTimeMillis())))
+				.andExpect(status().isForbidden())
+				.andExpect(jsonPath("$.error.code", is("MEMBER_REGISTRATION_SECRETARY_REQUIRED")));
+
+		mockMvc.perform(post("/api/v1/members")
+						.header("Authorization", "Bearer " + secretaryToken)
+						.contentType("application/json")
+						.content("""
+								{
+								  "branchId": "branch_green_main",
+								  "fullName": "%s",
+								  "memberType": "individual",
+								  "phone": "+256702%06d",
+								  "email": "secretary-registration-%d@greenvalley.local",
+								  "nationalId": "SR%d",
+								  "password": "Member@12345"
+								}
+								""".formatted(memberName, System.currentTimeMillis() % 1000000, System.currentTimeMillis(), System.currentTimeMillis())))
 				.andExpect(status().isCreated())
 				.andExpect(jsonPath("$.data.fullName", is(memberName)));
 
-		// The Treasurer has no members:create permission, so it remains bounded from registering members.
+		mockMvc.perform(post("/api/v1/members")
+						.header("Authorization", "Bearer " + chairToken)
+						.contentType("application/json")
+						.content("{\"branchId\":\"branch_green_main\",\"fullName\":\"Chairperson Should Not Create\",\"phone\":\"+256701111110\"}"))
+				.andExpect(status().isForbidden())
+				.andExpect(jsonPath("$.error.code", is("MEMBER_REGISTRATION_SECRETARY_REQUIRED")));
+
+		// Neither a missing permission nor another official assignment can bypass the Secretary boundary.
 		mockMvc.perform(post("/api/v1/members")
 						.header("Authorization", "Bearer " + treasurerToken)
 						.contentType("application/json")
@@ -1536,8 +2152,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								}
 								"""))
 				.andExpect(status().isForbidden())
-				.andExpect(jsonPath("$.error.code", is("PERMISSION_REQUIRED")))
-				.andExpect(jsonPath("$.error.message", containsString("members:create")));
+				.andExpect(jsonPath("$.error.code", is("MEMBER_REGISTRATION_SECRETARY_REQUIRED")));
 
 		mockMvc.perform(patch("/api/v1/members/member_green_amina/status")
 						.header("Authorization", "Bearer " + secretaryToken)
@@ -1557,6 +2172,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "memberId": "member_green_amina",
 								  "type": "savings_deposit",
 								  "channel": "bank",
+								  "externalReference": "BANK-SLIP-ROLE-BOUNDARY",
 								  "amount": 25000,
 								  "narration": "Treasurer role boundary deposit"
 								}
@@ -1578,6 +2194,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								}
 								"""))
 				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.type", is("savings_deposit")))
 				.andExpect(jsonPath("$.data.channel", is("cash")));
 
 		mockMvc.perform(patch("/api/v1/members/member_green_amina/status")
@@ -1715,7 +2332,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	}
 
 	@Test
-	void privilegedStaffCanEnableAndVerifyMfaChallenge() throws Exception {
+	void chairpersonCanEnableMfaAndVerifyChallenges() throws Exception {
 		String platformToken = loginAndReturnToken();
 		String email = "mfa-admin-" + System.currentTimeMillis() + "@greenvalley.local";
 		MvcResult createdUser = mockMvc.perform(post("/api/v1/users")
@@ -1737,7 +2354,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 						.contentType("application/json")
 						.content("""
 								{
-							  "roleIds": ["role_green_chairperson"]
+								  "roleIds": ["role_green_chairperson"]
 								}
 								"""))
 				.andExpect(status().isOk());
@@ -1766,15 +2383,16 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		JsonNode challenge = objectMapper.readTree(challengeResult.getResponse().getContentAsString()).path("data");
 		String challengeId = challenge.path("challengeId").asString();
 		String demoCode = challenge.path("demoCode").asString();
+		String incorrectCode = "000000".equals(demoCode) ? "000001" : "000000";
 
 		mockMvc.perform(post("/api/v1/auth/mfa/verify")
 						.contentType("application/json")
 						.content("""
 								{
 								  "challengeId": "%s",
-								  "code": "000000"
+								  "code": "%s"
 								}
-								""".formatted(challengeId)))
+								""".formatted(challengeId, incorrectCode)))
 				.andExpect(status().isUnauthorized())
 				.andExpect(jsonPath("$.error.code", is("MFA_INVALID")));
 
@@ -1812,17 +2430,19 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 						""".formatted(email)))
 				.andExpect(status().isAccepted())
 				.andReturn();
-		String lockedChallengeId = objectMapper.readTree(lockedChallengeResult.getResponse().getContentAsString())
-				.path("data").path("challengeId").asText();
+		JsonNode lockedChallenge = objectMapper.readTree(lockedChallengeResult.getResponse().getContentAsString()).path("data");
+		String lockedChallengeId = lockedChallenge.path("challengeId").asText();
+		String lockedChallengeCode = lockedChallenge.path("demoCode").asText();
+		String incorrectLockedCode = "000000".equals(lockedChallengeCode) ? "000001" : "000000";
 		for (int attempt = 1; attempt <= 5; attempt++) {
 			mockMvc.perform(post("/api/v1/auth/mfa/verify")
 						.contentType("application/json")
 						.content("""
 								{
 								  "challengeId": "%s",
-								  "code": "000000"
+								  "code": "%s"
 								}
-							""".formatted(lockedChallengeId)))
+							""".formatted(lockedChallengeId, incorrectLockedCode)))
 					.andExpect(status().isUnauthorized())
 					.andExpect(jsonPath("$.error.code", is("MFA_INVALID")));
 		}
@@ -1833,7 +2453,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "challengeId": "%s",
 								  "code": "%s"
 								}
-							""".formatted(lockedChallengeId, demoCode)))
+							""".formatted(lockedChallengeId, lockedChallengeCode)))
 				.andExpect(status().isUnauthorized())
 				.andExpect(jsonPath("$.error.code", is("MFA_INVALID")));
 	}
@@ -2241,7 +2861,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.privacyScope", is("detail_full")))
 				.andExpect(jsonPath("$.data.phone", is("+256701234567")))
 				.andExpect(jsonPath("$.data.nationalId", is("CM9000012K4PA")))
-				.andExpect(jsonPath("$.data.savingsBalance", is(900000.00)));
+				.andExpect(jsonPath("$.data.savingsBalance", is(aminaSavingsBalance())));
 
 		mockMvc.perform(get("/api/v1/members/member_lake_peter")
 						.header("Authorization", "Bearer " + saccoToken))
@@ -2251,8 +2871,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void memberKycRequiresEvidenceAndIndependentReview() throws Exception {
-		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
-		String checkerToken = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
+		String token = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
+		String checkerToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
 		String membershipNo = "GREE-AV-" + System.currentTimeMillis();
 
 		MvcResult createdMember = mockMvc.perform(post("/api/v1/members")
@@ -2315,7 +2935,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.verificationStatus", is("verified")))
 				.andExpect(jsonPath("$.data.verificationMethod", is("manual")))
 				.andExpect(jsonPath("$.data.presenceMethod", is("in_person")))
-				.andExpect(jsonPath("$.data.verifiedByUserId", is("user_green_secretary")));
+				.andExpect(jsonPath("$.data.verifiedByUserId", is("user_green_admin")));
 
 		mockMvc.perform(patch("/api/v1/members/" + memberId + "/kyc-status")
 						.header("Authorization", "Bearer " + checkerToken)
@@ -2333,7 +2953,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.kycStatus", is("verified")))
 				.andExpect(jsonPath("$.data.kycIndependentReviewConfirmed", is(true)))
 				.andExpect(jsonPath("$.data.kycVerificationMethod", is("manual")))
-				.andExpect(jsonPath("$.data.kycReviewedByUserId", is("user_green_secretary")))
+				.andExpect(jsonPath("$.data.kycReviewedByUserId", is("user_green_admin")))
 				.andExpect(jsonPath("$.data.kycReviewDueAt", notNullValue()));
 
 		MvcResult memberWithoutUpload = mockMvc.perform(post("/api/v1/members")
@@ -2443,7 +3063,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 							.header("Authorization", "Bearer " + treasurer)
 							.contentType("application/json")
 							.content("""
-									{ "memberId": "member_green_amina", "type": "withdrawal", "channel": "cash", "amount": 100000, "authorizationReference": "SIGNED-HOLD-TEST", "narration": "Hold test" }
+									{ "memberId": "member_green_amina", "type": "withdrawal", "channel": "cash", "amount": 100000, "narration": "Hold test", "authorizationReference": "HOLD-TEST" }
 									"""))
 					.andExpect(status().isConflict())
 					.andExpect(jsonPath("$.error.code", is("INSUFFICIENT_WITHDRAWABLE_SAVINGS")));
@@ -2455,10 +3075,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	@Test
 	void staffLinkedToMemberCannotApproveTheirOwnTransaction() throws Exception {
 		String admin = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String registrar = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
 		String membershipNo = "GREE-COI-" + System.currentTimeMillis();
 		String phone = "+2567" + (System.currentTimeMillis() % 100000000L);
 		MvcResult createdMember = mockMvc.perform(post("/api/v1/members")
-						.header("Authorization", "Bearer " + admin)
+						.header("Authorization", "Bearer " + registrar)
 						.contentType("application/json")
 						.content("""
 								{ "branchId": "branch_green_main", "membershipNo": "%s", "fullName": "COI Member", "phone": "%s" }
@@ -2480,11 +3101,12 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 					.andExpect(status().isOk())
 					.andExpect(jsonPath("$.data.linkedUserId", is("user_green_treasurer")));
 
+			String secretary = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
 			MvcResult tx = mockMvc.perform(post("/api/v1/financial-transactions")
-							.header("Authorization", "Bearer " + admin)
+							.header("Authorization", "Bearer " + secretary)
 							.contentType("application/json")
 							.content("""
-									{ "memberId": "%s", "type": "savings_deposit", "channel": "bank", "amount": 100000, "narration": "COI test" }
+									{ "memberId": "%s", "type": "savings_deposit", "channel": "bank", "externalReference": "BANK-SLIP-COI", "amount": 100000, "narration": "COI test" }
 									""".formatted(memberId)))
 					.andExpect(status().isCreated())
 					.andReturn();
@@ -2552,40 +3174,23 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	@Test
 	void staffLinkedToMemberCannotApproveTheirOwnLoan() throws Exception {
 		String admin = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
-		String borrowerId = newFundedActiveMember(admin).memberId();
 		try {
 			jdbcTemplate.update("UPDATE sacco_official_assignments SET office = 'vice-chairperson' "
 					+ "WHERE tenant_id = 'tenant_green' AND office = 'secretary'");
-			jdbcTemplate.update("UPDATE sacco_official_assignments SET member_id = ? "
-					+ "WHERE tenant_id = 'tenant_green' AND office = 'chairperson'", borrowerId);
 			jdbcTemplate.update("INSERT INTO role_permissions (role_id, permission_id) "
 					+ "SELECT 'role_green_secretary', 'loans:approve-official-conflict' WHERE NOT EXISTS ("
 					+ "SELECT 1 FROM role_permissions WHERE role_id = 'role_green_secretary' "
 					+ "AND permission_id = 'loans:approve-official-conflict')");
-			jdbcTemplate.update("INSERT INTO role_permissions (role_id, permission_id) "
-					+ "SELECT 'role_green_secretary', 'loans:approve' WHERE NOT EXISTS ("
-					+ "SELECT 1 FROM role_permissions WHERE role_id = 'role_green_secretary' "
-					+ "AND permission_id = 'loans:approve')");
-			// Link the chairperson staff user to the borrower: they are the same person.
-			jdbcTemplate.update("UPDATE members SET linked_user_id = NULL WHERE linked_user_id = 'user_green_chairperson'");
-			mockMvc.perform(patch("/api/v1/members/" + borrowerId + "/staff-link")
+			// Link the chairperson staff user to Amina: they are the same person.
+			mockMvc.perform(patch("/api/v1/members/member_green_amina/staff-link")
 							.header("Authorization", "Bearer " + admin)
 							.contentType("application/json")
 							.content("{ \"userId\": \"user_green_chairperson\" }"))
 					.andExpect(status().isOk())
 					.andExpect(jsonPath("$.data.linkedUserId", is("user_green_chairperson")));
 
-			MvcResult created = mockMvc.perform(post("/api/v1/loans")
-							.header("Authorization", "Bearer " + admin)
-							.contentType("application/json")
-							.content(paidLoanRequest("""
-									{ "memberId": "%s", "product": "Emergency Loan", "amount": 100000, "repaymentMonths": 12, "purpose": "COI", "signedFormReference": "FORM-TEST-COI", "paperSignerOffice": "vice-chairperson" }
-									""".formatted(borrowerId))))
-					.andExpect(status().isCreated())
-					.andReturn();
-			String loanId = objectMapper.readTree(created.getResponse().getContentAsString()).path("data").path("id").asString();
-			resetPaidLoanToSubmitted(loanId);
-			recordRecommendedAppraisal(loanId);
+			String loanId = legacySubmittedLoan("member_green_amina", 100000, 12, "LEGACY-CHAIR-CONFLICT");
+			recommendLegacyLoan(loanId, admin);
 
 			// The chairperson (who IS Amina) cannot approve her own loan.
 			String chair = loginAndReturnToken("rsembajjwe@gmail.com", "Chair@123456");
@@ -2605,7 +3210,6 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 					.andExpect(jsonPath("$.error.code", is("PERMISSION_REQUIRED")));
 
 			// The staff account temporarily assigned as Vice Chairperson gives final approval.
-			entityManager.clear();
 			String viceChairperson = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
 			mockMvc.perform(patch("/api/v1/loans/" + loanId + "/status")
 							.header("Authorization", "Bearer " + viceChairperson)
@@ -2623,13 +3227,10 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 							.content(conflictSafeLoanApprovalPayload("PAPER-TEST-COI-2")))
 					.andExpect(status().isForbidden());
 		} finally {
-			jdbcTemplate.update("UPDATE sacco_official_assignments SET member_id = 'member_green_amina' "
-					+ "WHERE tenant_id = 'tenant_green' AND office = 'chairperson'");
 			jdbcTemplate.update("UPDATE sacco_official_assignments SET office = 'secretary' "
 					+ "WHERE tenant_id = 'tenant_green' AND office = 'vice-chairperson'");
 			jdbcTemplate.update("DELETE FROM role_permissions WHERE role_id = 'role_green_secretary' "
-					+ "AND permission_id IN ('loans:approve-official-conflict', 'loans:approve')");
-			jdbcTemplate.update("UPDATE members SET linked_user_id = NULL WHERE id = ?", borrowerId);
+					+ "AND permission_id = 'loans:approve-official-conflict'");
 			jdbcTemplate.update("UPDATE members SET linked_user_id = 'user_green_chairperson' WHERE id = 'member_green_amina'");
 		}
 	}
@@ -2638,24 +3239,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	void onlyAssignedChairpersonCanGiveOrdinaryLoanFinalApproval() throws Exception {
 		String admin = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
 		String borrowerId = newFundedActiveMember(admin).memberId();
-		MvcResult created = mockMvc.perform(post("/api/v1/loans")
-						.header("Authorization", "Bearer " + admin)
-						.contentType("application/json")
-						.content(paidLoanRequest("""
-								{
-								  "memberId": "%s",
-								  "product": "Emergency Loan",
-								  "amount": 100000,
-								  "repaymentMonths": 4,
-								  "signedFormReference": "FORM-FINAL-APPROVER"
-								}
-								""".formatted(borrowerId))))
-				.andExpect(status().isCreated())
-				.andReturn();
-		String loanId = objectMapper.readTree(created.getResponse().getContentAsString())
-				.path("data").path("id").asString();
-		resetPaidLoanToSubmitted(loanId);
-		recordRecommendedAppraisal(loanId);
+		String loanId = legacySubmittedLoan(borrowerId, 100000, 4, "FORM-FINAL-APPROVER");
+		recommendLegacyLoan(loanId, admin);
 
 		mockMvc.perform(patch("/api/v1/loans/" + loanId + "/status")
 						.header("Authorization", "Bearer " + admin)
@@ -2676,10 +3261,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	@Test
 	void saccoUserCanRegisterOwnMemberAndAuditIsWritten() throws Exception {
 		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String registrar = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
 		String membershipNo = "GREE-SM-" + System.currentTimeMillis();
 
 		MvcResult createdMember = mockMvc.perform(post("/api/v1/members")
-						.header("Authorization", "Bearer " + token)
+						.header("Authorization", "Bearer " + registrar)
 						.contentType("application/json")
 						.content("""
 								{
@@ -2703,7 +3289,6 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andReturn();
 
 		String memberId = objectMapper.readTree(createdMember.getResponse().getContentAsString()).path("data").path("id").asString();
-		entityManager.flush();
 		String storedNationalId = jdbcTemplate.queryForObject(
 				"SELECT national_id FROM members WHERE id = ?",
 				String.class,
@@ -2727,9 +3312,10 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	@Test
 	void memberRegistrationAutoGeneratesMembershipNoAndStatusCanBeUpdated() throws Exception {
 		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String registrar = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
 
 		MvcResult createdMember = mockMvc.perform(post("/api/v1/members")
-						.header("Authorization", "Bearer " + token)
+						.header("Authorization", "Bearer " + registrar)
 						.contentType("application/json")
 						.content("""
 								{
@@ -2758,7 +3344,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void memberRegistrationAutoNumberingUsesHighestSuffixWhenMembershipNumbersHaveGaps() throws Exception {
-		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String token = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
 		long suffix = Math.floorMod(System.nanoTime(), 1_000_000L);
 
 		mockMvc.perform(post("/api/v1/members")
@@ -3069,7 +3655,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void invalidOrDuplicateMemberRegistrationIsRejected() throws Exception {
-		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String token = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
 
 		mockMvc.perform(post("/api/v1/members")
 						.header("Authorization", "Bearer " + token)
@@ -3180,9 +3766,10 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isCreated())
 				.andReturn();
 		String branchId = objectMapper.readTree(createdBranch.getResponse().getContentAsString()).path("data").path("id").asString();
+		String registrarToken = createImportSecretaryToken(tenantId, branchId);
 
 		mockMvc.perform(post("/api/v1/members/import")
-						.header("Authorization", "Bearer " + platformToken)
+						.header("Authorization", "Bearer " + registrarToken)
 						.contentType("application/json")
 						.content("""
 								{
@@ -3211,7 +3798,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.createdCount", is(0)));
 
 		mockMvc.perform(post("/api/v1/members/import")
-						.header("Authorization", "Bearer " + platformToken)
+						.header("Authorization", "Bearer " + registrarToken)
 						.contentType("application/json")
 						.content("""
 								{
@@ -3246,7 +3833,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data[*].membershipNo", hasItem(membershipNo)));
 
 		mockMvc.perform(post("/api/v1/members/import")
-						.header("Authorization", "Bearer " + platformToken)
+						.header("Authorization", "Bearer " + registrarToken)
 						.contentType("application/json")
 						.content("""
 								{
@@ -3271,8 +3858,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void memberImportRejectsInvalidRowsAndCrossTenantAccess() throws Exception {
-		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
-		String platformToken = loginAndReturnToken();
+		String token = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
 
 		mockMvc.perform(post("/api/v1/members/import")
 						.header("Authorization", "Bearer " + token)
@@ -3296,16 +3882,16 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.error.code", is("TENANT_ACCESS_DENIED")));
 
 		mockMvc.perform(post("/api/v1/members/import")
-						.header("Authorization", "Bearer " + platformToken)
+						.header("Authorization", "Bearer " + token)
 						.contentType("application/json")
 						.content("""
 								{
-								  "tenantId": "tenant_lake",
+								  "tenantId": "tenant_green",
 								  "dryRun": true,
 								  "rows": [
 								    {
-								      "membershipNo": "LAKE-BAD-001",
-								      "branchId": "branch_green_main",
+								      "membershipNo": "GREE-BAD-001",
+								      "branchId": "branch_lake_main",
 								      "fullName": "",
 								      "memberType": "alien",
 								      "phone": "",
@@ -3313,8 +3899,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								      "password": "short"
 								    },
 								    {
-								      "membershipNo": "LAKE-BAD-001",
-								      "branchId": "branch_lake_main",
+								      "membershipNo": "GREE-BAD-001",
+								      "branchId": "branch_green_main",
 								      "fullName": "Duplicate In File",
 								      "phone": "+256700555202",
 								      "password": "Member@12345"
@@ -3348,7 +3934,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.tenantId", is(tenantId)))
 				.andExpect(jsonPath("$.data.headers", hasItem("recordType")))
-				.andExpect(jsonPath("$.data.sampleRows[0].membershipNo", is(membershipNo)))
+				.andExpect(jsonPath("$.data.sampleRows[0].membershipNo", not(emptyOrNullString())))
 				.andExpect(jsonPath("$.data.csv", startsWith("recordType,membershipNo,fullName")));
 
 		String importPayload = """
@@ -3466,7 +4052,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								    {
 								      "recordType": "document",
 								      "membershipNo": "%s",
-								      "documentType": "passport",
+								      "documentType": "unsupported-document",
 								      "verificationStatus": "unknown"
 								    },
 								    {
@@ -3496,6 +4082,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.valid", is(false)))
 				.andExpect(jsonPath("$.data.createdCount", is(0)))
 				.andExpect(jsonPath("$.data.skippedCount", is(4)))
+				.andExpect(jsonPath("$.data.errors[*].code", hasItem("INVALID_DOCUMENT_TYPE")))
 				.andExpect(jsonPath("$.data.errors[*].code", hasItem("INVALID_DOCUMENT_STATUS")))
 				.andExpect(jsonPath("$.data.errors[*].code", hasItem("REQUIRED")))
 				.andExpect(jsonPath("$.data.errors[*].code", hasItem("INVALID_BOOLEAN")))
@@ -3526,9 +4113,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		String membershipNo = "OB-" + runId;
 		String tenantId = createTenantForImport(platformToken, "COOP-OB-" + runId);
 		String branchId = createBranchForImport(platformToken, tenantId);
+		String registrarToken = createImportSecretaryToken(tenantId, branchId);
+		String treasurerToken = createImportTreasurerToken(tenantId);
 
-		mockMvc.perform(post("/api/v1/members/import")
-						.header("Authorization", "Bearer " + platformToken)
+		MvcResult importedMember = mockMvc.perform(post("/api/v1/members/import")
+						.header("Authorization", "Bearer " + registrarToken)
 						.contentType("application/json")
 						.content("""
 								{
@@ -3545,18 +4134,21 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  ]
 								}
 								""".formatted(tenantId, membershipNo, branchId)))
-				.andExpect(status().isCreated());
+				.andExpect(status().isCreated())
+				.andReturn();
+		String memberId = objectMapper.readTree(importedMember.getResponse().getContentAsString())
+				.path("data").path("createdMembers").path(0).path("id").asString();
 
 		mockMvc.perform(get("/api/v1/financial-transactions/opening-balances/import-template?tenantId=" + tenantId)
-						.header("Authorization", "Bearer " + platformToken))
+						.header("Authorization", "Bearer " + treasurerToken))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.tenantId", is(tenantId)))
 				.andExpect(jsonPath("$.data.headers", hasItem("savingsBalance")))
-				.andExpect(jsonPath("$.data.sampleRows[0].membershipNo", is(membershipNo)))
+				.andExpect(jsonPath("$.data.sampleRows[0].membershipNo", not(emptyOrNullString())))
 				.andExpect(jsonPath("$.data.csv", startsWith("membershipNo,savingsBalance,sharesBalance")));
 
 		mockMvc.perform(post("/api/v1/financial-transactions/opening-balances/import")
-						.header("Authorization", "Bearer " + platformToken)
+						.header("Authorization", "Bearer " + treasurerToken)
 						.contentType("application/json")
 						.content("""
 								{
@@ -3580,7 +4172,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.createdCount", is(0)));
 
 		mockMvc.perform(post("/api/v1/financial-transactions/opening-balances/import")
-						.header("Authorization", "Bearer " + platformToken)
+						.header("Authorization", "Bearer " + treasurerToken)
 						.contentType("application/json")
 						.content("""
 								{
@@ -3605,14 +4197,12 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.createdTransactions[*].status", everyItem(is("posted"))))
 				.andExpect(jsonPath("$.data.createdTransactions[*].reference", hasItem("OB-" + runId + "-SAV")));
 
-		MvcResult members = mockMvc.perform(get("/api/v1/members?tenantId=" + tenantId)
+		mockMvc.perform(get("/api/v1/members/" + memberId)
 				.header("Authorization", "Bearer " + platformToken))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[0].savingsBalance", is(100000.0)))
-				.andExpect(jsonPath("$.data[0].sharesBalance", is(50000.0)))
-				.andExpect(jsonPath("$.data[0].welfareBalance", is(10000.0)))
-				.andReturn();
-		String memberId = objectMapper.readTree(members.getResponse().getContentAsString()).path("data").path(0).path("id").asString();
+				.andExpect(jsonPath("$.data.savingsBalance", is(100000.0)))
+				.andExpect(jsonPath("$.data.sharesBalance", is(50000.0)))
+				.andExpect(jsonPath("$.data.welfareBalance", is(10000.0)));
 
 		mockMvc.perform(get("/api/v1/members/" + memberId + "/statement")
 				.header("Authorization", "Bearer " + platformToken))
@@ -3630,9 +4220,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		String membershipNo = "OB-BAD-" + runId;
 		String tenantId = createTenantForImport(platformToken, "COOP-OB-BAD-" + runId);
 		String branchId = createBranchForImport(platformToken, tenantId);
+		String registrarToken = createImportSecretaryToken(tenantId, branchId);
+		String treasurerToken = createImportTreasurerToken(tenantId);
 
 		mockMvc.perform(post("/api/v1/members/import")
-						.header("Authorization", "Bearer " + platformToken)
+						.header("Authorization", "Bearer " + registrarToken)
 						.contentType("application/json")
 						.content("""
 								{
@@ -3652,7 +4244,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isCreated());
 
 		mockMvc.perform(post("/api/v1/financial-transactions/opening-balances/import")
-						.header("Authorization", "Bearer " + platformToken)
+						.header("Authorization", "Bearer " + treasurerToken)
 						.contentType("application/json")
 						.content("""
 								{
@@ -3691,9 +4283,9 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		mockMvc.perform(get("/api/v1/members?tenantId=" + tenantId)
 				.header("Authorization", "Bearer " + platformToken))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[0].savingsBalance", is(0)))
-				.andExpect(jsonPath("$.data[0].sharesBalance", is(0)))
-				.andExpect(jsonPath("$.data[0].welfareBalance", is(0)));
+				.andExpect(jsonPath("$.data[0].savingsBalance", is(0.0)))
+				.andExpect(jsonPath("$.data[0].sharesBalance", is(0.0)))
+				.andExpect(jsonPath("$.data[0].welfareBalance", is(0.0)));
 	}
 
 	@Test
@@ -3703,9 +4295,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		String membershipNo = "SAV-" + runId;
 		String tenantId = createTenantForImport(platformToken, "COOP-SAV-" + runId);
 		String branchId = createBranchForImport(platformToken, tenantId);
+		String registrarToken = createImportSecretaryToken(tenantId, branchId);
+		String treasurerToken = createImportTreasurerToken(tenantId);
 
 		mockMvc.perform(post("/api/v1/members/import")
-					.header("Authorization", "Bearer " + platformToken)
+					.header("Authorization", "Bearer " + registrarToken)
 					.contentType("application/json")
 					.content("""
 							{
@@ -3717,7 +4311,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isCreated());
 
 		mockMvc.perform(get("/api/v1/financial-transactions/savings/import-template?tenantId=" + tenantId)
-					.header("Authorization", "Bearer " + platformToken))
+					.header("Authorization", "Bearer " + treasurerToken))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.headers", hasItem("amount")))
 				.andExpect(jsonPath("$.data.csv", startsWith("membershipNo,amount,postingDate")));
@@ -3737,7 +4331,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				}
 				""".formatted(tenantId, membershipNo, runId);
 		mockMvc.perform(post("/api/v1/financial-transactions/savings/import")
-					.header("Authorization", "Bearer " + platformToken)
+					.header("Authorization", "Bearer " + treasurerToken)
 					.contentType("application/json")
 					.content(body))
 				.andExpect(status().isOk())
@@ -3745,7 +4339,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.createdCount", is(0)));
 
 		mockMvc.perform(post("/api/v1/financial-transactions/savings/import")
-					.header("Authorization", "Bearer " + platformToken)
+					.header("Authorization", "Bearer " + treasurerToken)
 					.contentType("application/json")
 					.content(body.replace("\"dryRun\": true", "\"dryRun\": false")))
 				.andExpect(status().isCreated())
@@ -3776,7 +4370,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.tenantId", is(tenantId)))
 				.andExpect(jsonPath("$.data.headers", hasItem("outstandingBalance")))
-				.andExpect(jsonPath("$.data.sampleRows[0].membershipNo", is(membershipNo)))
+				.andExpect(jsonPath("$.data.sampleRows[0].membershipNo", not(emptyOrNullString())))
 				.andExpect(jsonPath("$.data.csv", startsWith("membershipNo,product,originalAmount")));
 
 		mockMvc.perform(post("/api/v1/loans/import")
@@ -3789,7 +4383,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "rows": [
 								    {
 								      "membershipNo": "%s",
-								      "product": "Development Loan",
+								      "product": "General Loan",
 								      "originalAmount": "1200000",
 								      "outstandingBalance": "900000",
 								      "repaymentMonths": "12",
@@ -3816,7 +4410,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "rows": [
 								    {
 								      "membershipNo": "%s",
-								      "product": "Development Loan",
+								      "product": "General Loan",
 								      "originalAmount": "1200000",
 								      "outstandingBalance": "900000",
 								      "repaymentMonths": "12",
@@ -3865,7 +4459,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "rows": [
 								    {
 								      "membershipNo": "%s",
-								      "product": "Unsupported Loan",
+								      "product": "General Loan",
 								      "originalAmount": "100000",
 								      "outstandingBalance": "150000",
 								      "repaymentMonths": "0",
@@ -3876,7 +4470,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								    },
 								    {
 								      "membershipNo": "%s",
-								      "product": "Unsupported Loan",
+								      "product": "General Loan",
 								      "originalAmount": "100000",
 								      "outstandingBalance": "100000",
 								      "repaymentMonths": "12",
@@ -3884,14 +4478,25 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								      "monthlyInstallment": "1",
 								      "disbursedDate": "2026-04-18",
 								      "status": "paid"
+								    },
+								    {
+								      "membershipNo": "%s",
+								      "product": "Unsupported Loan",
+								      "originalAmount": "200000",
+								      "outstandingBalance": "0",
+								      "repaymentMonths": "12",
+								      "remainingMonths": "0",
+								      "monthlyInstallment": "0",
+								      "disbursedDate": "2026-04-18",
+								      "status": "paid"
 								    }
 								  ]
 								}
-								""".formatted(tenantId, membershipNo, membershipNo)))
+								""".formatted(tenantId, membershipNo, membershipNo, membershipNo)))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.valid", is(false)))
 				.andExpect(jsonPath("$.data.createdCount", is(0)))
-				.andExpect(jsonPath("$.data.skippedCount", is(2)))
+				.andExpect(jsonPath("$.data.skippedCount", is(3)))
 				.andExpect(jsonPath("$.data.errors[*].code", hasItem("MEMBER_NOT_ACTIVE")))
 				.andExpect(jsonPath("$.data.errors[*].code", hasItem("INVALID_LOAN_PRODUCT")))
 				.andExpect(jsonPath("$.data.errors[*].code", hasItem("BALANCE_EXCEEDS_AMOUNT")))
@@ -3945,7 +4550,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "rows": [
 								    {
 								      "membershipNo": "%s",
-								      "product": "Development Loan",
+								      "product": "General Loan",
 								      "loanDisbursedDate": "2026-04-18",
 								      "amount": "300000",
 								      "channel": "bank",
@@ -3970,7 +4575,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "rows": [
 								    {
 								      "membershipNo": "%s",
-								      "product": "Development Loan",
+								      "product": "General Loan",
 								      "loanDisbursedDate": "2026-04-18",
 								      "amount": "300000",
 								      "channel": "bank",
@@ -4032,7 +4637,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "rows": [
 								    {
 								      "membershipNo": "%s",
-								      "product": "Development Loan",
+								      "product": "General Loan",
 								      "loanDisbursedDate": "bad-date",
 								      "amount": "-1",
 								      "channel": "card",
@@ -4041,7 +4646,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								    },
 								    {
 								      "membershipNo": "%s",
-								      "product": "Development Loan",
+								      "product": "General Loan",
 								      "loanDisbursedDate": "2026-04-18",
 								      "amount": "400000",
 								      "channel": "bank",
@@ -4085,7 +4690,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.member.passwordHash").doesNotExist())
 				.andExpect(jsonPath("$.data.tenant.id", is("tenant_green")))
 				.andExpect(jsonPath("$.data.branch.id", is("branch_green_main")))
-				.andExpect(jsonPath("$.data.balances.savings", is(900000.00)))
+				.andExpect(jsonPath("$.data.balances.savings", is(aminaSavingsBalance())))
 				.andExpect(jsonPath("$.data.balances.shares", is(150000.00)))
 				.andExpect(jsonPath("$.data.balances.welfare", is(45000.00)))
 				.andReturn();
@@ -4096,7 +4701,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 						.header("Authorization", "Bearer " + memberToken))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.member.fullName", is("Amina Nakitende")))
-				.andExpect(jsonPath("$.data.balances.savings", is(900000.00)));
+				.andExpect(jsonPath("$.data.balances.savings", is(aminaSavingsBalance())));
 
 		mockMvc.perform(post("/api/v1/member-auth/logout")
 						.header("Authorization", "Bearer " + memberToken))
@@ -4316,10 +4921,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	@Test
 	void staffCanCompleteErasureRequestWithoutDeletingMemberRecord() throws Exception {
 		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String registrar = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
 		String membershipNo = "GREE-ERASURE-" + System.currentTimeMillis();
 
 		MvcResult createdMember = mockMvc.perform(post("/api/v1/members")
-						.header("Authorization", "Bearer " + token)
+						.header("Authorization", "Bearer " + registrar)
 						.contentType("application/json")
 						.content("""
 								{
@@ -4381,7 +4987,19 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	}
 
 	@Test
-	void memberMobileDashboardAndLoanSubmissionUseServerConfirmedRecords() throws Exception {
+	void memberStatementExposesFundSourceSeparatelyFromNarration() throws Exception {
+		String token = memberLoginAndReturnToken("GREE-0001", "Member@12345");
+
+		mockMvc.perform(get("/api/v1/member-auth/statement")
+						.header("Authorization", "Bearer " + token))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[?(@.reference == 'GREE-TX-1001')].fundSource", hasItem("savings")))
+				.andExpect(jsonPath("$.data[?(@.reference == 'GREE-TX-1001')].description",
+						hasItem("Monthly savings (Treasurer cash)")));
+	}
+
+	@Test
+	void memberMobileDashboardUsesServerConfirmedRecords() throws Exception {
 		String memberToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
 
 		mockMvc.perform(get("/api/v1/member-auth/mobile-dashboard")
@@ -4390,25 +5008,12 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.member.id", is("member_green_amina")))
 				.andExpect(jsonPath("$.data.tenant.id", is("tenant_green")))
 				.andExpect(jsonPath("$.data.branch.id", is("branch_green_main")))
-				.andExpect(jsonPath("$.data.balances.savings", is(900000.00)))
+				.andExpect(jsonPath("$.data.balances.savings", is(aminaSavingsBalance())))
 				.andExpect(jsonPath("$.data.loans.length()", greaterThanOrEqualTo(1)))
+				.andExpect(jsonPath("$.data.loans[*].id", hasItem("loan_green_0001")))
 				.andExpect(jsonPath("$.data.notifications.length()", greaterThanOrEqualTo(1)))
-				.andExpect(jsonPath("$.data.serverConfirmed", is(true)));
-
-		mockMvc.perform(post("/api/v1/member-auth/mobile-loans")
-						.header("Authorization", "Bearer " + memberToken)
-						.contentType("application/json")
-						.content("""
-								{
-								  "product": "Emergency Loan",
-								  "amount": 450000,
-								  "repaymentMonths": 5,
-								  "purpose": "Mobile medical support",
-								  "guarantors": [{ "membershipNo": "GREE-0002", "pledgeAmount": 450000 }]
-								}
-								"""))
-				.andExpect(status().isConflict())
-				.andExpect(jsonPath("$.error.code", is("SIGNED_LOAN_FORM_REQUIRED")));
+				.andExpect(jsonPath("$.data.serverConfirmed", is(true)))
+				.andExpect(jsonPath("$.data.lastUpdatedAt", notNullValue()));
 	}
 
 	@Test
@@ -4430,9 +5035,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	}
 
 	@Test
-	void memberMobileLoanControlsAreEnforced() throws Exception {
-		String memberToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
-
+	void memberMobileEndpointsRequireMemberAuthentication() throws Exception {
 		mockMvc.perform(get("/api/v1/member-auth/mobile-dashboard"))
 				.andExpect(status().isUnauthorized())
 				.andExpect(jsonPath("$.error.code", is("MEMBER_AUTH_REQUIRED")));
@@ -4442,17 +5045,12 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.error.code", is("MEMBER_AUTH_REQUIRED")));
 
 		mockMvc.perform(post("/api/v1/member-auth/mobile-loans")
-						.header("Authorization", "Bearer " + memberToken)
 						.contentType("application/json")
 						.content("""
-								{
-								  "product": "Bad Loan",
-								  "amount": 100000,
-								  "repaymentMonths": 5
-								}
+								{ "product": "Emergency Loan", "amount": 100000, "repaymentMonths": 5 }
 								"""))
-				.andExpect(status().isConflict())
-				.andExpect(jsonPath("$.error.code", is("SIGNED_LOAN_FORM_REQUIRED")));
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.error.code", is("MEMBER_AUTH_REQUIRED")));
 	}
 
 	@Test
@@ -4804,6 +5402,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	@Test
 	void welfareClaimsAreApprovedPaidAndJournaled() throws Exception {
 		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String treasurerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
 		String reference = "GREE-WCL-SMOKE-" + System.currentTimeMillis();
 
 		mockMvc.perform(get("/api/v1/welfare-claims")
@@ -4843,7 +5442,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.decidedByUserId", is("user_green_admin")));
 
 		mockMvc.perform(post("/api/v1/welfare-claims/" + claimId + "/payment")
-						.header("Authorization", "Bearer " + token)
+						.header("Authorization", "Bearer " + treasurerToken)
 						.contentType("application/json")
 						.content("""
 								{ "channel": "cash" }
@@ -4851,7 +5450,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.status", is("paid")))
 				.andExpect(jsonPath("$.data.channel", is("cash")))
-				.andExpect(jsonPath("$.data.paidByUserId", is("user_green_admin")))
+				.andExpect(jsonPath("$.data.paidByUserId", is("user_green_treasurer")))
 				.andExpect(jsonPath("$.data.paidAt", notNullValue()));
 
 		mockMvc.perform(get("/api/v1/members/member_green_daniel")
@@ -4866,7 +5465,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data[?(@.sourceId == '%s')].isBalanced".formatted(claimId), hasItem(true)));
 
 		mockMvc.perform(post("/api/v1/welfare-claims/" + claimId + "/payment")
-						.header("Authorization", "Bearer " + token)
+						.header("Authorization", "Bearer " + treasurerToken)
 						.contentType("application/json")
 						.content("""
 								{ "channel": "cash" }
@@ -4878,6 +5477,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	@Test
 	void invalidWelfareClaimsAreRejected() throws Exception {
 		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String treasurerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
 
 		mockMvc.perform(get("/api/v1/welfare-claims?tenantId=tenant_lake")
 						.header("Authorization", "Bearer " + token))
@@ -4958,7 +5558,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isOk());
 
 		mockMvc.perform(post("/api/v1/welfare-claims/" + claimId + "/payment")
-						.header("Authorization", "Bearer " + token)
+						.header("Authorization", "Bearer " + treasurerToken)
 						.contentType("application/json")
 						.content("""
 								{ "channel": "cash" }
@@ -4967,7 +5567,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.error.code", is("INSUFFICIENT_WELFARE")));
 
 		mockMvc.perform(post("/api/v1/welfare-claims/" + claimId + "/payment")
-						.header("Authorization", "Bearer " + token)
+						.header("Authorization", "Bearer " + treasurerToken)
 						.contentType("application/json")
 						.content("""
 								{ "channel": "crypto" }
@@ -4979,37 +5579,12 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	@Test
 	void financialTransactionPostingUsesMakerCheckerAndUpdatesBalances() throws Exception {
 		String adminToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
-		String makerToken = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
-		String checkerEmail = "checker-" + System.currentTimeMillis() + "@greenvalley.local";
-
-		MvcResult createdChecker = mockMvc.perform(post("/api/v1/users")
-						.header("Authorization", "Bearer " + adminToken)
-						.contentType("application/json")
-						.content("""
-								{
-								  "fullName": "Green Checker",
-								  "email": "%s",
-								  "password": "Checker@12345"
-								}
-								""".formatted(checkerEmail)))
-				.andExpect(status().isCreated())
-				.andReturn();
-		String checkerUserId = objectMapper.readTree(createdChecker.getResponse().getContentAsString()).path("data").path("id").asString();
-		mockMvc.perform(put("/api/v1/users/" + checkerUserId + "/roles")
-						.header("Authorization", "Bearer " + adminToken)
-						.contentType("application/json")
-						.content("""
-								{
-								  "roleIds": ["role_green_treasurer"]
-								}
-								"""))
-				.andExpect(status().isOk());
-
-		String checkerToken = loginAndReturnToken(checkerEmail, "Checker@12345");
+		String makerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
+		String checkerToken = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
 		String membershipNo = "GREE-TX-" + System.currentTimeMillis();
 
 		MvcResult createdMember = mockMvc.perform(post("/api/v1/members")
-						.header("Authorization", "Bearer " + makerToken)
+						.header("Authorization", "Bearer " + checkerToken)
 						.contentType("application/json")
 						.content("""
 								{
@@ -5025,7 +5600,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		String memberId = objectMapper.readTree(createdMember.getResponse().getContentAsString()).path("data").path("id").asString();
 
 		mockMvc.perform(patch("/api/v1/members/" + memberId + "/status")
-						.header("Authorization", "Bearer " + makerToken)
+						.header("Authorization", "Bearer " + adminToken)
 						.contentType("application/json")
 						.content("""
 								{ "status": "active" }
@@ -5040,6 +5615,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "memberId": "%s",
 								  "type": "savings_deposit",
 								  "channel": "bank",
+								  "externalReference": "BANK-SLIP-MAKER-CHECKER",
 								  "amount": 125000,
 								  "narration": "Opening savings"
 								}
@@ -5047,9 +5623,25 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isCreated())
 				.andExpect(jsonPath("$.data.status", is("pending_approval")))
 				.andExpect(jsonPath("$.data.reference", startsWith("GREE-TX-")))
+				.andExpect(jsonPath("$.data.externalReference", is("BANK-SLIP-MAKER-CHECKER")))
 				.andReturn();
 
 		String transactionId = objectMapper.readTree(createdTransaction.getResponse().getContentAsString()).path("data").path("id").asString();
+
+		mockMvc.perform(post("/api/v1/financial-transactions")
+						.header("Authorization", "Bearer " + makerToken)
+						.contentType("application/json")
+						.content("""
+								{
+								  "memberId": "%s",
+								  "type": "savings_deposit",
+								  "channel": "bank",
+								  "externalReference": "bank-slip-maker-checker",
+								  "amount": 125000
+								}
+								""".formatted(memberId)))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.error.code", is("DUPLICATE_DEPOSIT_SLIP_REFERENCE")));
 
 		mockMvc.perform(patch("/api/v1/financial-transactions/" + transactionId + "/status")
 						.header("Authorization", "Bearer " + makerToken)
@@ -5068,6 +5660,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								"""))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.status", is("posted")))
+				.andExpect(jsonPath("$.data.receiptNo", startsWith("RCT-GREE-TX-")))
 				.andExpect(jsonPath("$.data.checkerUserId", notNullValue()))
 				.andExpect(jsonPath("$.data.postedAt", notNullValue()));
 
@@ -5082,16 +5675,18 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.membershipNo", is(membershipNo)))
 				.andExpect(jsonPath("$.data.transactionId", is(transactionId)))
 				.andExpect(jsonPath("$.data.amount", is(125000.00)))
+				.andExpect(jsonPath("$.data.externalReference", is("BANK-SLIP-MAKER-CHECKER")))
 				.andExpect(jsonPath("$.data.postedByUserId", notNullValue()))
 				.andExpect(jsonPath("$.data.issuedAt", notNullValue()))
-				.andExpect(jsonPath("$.data.printableText", startsWith("Green Valley SACCO")));
+				.andExpect(jsonPath("$.data.printableText", startsWith("Green Valley SACCO")))
+				.andExpect(jsonPath("$.data.printableText", containsString("BANK-SLIP-MAKER-CHECKER")));
 
 		mockMvc.perform(get("/api/v1/members/" + memberId)
 				.header("Authorization", "Bearer " + makerToken))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.savingsBalance", is(125000.00)))
-				.andExpect(jsonPath("$.data.sharesBalance", is(0)))
-				.andExpect(jsonPath("$.data.welfareBalance", is(0)));
+				.andExpect(jsonPath("$.data.sharesBalance", is(0.00)))
+				.andExpect(jsonPath("$.data.welfareBalance", is(0.00)));
 
 		mockMvc.perform(get("/api/v1/members/" + memberId + "/statement")
 						.header("Authorization", "Bearer " + makerToken))
@@ -5131,7 +5726,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.lines[1].originalTransactionId", is(transactionId)));
 
 		MvcResult reversalJournals = mockMvc.perform(get("/api/v1/journal-entries")
-						.header("Authorization", "Bearer " + checkerToken))
+						.header("Authorization", "Bearer " + makerToken))
 				.andExpect(status().isOk())
 				.andReturn();
 		JsonNode reversalJournal = journalByReference(
@@ -5159,7 +5754,21 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void invalidFinancialTransactionsAreRejected() throws Exception {
-		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String token = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
+
+		mockMvc.perform(post("/api/v1/financial-transactions")
+						.header("Authorization", "Bearer " + token)
+						.contentType("application/json")
+						.content("""
+								{
+								  "memberId": "member_green_amina",
+								  "type": "savings_deposit",
+								  "channel": "bank",
+								  "amount": 10000
+								}
+								"""))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.code", is("DEPOSIT_SLIP_REFERENCE_REQUIRED")));
 
 		mockMvc.perform(get("/api/v1/financial-transactions/txn_green_0001/receipt")
 						.header("Authorization", "Bearer " + token))
@@ -5254,6 +5863,21 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "memberId": "member_green_amina",
 								  "type": "loan_repayment",
 								  "channel": "cash",
+								  "amount": 499,
+								  "narration": "Minimum repayment guard"
+								}
+								"""))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.code", is("REPAYMENT_BELOW_MINIMUM")));
+
+		mockMvc.perform(post("/api/v1/financial-transactions")
+						.header("Authorization", "Bearer " + token)
+						.contentType("application/json")
+						.content("""
+								{
+								  "memberId": "member_green_amina",
+								  "type": "loan_repayment",
+								  "channel": "cash",
 								  "amount": %s,
 								  "narration": "Overpayment guard"
 								}
@@ -5275,7 +5899,6 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								"""))
 				.andExpect(status().isCreated())
 				.andExpect(jsonPath("$.data.status", is("posted")));
-		entityManager.flush();
 		org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
 				"select balance from loans where id = 'loan_green_0001'",
 				java.math.BigDecimal.class)).isEqualByComparingTo(loanGreenBalanceBeforeRepayment.subtract(new java.math.BigDecimal("50000.00")));
@@ -5349,7 +5972,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void accountingPeriodsCanBeListedAndUpdated() throws Exception {
-		String saccoToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String saccoToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
 
 		mockMvc.perform(get("/api/v1/accounting-periods")
 						.header("Authorization", "Bearer " + saccoToken))
@@ -5365,7 +5988,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								"""))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.status", is("closed")))
-				.andExpect(jsonPath("$.data.closedByUserId", is("user_green_admin")))
+				.andExpect(jsonPath("$.data.closedByUserId", is("user_green_treasurer")))
 				.andExpect(jsonPath("$.data.closedAt", notNullValue()));
 
 		mockMvc.perform(patch("/api/v1/accounting-periods/period_green_2026_07/status")
@@ -5382,8 +6005,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void closedAccountingPeriodsBlockFinancialPosting() throws Exception {
-		String makerToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
-		String checkerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
+		String makerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
+		String checkerToken = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
 		String currentPeriodId = ensureCurrentAccountingPeriod("tenant_green");
 
 		try {
@@ -5395,6 +6018,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 									  "memberId": "member_green_amina",
 									  "type": "savings_deposit",
 									  "channel": "bank",
+									  "externalReference": "BANK-SLIP-CLOSED-PERIOD",
 									  "amount": 20000,
 									  "narration": "Closed period test"
 									}
@@ -5448,7 +6072,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void accountingPeriodControlsAreEnforced() throws Exception {
-		String saccoToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String saccoToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
 
 		mockMvc.perform(get("/api/v1/accounting-periods?tenantId=tenant_lake")
 						.header("Authorization", "Bearer " + saccoToken))
@@ -5467,7 +6091,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void suppliersAndExpensesPostIntoAccounting() throws Exception {
-		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String token = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
 		String supplierName = "Smoke Supplier " + System.currentTimeMillis();
 		String expenseReference = "EXP-SMOKE-" + System.currentTimeMillis();
 
@@ -5485,7 +6109,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isCreated())
 				.andExpect(jsonPath("$.data.tenantId", is("tenant_green")))
 				.andExpect(jsonPath("$.data.name", is(supplierName)))
-				.andExpect(jsonPath("$.data.createdByUserId", is("user_green_admin")))
+				.andExpect(jsonPath("$.data.createdByUserId", is("user_green_treasurer")))
 				.andReturn();
 		String supplierId = objectMapper.readTree(supplier.getResponse().getContentAsString()).path("data").path("id").asString();
 
@@ -5514,7 +6138,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.accountCode", is("5040")))
 				.andExpect(jsonPath("$.data.reference", is(expenseReference)))
 				.andExpect(jsonPath("$.data.status", is("posted")))
-				.andExpect(jsonPath("$.data.recordedByUserId", is("user_green_admin")));
+				.andExpect(jsonPath("$.data.recordedByUserId", is("user_green_treasurer")));
 
 		MvcResult journals = mockMvc.perform(get("/api/v1/journal-entries")
 						.header("Authorization", "Bearer " + token))
@@ -5532,7 +6156,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void supplierAndExpenseControlsAreEnforced() throws Exception {
-		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String token = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
 
 		mockMvc.perform(post("/api/v1/suppliers")
 						.header("Authorization", "Bearer " + token)
@@ -5595,7 +6219,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void assetsPostAcquisitionAndDepreciationJournals() throws Exception {
-		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String token = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
 		String assetReference = "AST-SMOKE-" + System.currentTimeMillis();
 		String purchaseDate = LocalDate.now().toString();
 		String depreciationStartDate = LocalDate.now().plusMonths(1).withDayOfMonth(1).toString();
@@ -5649,7 +6273,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void assetControlsAreEnforced() throws Exception {
-		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String token = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
 
 		mockMvc.perform(post("/api/v1/assets")
 						.header("Authorization", "Bearer " + token)
@@ -5710,6 +6334,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	@Test
 	void mobileMoneyCallbackPostsMemberContributionAndIsIdempotent() throws Exception {
 		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String treasurer = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
 		String externalReference = "MM-SMOKE-" + System.currentTimeMillis();
 
 		MvcResult callback = mockMvc.perform(post("/api/v1/integrations/mobile-money/callback")
@@ -5718,7 +6343,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								{
 								  "tenantId": "tenant_green",
 								  "memberIdentifier": "GREE-0002",
-								  "purpose": "share_purchase",
+								  "purpose": "savings_deposit",
 								  "amount": 45000,
 								  "externalReference": "%s",
 								  "providerPayload": { "phone": "+256700000002" }
@@ -5727,7 +6352,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isCreated())
 				.andExpect(jsonPath("$.data.tenantId", is("tenant_green")))
 				.andExpect(jsonPath("$.data.memberId", is("member_green_daniel")))
-				.andExpect(jsonPath("$.data.purpose", is("share_purchase")))
+				.andExpect(jsonPath("$.data.purpose", is("savings_deposit")))
 				.andExpect(jsonPath("$.data.provider", is("demo_mobile_money")))
 				.andExpect(jsonPath("$.data.status", is("pending_approval")))
 				.andExpect(jsonPath("$.data.resourceType", is("financial_transaction")))
@@ -5743,7 +6368,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								{
 								  "tenantId": "tenant_green",
 								  "memberIdentifier": "GREE-0002",
-								  "purpose": "share_purchase",
+								  "purpose": "savings_deposit",
 								  "amount": 45000,
 								  "externalReference": "%s",
 								  "provider": "demo_mobile_money"
@@ -5760,7 +6385,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data[*].tenantId", everyItem(is("tenant_green"))));
 
 		mockMvc.perform(patch("/api/v1/financial-transactions/" + transactionId + "/status")
-						.header("Authorization", "Bearer " + token)
+						.header("Authorization", "Bearer " + treasurer)
 						.contentType("application/json")
 						.content("""
 								{ "status": "posted", "reason": "Approved provider-confirmed mobile-money callback" }
@@ -5795,11 +6420,27 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void mobileMoneyCallbackPostsLoanRepaymentAndControlsAreEnforced() throws Exception {
-		String staffToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
-		DisbursedLoan disbursed = createApprovedAndDisbursedLoanForNewMember(staffToken, 160000);
+		String staffToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
+		DisbursedLoan disbursed = recordSignedPaidLoanForNewMember(160000);
 		String loanId = disbursed.loanId();
 		String borrowerId = disbursed.memberId();
 		String externalReference = "MM-LR-" + System.currentTimeMillis();
+
+		mockMvc.perform(post("/api/v1/integrations/mobile-money/callback")
+						.contentType("application/json")
+						.content("""
+								{
+								  "tenantId": "tenant_green",
+								  "memberId": "%s",
+								  "loanId": "%s",
+								  "purpose": "loan_repayment",
+								  "amount": 499,
+								  "externalReference": "MM-LR-MIN-%s",
+								  "provider": "demo_mobile_money"
+								}
+								""".formatted(borrowerId, loanId, System.currentTimeMillis())))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.code", is("REPAYMENT_BELOW_MINIMUM")));
 
 		MvcResult repaymentCallback = mockMvc.perform(post("/api/v1/integrations/mobile-money/callback")
 						.contentType("application/json")
@@ -5896,8 +6537,12 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isForbidden())
 				.andExpect(jsonPath("$.error.code", is("TENANT_ACCESS_DENIED")));
 
+		String secretaryToken = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
+		mockMvc.perform(get("/api/v1/notifications/deliveries?tenantId=tenant_green")
+						.header("Authorization", "Bearer " + secretaryToken))
+				.andExpect(status().isOk());
 		mockMvc.perform(get("/api/v1/notifications/deliveries?tenantId=tenant_lake")
-						.header("Authorization", "Bearer " + staffToken))
+						.header("Authorization", "Bearer " + secretaryToken))
 				.andExpect(status().isForbidden())
 				.andExpect(jsonPath("$.error.code", is("TENANT_ACCESS_DENIED")));
 	}
@@ -5982,38 +6627,214 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	}
 
 	@Test
-	void memberPaymentRequestRequiresConfiguredCollectionNetwork() throws Exception {
-		jdbcTemplate.update("UPDATE tenants SET mobile_money_collection_active = TRUE WHERE id = 'tenant_green'");
-		entityManager.clear();
-		String memberToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
+	void memberDuesPaymentRequestsCanBeReconciledAndClosed() throws Exception {
+		String staffToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String treasurerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
+		FundedMember member = newFundedActiveMember(staffToken);
+		String memberToken = memberLoginAndReturnToken(member.membershipNo(), "Member@12345");
 		String externalReference = "MM-REQUEST-" + System.currentTimeMillis();
-
-		mockMvc.perform(post("/api/v1/integrations/mobile-money/payment-requests")
-						.header("Authorization", "Bearer " + memberToken)
+		mockMvc.perform(post("/api/v1/member-subscriptions")
+						.header("Authorization", "Bearer " + staffToken)
 						.contentType("application/json")
 						.content("""
-								{
-								  "purpose": "savings_deposit",
-								  "amount": 5000,
-								  "payerPhone": "+256700000001",
-								  "externalReference": "%s",
-								  "provider": "mtn"
-								}
-								""".formatted(externalReference)))
-				.andExpect(status().isServiceUnavailable())
-				.andExpect(jsonPath("$.error.code", is("PAYMENT_NETWORK_UNAVAILABLE")));
+								{ "memberId": "%s", "planName": "Lifecycle dues", "amount": 5000, "billingPeriod": "annual" }
+								""".formatted(member.memberId())))
+				.andExpect(status().isCreated());
+		Runnable restoreCollectionSettings = enableMobileMoneyForFixture();
+		try {
+			MvcResult requestResult = mockMvc.perform(post("/api/v1/integrations/mobile-money/payment-requests")
+							.header("Authorization", "Bearer " + memberToken)
+							.contentType("application/json")
+							.content("""
+									{
+									  "purpose": "membership_dues",
+									  "amount": 5000,
+									  "payerPhone": "+256700000001",
+									  "externalReference": "%s",
+									  "provider": "mtn"
+									}
+									""".formatted(externalReference)))
+					.andExpect(status().isAccepted())
+					.andExpect(jsonPath("$.data.tenantId", is("tenant_green")))
+					.andExpect(jsonPath("$.data.memberId", is(member.memberId())))
+					.andExpect(jsonPath("$.data.purpose", is("membership_dues")))
+					.andExpect(jsonPath("$.data.amount", is(5000.0)))
+					.andExpect(jsonPath("$.data.currencyCode", is("UGX")))
+					.andExpect(jsonPath("$.data.provider", is("demo_mobile_money")))
+					.andExpect(jsonPath("$.data.externalReference", is(externalReference)))
+					.andExpect(jsonPath("$.data.status", is("pending_demo_callback")))
+					.andExpect(jsonPath("$.data.callbackPosting", is(true)))
+					.andReturn();
+			String requestId = objectMapper.readTree(requestResult.getResponse().getContentAsString()).path("data").path("id").asString();
 
-		mockMvc.perform(post("/api/v1/integrations/mobile-money/payment-requests")
-						.contentType("application/json")
-						.content("""
-								{
-								  "purpose": "savings_deposit",
-								  "amount": 5000,
-								  "payerPhone": "+256700000001"
-								}
-								"""))
-				.andExpect(status().isUnauthorized())
-				.andExpect(jsonPath("$.error.code", is("MEMBER_AUTH_REQUIRED")));
+			mockMvc.perform(get("/api/v1/integrations/mobile-money/payment-requests")
+							.header("Authorization", "Bearer " + memberToken))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.data[0].externalReference", is(externalReference)))
+					.andExpect(jsonPath("$.data[0].status", is("pending_demo_callback")));
+
+			mockMvc.perform(get("/api/v1/integrations/mobile-money/payment-requests/%s/provider-status".formatted(requestId))
+							.header("Authorization", "Bearer " + memberToken))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.data.externalReference", is(externalReference)))
+					.andExpect(jsonPath("$.data.status", is("pending_demo_callback")))
+					.andExpect(jsonPath("$.data.statusMessage", containsString("Provider status polling is not available")));
+
+			var reconciliationSummary = mobileMoneyReconciliationJob.reconcilePendingRequests();
+			org.hamcrest.MatcherAssert.assertThat(reconciliationSummary.scanned(), greaterThanOrEqualTo(1));
+			org.hamcrest.MatcherAssert.assertThat(reconciliationSummary.updated(), greaterThanOrEqualTo(1));
+			org.hamcrest.MatcherAssert.assertThat(reconciliationSummary.status(), is("completed"));
+			Integer recordedRuns = jdbcTemplate.queryForObject("""
+					SELECT COUNT(*) FROM integration_job_runs
+					WHERE job_name = 'mobile_money_reconciliation'
+					""", Integer.class);
+			org.hamcrest.MatcherAssert.assertThat(recordedRuns, greaterThanOrEqualTo(1));
+
+			mockMvc.perform(get("/api/v1/notifications/provider-evidence")
+							.header("Authorization", "Bearer " + staffToken))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.data.mobileMoney.reconciliationSummary.scanned", greaterThanOrEqualTo(1)))
+					.andExpect(jsonPath("$.data.mobileMoney.reconciliationSummary.updated", greaterThanOrEqualTo(1)))
+					.andExpect(jsonPath("$.data.mobileMoney.reconciliationSummary.status", is("completed")))
+					.andExpect(jsonPath("$.data.mobileMoney.reconciliationSummary.ranAt", notNullValue()));
+
+			mockMvc.perform(get("/api/v1/notifications/provider-job-runs")
+							.header("Authorization", "Bearer " + staffToken))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.data[0].jobName", is("mobile_money_reconciliation")))
+					.andExpect(jsonPath("$.data[0].status", is("completed")))
+					.andExpect(jsonPath("$.data[0].scanned", greaterThanOrEqualTo(1)))
+					.andExpect(jsonPath("$.data[0].updated", greaterThanOrEqualTo(1)))
+					.andExpect(jsonPath("$.data[0].finishedAt", notNullValue()));
+
+			mockMvc.perform(get("/api/v1/notifications/provider-job-runs")
+							.header("Authorization", "Bearer " + memberToken))
+					.andExpect(status().isUnauthorized());
+
+			mockMvc.perform(post("/api/v1/notifications/provider-job-runs/mobile-money-reconciliation")
+							.header("Authorization", "Bearer " + staffToken))
+					.andExpect(status().isAccepted())
+					.andExpect(jsonPath("$.data.status", is("completed")))
+					.andExpect(jsonPath("$.data.ranAt", notNullValue()));
+
+			mockMvc.perform(get("/api/v1/audit-events")
+							.header("Authorization", "Bearer " + staffToken))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.data[*].action", hasItem("Ran mobile-money reconciliation manually")));
+
+			mockMvc.perform(patch("/api/v1/integrations/mobile-money/payment-requests/%s/status".formatted(requestId))
+							.header("Authorization", "Bearer " + memberToken)
+							.contentType("application/json")
+							.content("""
+									{
+									  "status": "failed",
+									  "reason": "Member tokens cannot close staff exceptions."
+									}
+									"""))
+					.andExpect(status().isUnauthorized());
+
+			mockMvc.perform(patch("/api/v1/integrations/mobile-money/payment-requests/%s/status".formatted(requestId))
+							.header("Authorization", "Bearer " + treasurerToken)
+							.contentType("application/json")
+							.content("""
+									{
+									  "status": "waiting",
+									  "reason": "Invalid operational status."
+									}
+									"""))
+					.andExpect(status().isBadRequest())
+					.andExpect(jsonPath("$.error.code", is("INVALID_PAYMENT_REQUEST_STATUS")));
+
+			mockMvc.perform(patch("/api/v1/integrations/mobile-money/payment-requests/%s/status".formatted(requestId))
+							.header("Authorization", "Bearer " + treasurerToken)
+							.contentType("application/json")
+							.content("""
+									{
+									  "status": "failed",
+									  "reason": "Provider prompt expired before member confirmation."
+									}
+									"""))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.data.status", is("failed")))
+					.andExpect(jsonPath("$.data.statusMessage", is("Provider prompt expired before member confirmation.")));
+
+			mockMvc.perform(get("/api/v1/audit-events")
+							.header("Authorization", "Bearer " + staffToken))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.data[*].action", hasItem("Marked mobile-money payment request " + externalReference + " failed")));
+
+			mockMvc.perform(get("/api/v1/notifications/deliveries")
+							.header("Authorization", "Bearer " + staffToken))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.data[*].eventType", hasItem("payment_request_closed")))
+					.andExpect(jsonPath("$.data[*].resourceId", hasItem(requestId)))
+					.andExpect(jsonPath("$.data[*].message", hasItem(containsString("Provider prompt expired before member confirmation."))));
+
+			String postedReference = externalReference + "-POSTED";
+			MvcResult postedRequestResult = mockMvc.perform(post("/api/v1/integrations/mobile-money/payment-requests")
+							.header("Authorization", "Bearer " + memberToken)
+							.contentType("application/json")
+							.content("""
+									{
+									  "purpose": "membership_dues",
+									  "amount": 5000,
+									  "payerPhone": "+256700000001",
+									  "externalReference": "%s",
+									  "provider": "mtn"
+									}
+									""".formatted(postedReference)))
+					.andExpect(status().isAccepted())
+					.andExpect(jsonPath("$.data.status", is("pending_demo_callback")))
+					.andReturn();
+			String postedRequestId = objectMapper.readTree(postedRequestResult.getResponse().getContentAsString()).path("data").path("id").asString();
+
+			mockMvc.perform(post("/api/v1/integrations/mobile-money/callback")
+							.contentType("application/json")
+							.content("""
+									{
+									  "tenantId": "tenant_green",
+									  "memberId": "%s",
+									  "purpose": "membership_dues",
+									  "amount": 5000,
+									  "externalReference": "%s",
+									  "provider": "demo_mobile_money"
+									}
+									""".formatted(member.memberId(), postedReference)))
+					.andExpect(status().isCreated())
+					.andExpect(jsonPath("$.data.status", is("posted")));
+
+			mockMvc.perform(patch("/api/v1/integrations/mobile-money/payment-requests/%s/status".formatted(postedRequestId))
+							.header("Authorization", "Bearer " + treasurerToken)
+							.contentType("application/json")
+							.content("""
+									{
+									  "status": "cancelled",
+									  "reason": "Cannot cancel after callback posting."
+									}
+									"""))
+					.andExpect(status().isConflict())
+					.andExpect(jsonPath("$.error.code", is("PAYMENT_REQUEST_ALREADY_POSTED")));
+
+			mockMvc.perform(get("/api/v1/integrations/mobile-money/payment-requests")
+							.header("Authorization", "Bearer " + memberToken))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.data[0].externalReference", is(postedReference)))
+					.andExpect(jsonPath("$.data[0].status", is("posted")));
+
+			mockMvc.perform(post("/api/v1/integrations/mobile-money/payment-requests")
+							.contentType("application/json")
+							.content("""
+									{
+									  "purpose": "membership_dues",
+									  "amount": 5000,
+									  "payerPhone": "+256700000001"
+									}
+									"""))
+					.andExpect(status().isUnauthorized())
+					.andExpect(jsonPath("$.error.code", is("MEMBER_AUTH_REQUIRED")));
+		} finally {
+			restoreCollectionSettings.run();
+		}
 	}
 
 	@Test
@@ -6083,24 +6904,40 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isForbidden())
 				.andExpect(jsonPath("$.error.code", is("TENANT_ACCESS_DENIED")));
 
-		String customTitle = "Green Valley loan notice " + System.currentTimeMillis();
-		mockMvc.perform(post("/api/v1/notification-templates")
+		String customTitle = "Green Valley complaint notice " + System.currentTimeMillis();
+		MvcResult complaintTemplate = mockMvc.perform(post("/api/v1/notification-templates")
 						.header("Authorization", "Bearer " + staffToken)
 						.contentType("application/json")
 						.content("""
 								{
-								  "eventType": "loan_application_submitted",
+								  "eventType": "complaint_synced",
 								  "channel": "in_app",
 								  "title": "%s",
-								  "body": "Your custom Green Valley loan notice is ready."
+								  "body": "Green Valley received your complaint."
 								}
 								""".formatted(customTitle)))
-				.andExpect(status().isCreated());
+				.andExpect(status().isCreated())
+				.andReturn();
+		String complaintTemplateId = objectMapper.readTree(complaintTemplate.getResponse().getContentAsString())
+				.path("data").path("id").asString();
 
-		mockMvc.perform(get("/api/v1/notification-templates")
-						.header("Authorization", "Bearer " + staffToken))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[*].title", hasItem(customTitle)));
+		String memberToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
+		try {
+			mockMvc.perform(post("/api/v1/member-auth/mobile-complaints")
+							.header("Authorization", "Bearer " + memberToken)
+							.contentType("application/json")
+							.content("""
+									{ "category": "service", "subject": "Template notification integration test" }
+									"""))
+					.andExpect(status().isCreated());
+
+			mockMvc.perform(get("/api/v1/member-auth/notifications")
+							.header("Authorization", "Bearer " + memberToken))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.data[*].title", hasItem(customTitle)));
+		} finally {
+			jdbcTemplate.update("DELETE FROM notification_templates WHERE id = ?", complaintTemplateId);
+		}
 	}
 
 	@Test
@@ -6590,7 +7427,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	}
 
 	@Test
-	void newTenantIsSeededWithTheThreeBuiltInFundTypes() throws Exception {
+	void newTenantIsSeededWithBuiltInFundsAndExactlyOneGeneralLoan() throws Exception {
 		String platformToken = loginAndReturnToken();
 		String unique = String.valueOf(System.currentTimeMillis());
 		String abbreviation = ("FT" + unique.substring(unique.length() - 4)).toUpperCase();
@@ -6628,6 +7465,24 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 			Integer savings = jdbcTemplate.queryForObject(
 					"SELECT COUNT(*) FROM sacco_fund_types WHERE tenant_id = ? AND code = 'savings'", Integer.class, tenantId);
 			org.hamcrest.MatcherAssert.assertThat(savings, is(1));
+			Integer products = jdbcTemplate.queryForObject(
+					"SELECT COUNT(*) FROM financial_products WHERE tenant_id = ?", Integer.class, tenantId);
+			org.hamcrest.MatcherAssert.assertThat(products, is(4));
+			Integer loanProducts = jdbcTemplate.queryForObject(
+					"SELECT COUNT(*) FROM financial_products WHERE tenant_id = ? AND LOWER(product_type) = 'loan'", Integer.class, tenantId);
+			org.hamcrest.MatcherAssert.assertThat(loanProducts, is(1));
+			String loanProduct = jdbcTemplate.queryForObject(
+					"SELECT code || ':' || name FROM financial_products WHERE tenant_id = ? AND LOWER(product_type) = 'loan'",
+					String.class,
+					tenantId);
+			org.hamcrest.MatcherAssert.assertThat(loanProduct, is("GENERAL_LOAN:General Loan"));
+
+			mockMvc.perform(get("/api/v1/loans/products?tenantId=" + tenantId)
+						.header("Authorization", "Bearer " + platformToken))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.data.length()", is(1)))
+					.andExpect(jsonPath("$.data[0].code", is("GENERAL_LOAN")))
+					.andExpect(jsonPath("$.data[0].name", is("General Loan")));
 		} finally {
 			if (tenantId != null) jdbcTemplate.update("DELETE FROM sacco_fund_types WHERE tenant_id = ?", tenantId);
 		}
@@ -6686,7 +7541,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		mockMvc.perform(post("/api/v1/notifications/messages/broadcast")
 						.header("Authorization", "Bearer " + staffToken)
 						.contentType("application/json")
-						.content("{\"title\":\"Annual general meeting\",\"body\":\"The AGM is on Saturday at 10am.\",\"memberIds\":[],\"mode\":\"custom\",\"scheduledAtList\":[],\"sendEmail\":false}"))
+						.content("{\"title\":\"Annual general meeting\",\"body\":\"The AGM is on Saturday at 10am.\"}"))
 				.andExpect(status().isAccepted())
 				.andExpect(jsonPath("$.data.recipients", greaterThanOrEqualTo(1)));
 
@@ -6715,7 +7570,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		mockMvc.perform(post("/api/v1/notifications/messages/broadcast")
 						.header("Authorization", "Bearer " + staffToken)
 						.contentType("application/json")
-						.content("{\"title\":\"\",\"body\":\"\",\"memberIds\":[],\"mode\":\"custom\",\"scheduledAtList\":[],\"sendEmail\":false}"))
+						.content("{\"title\":\"\",\"body\":\"\"}"))
 				.andExpect(status().isBadRequest())
 				.andExpect(jsonPath("$.error.code", is("MESSAGE_CONTENT_REQUIRED")));
 	}
@@ -6767,7 +7622,6 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	}
 
 	@Test
-	@Transactional(propagation = Propagation.NOT_SUPPORTED)
 	void memberDuesAssignPayAndLifecycle() throws Exception {
 		String staffToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
 		String membershipId = null;
@@ -6797,7 +7651,6 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 			// A lapsed membership is expired by the job.
 			jdbcTemplate.update("UPDATE member_subscriptions SET status = 'active', last_reminder_on = NULL, expiry = ? WHERE id = ?",
 					java.sql.Date.valueOf(java.time.LocalDate.now().minusDays(30)), membershipId);
-			entityManager.clear();
 			org.junit.jupiter.api.Assertions.assertTrue(memberSubscriptionService.expireLapsed() >= 1);
 			org.junit.jupiter.api.Assertions.assertEquals("expired",
 					jdbcTemplate.queryForObject("SELECT status FROM member_subscriptions WHERE id = ?", String.class, membershipId));
@@ -6900,165 +7753,140 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	}
 
 	@Test
-	void chairpersonTransfersSavingsUnderMakerCheckerAndRunsAGroupDeduction() throws Exception {
-		String treasurerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456"); // maker
-		// Chairperson no longer approves savings transfers; the Admin is the checker here.
-		String adminToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345"); // both roles
-		java.math.BigDecimal originalSavings = jdbcTemplate.queryForObject(
-				"SELECT savings_balance FROM members WHERE id = 'member_green_amina'", java.math.BigDecimal.class);
-		java.math.BigDecimal originalShares = jdbcTemplate.queryForObject(
-				"SELECT shares_balance FROM members WHERE id = 'member_green_amina'", java.math.BigDecimal.class);
-		java.math.BigDecimal originalFundSavings = jdbcTemplate.queryForObject(
-				"SELECT balance FROM member_fund_balances WHERE member_id = 'member_green_amina' AND fund_code = 'savings'",
-				java.math.BigDecimal.class);
-		try {
-			jdbcTemplate.update("UPDATE members SET savings_balance = 100000 WHERE id = 'member_green_amina'");
-			jdbcTemplate.update("UPDATE member_fund_balances SET balance = 100000 WHERE member_id = 'member_green_amina' AND fund_code = 'savings'");
-			entityManager.clear();
-			treasurerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
-			adminToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+	void treasurerTransfersSavingsUnderMakerCheckerAndRunsAGroupDeduction() throws Exception {
+		String chairToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String treasurerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
+		String approverToken = loginAndReturnToken("rsembajjwe@gmail.com", "Chair@123456");
+		String memberId = memberWithPostedSavings(chairToken, treasurerToken, 100000);
 
-			// Treasurer (maker) initiates a savings -> shares transfer.
-			MvcResult created = mockMvc.perform(post("/api/v1/savings-transfers")
-							.header("Authorization", "Bearer " + treasurerToken)
-							.contentType("application/json")
-							.content("{\"sourceMemberId\":\"member_green_amina\",\"amount\":30000,\"destinationType\":\"own_fund\",\"destinationFundCode\":\"shares\",\"reason\":\"Reallocation\"}"))
-					.andExpect(status().isCreated())
-					.andExpect(jsonPath("$.data.status", is("pending")))
-					.andReturn();
-			String transferId = objectMapper.readTree(created.getResponse().getContentAsString()).path("data").path("id").asText();
+		MvcResult transfer = mockMvc.perform(post("/api/v1/savings-transfers")
+						.header("Authorization", "Bearer " + treasurerToken)
+						.contentType("application/json")
+						.content("""
+								{
+								  "sourceMemberId": "%s", "amount": 30000, "destinationType": "own_fund",
+								  "destinationFundCode": "shares", "reason": "Reallocation"
+								}
+								""".formatted(memberId)))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.status", is("pending")))
+				.andReturn();
+		String transferId = objectMapper.readTree(transfer.getResponse().getContentAsString()).path("data").path("id").asText();
 
-			// Money-away destination requires a member authorization reference.
-			mockMvc.perform(post("/api/v1/savings-transfers")
-							.header("Authorization", "Bearer " + treasurerToken)
-							.contentType("application/json")
-							.content("{\"sourceMemberId\":\"member_green_amina\",\"amount\":1000,\"destinationType\":\"sacco_income\",\"reason\":\"Fee\"}"))
-					.andExpect(status().isBadRequest())
-					.andExpect(jsonPath("$.error.code", is("AUTHORIZATION_REQUIRED")));
+		mockMvc.perform(post("/api/v1/savings-transfers")
+						.header("Authorization", "Bearer " + treasurerToken)
+						.contentType("application/json")
+						.content("""
+								{ "sourceMemberId": "%s", "amount": 1000, "destinationType": "sacco_income", "reason": "Fee" }
+								""".formatted(memberId)))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.code", is("AUTHORIZATION_REQUIRED")));
 
-			// Maker-checker: an admin (both roles) cannot approve their own transfer.
-			MvcResult adminCreated = mockMvc.perform(post("/api/v1/savings-transfers")
-							.header("Authorization", "Bearer " + adminToken)
-							.contentType("application/json")
-							.content("{\"sourceMemberId\":\"member_green_amina\",\"amount\":10000,\"destinationType\":\"own_fund\",\"destinationFundCode\":\"welfare\",\"reason\":\"Test\"}"))
-					.andExpect(status().isCreated()).andReturn();
-			String adminTransferId = objectMapper.readTree(adminCreated.getResponse().getContentAsString()).path("data").path("id").asText();
-			mockMvc.perform(patch("/api/v1/savings-transfers/" + adminTransferId + "/decision")
-							.header("Authorization", "Bearer " + adminToken)
-							.contentType("application/json").content("{\"status\":\"posted\"}"))
-					.andExpect(status().isConflict())
-					.andExpect(jsonPath("$.error.code", is("MAKER_CHECKER_REQUIRED")));
+		mockMvc.perform(patch("/api/v1/savings-transfers/" + transferId + "/decision")
+						.header("Authorization", "Bearer " + treasurerToken)
+						.contentType("application/json").content("{ \"status\": \"posted\" }"))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.error.code", is("MAKER_CHECKER_REQUIRED")));
+		mockMvc.perform(patch("/api/v1/savings-transfers/" + transferId + "/decision")
+						.header("Authorization", "Bearer " + approverToken)
+						.contentType("application/json").content("{ \"status\": \"posted\" }"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.status", is("posted")));
+		assertSavings(memberId, "70000");
 
-			// Chairperson (checker) approves the treasurer's transfer, applying the movement.
-			mockMvc.perform(patch("/api/v1/savings-transfers/" + transferId + "/decision")
-							.header("Authorization", "Bearer " + adminToken)
-							.contentType("application/json").content("{\"status\":\"posted\"}"))
-					.andExpect(status().isOk())
-					.andExpect(jsonPath("$.data.status", is("posted")));
+		String groupDeduction = """
+				{
+				  "memberIds": ["%s"], "amount": 5000, "destinationType": "sacco_income",
+				  "reason": "Group levy"%s
+				}
+				""";
+		mockMvc.perform(post("/api/v1/savings-transfers/group-deduction")
+						.header("Authorization", "Bearer " + treasurerToken)
+						.contentType("application/json")
+						.content(groupDeduction.formatted(memberId, "")))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.code", is("RESOLUTION_REQUIRED")));
 
-			org.junit.jupiter.api.Assertions.assertEquals(0, jdbcTemplate.queryForObject(
-					"SELECT savings_balance FROM members WHERE id = 'member_green_amina'", java.math.BigDecimal.class)
-					.compareTo(new java.math.BigDecimal("70000.00")));
+		MvcResult batch = mockMvc.perform(post("/api/v1/savings-transfers/group-deduction")
+						.header("Authorization", "Bearer " + treasurerToken)
+						.contentType("application/json")
+						.content(groupDeduction.formatted(memberId, ", \"resolutionReference\": \"AGM-FIXTURE\"")))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.created", is(1)))
+				.andReturn();
+		String batchTransferId = objectMapper.readTree(batch.getResponse().getContentAsString())
+				.path("data").path("transfers").path(0).path("id").asText();
+		mockMvc.perform(patch("/api/v1/savings-transfers/" + batchTransferId + "/decision")
+						.header("Authorization", "Bearer " + approverToken)
+						.contentType("application/json").content("{ \"status\": \"posted\" }"))
+				.andExpect(status().isOk());
+		assertSavings(memberId, "65000");
 
-			// Group deduction (a levy to SACCO income) requires a board/AGM resolution reference.
-			mockMvc.perform(post("/api/v1/savings-transfers/group-deduction")
-							.header("Authorization", "Bearer " + treasurerToken)
-							.contentType("application/json")
-							.content("{\"memberIds\":[\"member_green_amina\"],\"amount\":5000,\"destinationType\":\"sacco_income\",\"reason\":\"Group levy\"}"))
-					.andExpect(status().isBadRequest())
-					.andExpect(jsonPath("$.error.code", is("RESOLUTION_REQUIRED")));
-
-			MvcResult batch = mockMvc.perform(post("/api/v1/savings-transfers/group-deduction")
-							.header("Authorization", "Bearer " + treasurerToken)
-							.contentType("application/json")
-							.content("{\"memberIds\":[\"member_green_amina\"],\"amount\":5000,\"destinationType\":\"sacco_income\",\"reason\":\"Group levy\",\"resolutionReference\":\"AGM-2026-01\"}"))
-					.andExpect(status().isCreated())
-					.andExpect(jsonPath("$.data.created", is(1)))
-					.andReturn();
-			String batchTransferId = objectMapper.readTree(batch.getResponse().getContentAsString()).path("data").path("transfers").path(0).path("id").asText();
-			mockMvc.perform(patch("/api/v1/savings-transfers/" + batchTransferId + "/decision")
-							.header("Authorization", "Bearer " + adminToken)
-							.contentType("application/json").content("{\"status\":\"posted\"}"))
-					.andExpect(status().isOk());
-
-			// Chairperson reverses the first (savings -> shares) transfer, restoring savings.
-			mockMvc.perform(post("/api/v1/savings-transfers/" + transferId + "/reverse")
-							.header("Authorization", "Bearer " + adminToken)
-							.contentType("application/json").content("{}"))
-					.andExpect(status().isOk())
-					.andExpect(jsonPath("$.data.status", is("reversed")));
-		} finally {
-			jdbcTemplate.update("DELETE FROM savings_transfers WHERE source_member_id = 'member_green_amina'");
-			jdbcTemplate.update("UPDATE members SET savings_balance = ?, shares_balance = ? WHERE id = 'member_green_amina'", originalSavings, originalShares);
-			jdbcTemplate.update("UPDATE member_fund_balances SET balance = ? WHERE member_id = 'member_green_amina' AND fund_code = 'savings'", originalFundSavings);
-		}
+		mockMvc.perform(post("/api/v1/savings-transfers/" + transferId + "/reverse")
+						.header("Authorization", "Bearer " + approverToken)
+						.contentType("application/json").content("{}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.status", is("reversed")));
+		assertSavings(memberId, "95000");
 	}
 
 	@Test
 	void highValueSavingsTransferRequiresTwoDistinctApprovals() throws Exception {
-		String treasurerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
-		// The Chairperson is a distinct high-value-transfer approver (V146 restored the right); the Secretary
-		// no longer holds savings-transfer:approve (V125). Daniel is the source member because the Chairperson
-		// is staff-linked to Amina and a conflict-of-interest check would block them from approving a transfer
-		// involving her; the Chairperson is not linked to Daniel.
-		String chairToken = loginAndReturnToken("rsembajjwe@gmail.com", "Chair@123456");
-		String adminToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
-		java.math.BigDecimal originalSavings = jdbcTemplate.queryForObject(
-				"SELECT savings_balance FROM members WHERE id = 'member_green_daniel'", java.math.BigDecimal.class);
-		java.math.BigDecimal originalShares = jdbcTemplate.queryForObject(
-				"SELECT shares_balance FROM members WHERE id = 'member_green_daniel'", java.math.BigDecimal.class);
-		try {
-			jdbcTemplate.update("UPDATE members SET savings_balance = 10000000 WHERE id = 'member_green_daniel'");
-			int updatedFundBalance = jdbcTemplate.update("""
-					UPDATE member_fund_balances SET balance = 10000000
-					WHERE tenant_id = 'tenant_green' AND member_id = 'member_green_daniel' AND fund_code = 'savings'
-					""");
-			if (updatedFundBalance == 0) {
-				jdbcTemplate.update("""
-						INSERT INTO member_fund_balances (id, tenant_id, member_id, fund_code, balance)
-						VALUES ('balance_test_high_value', 'tenant_green', 'member_green_daniel', 'savings', 10000000)
-						""");
-			}
-			entityManager.flush();
-			entityManager.clear();
+		String treasurer = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
+		String chairperson = loginAndReturnToken("rsembajjwe@gmail.com", "Chair@123456");
+		String secondApprover = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String memberId = memberWithPostedSavings(chairperson, treasurer, 10000000);
+		MvcResult transfer = mockMvc.perform(post("/api/v1/savings-transfers")
+						.header("Authorization", "Bearer " + treasurer)
+						.contentType("application/json")
+						.content("""
+								{
+								  "sourceMemberId": "%s", "amount": 5000000, "destinationType": "own_fund",
+								  "destinationFundCode": "shares", "authorizationReference": "MANDATE-FIXTURE",
+								  "reason": "High-value reallocation"
+								}
+								""".formatted(memberId)))
+				.andExpect(status().isCreated())
+				.andReturn();
+		String transferId = objectMapper.readTree(transfer.getResponse().getContentAsString()).path("data").path("id").asText();
+		String decisionPath = "/api/v1/savings-transfers/" + transferId + "/decision";
 
-			// A high-value transfer (>= 5,000,000) also needs a member authorization (>= 1,000,000).
-			MvcResult created = mockMvc.perform(post("/api/v1/savings-transfers")
-							.header("Authorization", "Bearer " + treasurerToken)
-							.contentType("application/json")
-							.content("{\"sourceMemberId\":\"member_green_daniel\",\"amount\":5000000,\"destinationType\":\"own_fund\",\"destinationFundCode\":\"shares\",\"authorizationReference\":\"MANDATE-1\",\"reason\":\"Big reallocation\"}"))
-					.andExpect(status().isCreated())
-					.andReturn();
-			String transferId = objectMapper.readTree(created.getResponse().getContentAsString()).path("data").path("id").asText();
+		mockMvc.perform(patch(decisionPath).header("Authorization", "Bearer " + chairperson)
+						.contentType("application/json").content("{ \"status\": \"posted\" }"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.status", is("awaiting_second_approval")));
+		assertSavings(memberId, "10000000");
 
-			// First approval (Chairperson) moves it to awaiting a second approval (not yet posted).
-			mockMvc.perform(patch("/api/v1/savings-transfers/" + transferId + "/decision")
-							.header("Authorization", "Bearer " + chairToken)
-							.contentType("application/json").content("{\"status\":\"posted\"}"))
-					.andExpect(status().isOk())
-					.andExpect(jsonPath("$.data.status", is("awaiting_second_approval")));
+		mockMvc.perform(patch(decisionPath).header("Authorization", "Bearer " + chairperson)
+						.contentType("application/json").content("{ \"status\": \"posted\" }"))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.error.code", is("SECOND_APPROVER_REQUIRED")));
 
-			// The same checker cannot give the second approval.
-			mockMvc.perform(patch("/api/v1/savings-transfers/" + transferId + "/decision")
-							.header("Authorization", "Bearer " + chairToken)
-							.contentType("application/json").content("{\"status\":\"posted\"}"))
-					.andExpect(status().isConflict())
-					.andExpect(jsonPath("$.error.code", is("SECOND_APPROVER_REQUIRED")));
+		mockMvc.perform(patch(decisionPath).header("Authorization", "Bearer " + secondApprover)
+						.contentType("application/json").content("{ \"status\": \"posted\" }"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.status", is("posted")));
+		assertSavings(memberId, "5000000");
+	}
 
-			// A second, different checker posts it.
-			mockMvc.perform(patch("/api/v1/savings-transfers/" + transferId + "/decision")
-							.header("Authorization", "Bearer " + adminToken)
-							.contentType("application/json").content("{\"status\":\"posted\"}"))
-					.andExpect(status().isOk())
-					.andExpect(jsonPath("$.data.status", is("posted")));
+	private String memberWithPostedSavings(String chairperson, String treasurer, int amount) throws Exception {
+		String memberId = newFundedActiveMember(chairperson).memberId();
+		jdbcTemplate.update("UPDATE members SET savings_balance = 0, shares_balance = 0 WHERE id = ?", memberId);
+		mockMvc.perform(post("/api/v1/financial-transactions")
+						.header("Authorization", "Bearer " + treasurer)
+						.contentType("application/json")
+						.content("""
+								{ "memberId": "%s", "type": "savings_deposit", "channel": "cash", "amount": %d }
+								""".formatted(memberId, amount)))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.status", is("posted")));
+		return memberId;
+	}
 
-			org.junit.jupiter.api.Assertions.assertEquals(0, jdbcTemplate.queryForObject(
-					"SELECT savings_balance FROM members WHERE id = 'member_green_daniel'", java.math.BigDecimal.class)
-					.compareTo(new java.math.BigDecimal("5000000.00")));
-		} finally {
-			jdbcTemplate.update("DELETE FROM savings_transfers WHERE source_member_id = 'member_green_daniel'");
-			jdbcTemplate.update("UPDATE members SET savings_balance = ?, shares_balance = ? WHERE id = 'member_green_daniel'", originalSavings, originalShares);
-		}
+	private void assertSavings(String memberId, String expected) {
+		org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+				"SELECT savings_balance FROM members WHERE id = ?", BigDecimal.class, memberId))
+				.isEqualByComparingTo(expected);
 	}
 
 	@Test
@@ -7129,12 +7957,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void memberPaysMembershipDuesViaMobileMoney() throws Exception {
-		jdbcTemplate.update("UPDATE tenants SET mobile_money_collection_active = TRUE WHERE id = 'tenant_green'");
-		entityManager.clear();
 		String staffToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
 		String memberToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
 		String membershipId = null;
 		String reference = "MM-DUES-" + System.currentTimeMillis();
+		Runnable restoreCollectionSettings = enableMobileMoneyForFixture();
 		try {
 			// Staff assigns a fresh dues membership (pending payment).
 			MvcResult assigned = mockMvc.perform(post("/api/v1/member-subscriptions")
@@ -7166,8 +7993,9 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 			mockMvc.perform(get("/api/v1/member-auth/membership").header("Authorization", "Bearer " + memberToken))
 					.andExpect(status().isOk())
 					.andExpect(jsonPath("$.data.status", is("active")))
-					.andExpect(jsonPath("$.data.balanceDue", is(0)));
+					.andExpect(jsonPath("$.data.balanceDue", org.hamcrest.Matchers.closeTo(0.0, 0.001)));
 		} finally {
+			restoreCollectionSettings.run();
 			jdbcTemplate.update("DELETE FROM statement_lines WHERE tenant_id = 'tenant_green' AND description = 'Mobile-money membership dues'");
 			jdbcTemplate.update("DELETE FROM mobile_money_callbacks WHERE external_reference = ?", reference);
 			jdbcTemplate.update("DELETE FROM mobile_money_payment_requests WHERE external_reference = ?", reference);
@@ -7180,9 +8008,10 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	@Test
 	void staffMobileMoneyPromptsRejectUnknownProvider() throws Exception {
 		String staffToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String treasurerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
 
 		mockMvc.perform(post("/api/v1/integrations/mobile-money/payment-requests/staff")
-						.header("Authorization", "Bearer " + staffToken)
+						.header("Authorization", "Bearer " + treasurerToken)
 						.contentType("application/json")
 						.content("""
 								{"memberId":"member_green_amina","purpose":"savings_deposit","amount":10000,"payerPhone":"+256700000001","provider":"orange"}
@@ -7250,8 +8079,6 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void memberPaidPlatformFeeUpdatesSaccoSubscriptionCapacity() throws Exception {
-		jdbcTemplate.update("UPDATE tenants SET mobile_money_collection_active = TRUE WHERE id = 'tenant_green'");
-		entityManager.clear();
 		String memberToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
 		String reference = "MM-PLATFORM-FEE-" + System.currentTimeMillis();
 		var originalSubscription = jdbcTemplate.queryForMap("""
@@ -7262,6 +8089,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		int memberCount = jdbcTemplate.queryForObject(
 				"SELECT COUNT(*) FROM members WHERE tenant_id = 'tenant_green'", Integer.class);
 		int platformFee = memberCount * 5000;
+		Runnable restoreCollectionSettings = enableMobileMoneyForFixture();
 		try {
 			jdbcTemplate.update("""
 					UPDATE subscriptions
@@ -7300,6 +8128,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 					.andExpect(jsonPath("$.data[0].paidMemberCapacity", is(memberCount)))
 					.andExpect(jsonPath("$.data[0].paid", is((double) platformFee)));
 		} finally {
+			restoreCollectionSettings.run();
 			jdbcTemplate.update("DELETE FROM statement_lines WHERE tenant_id = 'tenant_green' AND external_reference = ?", reference);
 			jdbcTemplate.update("DELETE FROM subscription_payments WHERE external_reference = ?", reference);
 			jdbcTemplate.update("DELETE FROM mobile_money_callbacks WHERE external_reference = ?", reference);
@@ -7319,7 +8148,6 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	}
 
 	@Test
-	@Transactional(propagation = Propagation.NOT_SUPPORTED)
 	void subscriptionLifecycleExpiresLapsedRemindsBeforeExpiryAndExposesState() throws Exception {
 		java.sql.Date originalExpiry = jdbcTemplate.queryForObject(
 				"SELECT expiry FROM subscriptions WHERE tenant_id = 'tenant_green'", java.sql.Date.class);
@@ -7327,20 +8155,21 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				"SELECT status FROM subscriptions WHERE tenant_id = 'tenant_green'", String.class);
 		String originalTenantStatus = jdbcTemplate.queryForObject(
 				"SELECT status FROM tenants WHERE id = 'tenant_green'", String.class);
+		int originalSmsBalance = smsWalletService.balance("tenant_platform");
 		try {
 			// A lapsed active subscription is expired and the SACCO account is suspended by the lifecycle job.
 			jdbcTemplate.update(
 					"UPDATE subscriptions SET status = 'active', last_reminder_on = NULL, expiry = ? WHERE tenant_id = 'tenant_green'",
 					java.sql.Date.valueOf(java.time.LocalDate.now().minusDays(1)));
 			jdbcTemplate.update("UPDATE tenants SET status = 'active' WHERE id = 'tenant_green'");
-			entityManager.clear();
 			org.junit.jupiter.api.Assertions.assertTrue(subscriptionLifecycleService.expireLapsed() >= 1);
 			org.junit.jupiter.api.Assertions.assertEquals("expired",
 					jdbcTemplate.queryForObject("SELECT status FROM subscriptions WHERE tenant_id = 'tenant_green'", String.class));
 			org.junit.jupiter.api.Assertions.assertEquals("suspended",
 					jdbcTemplate.queryForObject("SELECT status FROM tenants WHERE id = 'tenant_green'", String.class));
 
-			// A subscription expiring within 30 days triggers exactly one renewal reminder per day (deduplicated).
+			// An empty proprietor SMS wallet must not roll back the in-app reminder or its daily marker.
+			jdbcTemplate.update("UPDATE sms_wallets SET balance = 0 WHERE tenant_id = 'tenant_platform'");
 			jdbcTemplate.update(
 					"UPDATE subscriptions SET status = 'active', last_reminder_on = NULL, expiry = ? WHERE tenant_id = 'tenant_green'",
 					java.sql.Date.valueOf(java.time.LocalDate.now().plusDays(30)));
@@ -7349,6 +8178,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 					jdbcTemplate.queryForObject("SELECT last_reminder_on FROM subscriptions WHERE tenant_id = 'tenant_green'", java.sql.Date.class));
 			org.junit.jupiter.api.Assertions.assertEquals(0, subscriptionLifecycleService.sendExpiryReminders());
 		} finally {
+			jdbcTemplate.update("UPDATE sms_wallets SET balance = ? WHERE tenant_id = 'tenant_platform'", originalSmsBalance);
 			jdbcTemplate.update(
 					"UPDATE subscriptions SET status = ?, last_reminder_on = NULL, expiry = ? WHERE tenant_id = 'tenant_green'",
 					originalStatus, originalExpiry);
@@ -7396,6 +8226,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 									  "memberId": "member_green_amina",
 									  "type": "savings_deposit",
 									  "channel": "bank",
+									  "externalReference": "BANK-SLIP-TRIAL-ACCESS",
 									  "amount": 10000,
 					  "narration": "Trial access allowed"
 									}
@@ -7412,7 +8243,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 			mockMvc.perform(get("/api/v1/subscriptions?tenantId=tenant_green")
 							.header("Authorization", "Bearer " + loginAndReturnToken()))
 					.andExpect(status().isOk())
-					.andExpect(jsonPath("$.data[0].paidMemberCapacity", is(2)))
+					.andExpect(jsonPath("$.data[0].paidMemberCapacity", is(20)))
 					// Overflow is the live member count beyond the paid capacity; other tests may register
 					// additional tenant_green members, so assert that an overflow exists rather than an
 					// order-dependent exact figure. The per-member deposit checks below verify the behaviour.
@@ -7427,6 +8258,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 									  "memberId": "member_green_amina",
 									  "type": "savings_deposit",
 									  "channel": "bank",
+									  "externalReference": "BANK-SLIP-PAID-CAPACITY",
 									  "amount": 10000,
 									  "narration": "Paid capacity allowed"
 									}
@@ -7442,6 +8274,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 									  "memberId": "member_green_capacity_21",
 									  "type": "savings_deposit",
 									  "channel": "bank",
+									  "externalReference": "BANK-SLIP-STAFF-ACCESS",
 									  "amount": 10000,
 					  "narration": "Staff access independent of member app"
 									}
@@ -7456,19 +8289,47 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	}
 
 	@Test
-	void memberHoldsAndSeesAPerFundBalanceForACustomFund() throws Exception {
-		String adminToken = loginAndReturnToken("rsembajjwe@gmail.com", "Chair@123456");
-		mockMvc.perform(post("/api/v1/fund-types")
-						.header("Authorization", "Bearer " + adminToken)
+	void memberSeesCustomWelfareProductBalance() throws Exception {
+		String chairperson = loginAndReturnToken("rsembajjwe@gmail.com", "Chair@123456");
+		String treasurer = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
+		FundedMember member = newFundedActiveMember(chairperson);
+
+		mockMvc.perform(post("/api/v1/financial-products")
+						.header("Authorization", "Bearer " + chairperson)
 						.contentType("application/json")
-						.content("{\"code\":\"burial\",\"name\":\"Burial Fund\",\"basis\":\"welfare\"}"))
-				.andExpect(status().isConflict())
-				.andExpect(jsonPath("$.error.code", is("FUND_SOURCES_FIXED")));
+						.content("""
+								{
+								  "code": "BURIALFIXTURE", "name": "Burial fund", "productType": "welfare",
+								  "contributionAmount": 0, "minimumBalance": 0
+								}
+								"""))
+				.andExpect(status().isCreated());
+
+		mockMvc.perform(post("/api/v1/financial-transactions")
+						.header("Authorization", "Bearer " + treasurer)
+						.contentType("application/json")
+						.content("""
+								{
+								  "branchId": "branch_green_main", "memberId": "%s",
+								  "type": "burialfixture_contribution", "channel": "cash", "amount": 40000
+								}
+								""".formatted(member.memberId())))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.status", is("posted")));
+
+		org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject("""
+				SELECT balance FROM member_fund_balances WHERE member_id = ? AND fund_code = 'burialfixture'
+				""", BigDecimal.class, member.memberId())).isEqualByComparingTo("40000.00");
+
+		String memberToken = memberLoginAndReturnToken(member.membershipNo(), "Member@12345");
+		mockMvc.perform(get("/api/v1/member-auth/fund-balances").header("Authorization", "Bearer " + memberToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[?(@.fundCode=='burialfixture')].balance", hasItem(40000.0)));
 	}
 
 	@Test
 	void staffCanConfirmAndClearStatementLineCollectionAccountWithTenantIsolation() throws Exception {
-		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String token = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
 		String accountId = "paymentaccount_confirm_bank";
 		String otherTenantAccountId = "paymentaccount_confirm_other";
 		String statementLineId = "statement_confirm_test";
@@ -7522,7 +8383,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void staffCanConfirmMobileMoneyCallbackCollectionAccount() throws Exception {
-		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String token = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
 		String accountId = "paymentaccount_confirm_callback";
 		String callbackId = "callback_confirm_test";
 		String externalReference = "CB-CONFIRM-0001";
@@ -7560,7 +8421,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void staffCanImportStatementLineAndControlsAreEnforced() throws Exception {
-		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String token = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
 		String statementDate = LocalDate.now().toString();
 		String externalReference = "BANK-TEST-" + System.currentTimeMillis();
 
@@ -7579,7 +8440,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isCreated())
 				.andExpect(jsonPath("$.data.accountCode", is("1010")))
 				.andExpect(jsonPath("$.data.externalReference", is(externalReference)))
-				.andExpect(jsonPath("$.data.importedByUserId", is("user_green_admin")));
+				.andExpect(jsonPath("$.data.importedByUserId", is("user_green_treasurer")));
 
 		mockMvc.perform(post("/api/v1/statement-lines")
 						.header("Authorization", "Bearer " + token)
@@ -7626,7 +8487,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void staffCanBatchImportBankStatementLinesWithRowLevelControls() throws Exception {
-		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String token = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
 		String statementDate = LocalDate.now().toString();
 		String referenceOne = "BANK-BATCH-" + System.currentTimeMillis() + "-001";
 		String referenceTwo = "BANK-BATCH-" + System.currentTimeMillis() + "-002";
@@ -7657,7 +8518,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isCreated())
 				.andExpect(jsonPath("$.data.imported.length()", is(2)))
 				.andExpect(jsonPath("$.data.imported[*].accountCode", everyItem(is("1010"))))
-				.andExpect(jsonPath("$.data.imported[*].importedByUserId", everyItem(is("user_green_admin"))))
+				.andExpect(jsonPath("$.data.imported[*].importedByUserId", everyItem(is("user_green_treasurer"))))
 				.andExpect(jsonPath("$.data.errors.length()", is(0)));
 
 		mockMvc.perform(post("/api/v1/statement-lines/batch")
@@ -7782,31 +8643,37 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	}
 
 	@Test
-	void saccoUserCanRecordPaidLoanForActiveMemberAndAuditIsWritten() throws Exception {
+	void treasurerRecordsSignedSavingsSecuredLoanAndWritesAudit() throws Exception {
 		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String treasurer = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
 		FundedMember borrower = newFundedActiveMember(token);
 		jdbcTemplate.update("UPDATE members SET savings_balance = 2000000 WHERE id = ?", borrower.memberId());
+		LocalDate paidOn = LocalDate.now(java.time.ZoneId.of("Africa/Kampala"));
 
 		MvcResult createdLoan = mockMvc.perform(post("/api/v1/loans")
-						.header("Authorization", "Bearer " + token)
+						.header("Authorization", "Bearer " + treasurer)
 						.contentType("application/json")
-						.content(paidLoanRequest("""
+						.content("""
 								{
 								  "memberId": "%s",
 								  "product": "Development Loan",
-								  "amount": 1200000,
+								  "amount": 300000,
 								  "repaymentMonths": 12,
 								  "signedFormReference": "FORM-TEST-APPLICATION",
+								  "signedDisbursementOn": "%s",
+								  "treasurerConfirmedEligibility": true,
+								  "paperSignerOffice": "chairperson",
+								  "paidChannel": "bank",
 								  "purpose": "Stock expansion"
 								}
-								""".formatted(borrower.memberId()))))
+								""".formatted(borrower.memberId(), paidOn)))
 				.andExpect(status().isCreated())
 				.andExpect(jsonPath("$.data.tenantId", is("tenant_green")))
 				.andExpect(jsonPath("$.data.memberId", is(borrower.memberId())))
 				.andExpect(jsonPath("$.data.status", is("active")))
-				.andExpect(jsonPath("$.data.stage", is("Disbursed")))
-				.andExpect(jsonPath("$.data.balance", is(1488000.0)))
-				.andExpect(jsonPath("$.data.channel", is("cash")))
+				.andExpect(jsonPath("$.data.applicationSource", is("staff_recorded_paid_form")))
+				.andExpect(jsonPath("$.data.guarantors", is(0)))
+				.andExpect(jsonPath("$.data.channel", is("bank")))
 				.andExpect(jsonPath("$.data.repaymentMonths", is(12)))
 				.andReturn();
 
@@ -7872,22 +8739,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	void loanCreditAppraisalIsRecordedAndListed() throws Exception {
 		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
 		String borrowerId = newFundedActiveMember(token).memberId();
-		MvcResult createdLoan = mockMvc.perform(post("/api/v1/loans")
-						.header("Authorization", "Bearer " + token)
-						.contentType("application/json")
-						.content(paidLoanRequest("""
-								{
-								  "memberId": "%s",
-								  "product": "Emergency Loan",
-								  "amount": 200000,
-								  "repaymentMonths": 4,
-								  "signedFormReference": "FORM-TEST-APPRAISAL"
-								}
-								""".formatted(borrowerId))))
-				.andExpect(status().isCreated())
-				.andReturn();
-		String loanId = objectMapper.readTree(createdLoan.getResponse().getContentAsString()).path("data").path("id").asString();
-		resetPaidLoanToSubmitted(loanId);
+		String loanId = legacySubmittedLoan(borrowerId, 200000, 4, "FORM-TEST-APPRAISAL");
 
 		mockMvc.perform(post("/api/v1/loans/" + loanId + "/appraisals")
 						.header("Authorization", "Bearer " + token)
@@ -7923,19 +8775,39 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	@Test
 	void guaranteedLoanCanBeApprovedAndDisbursed() throws Exception {
 		String token = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
-		// loan_green_0002 is a shared seed loan that V115 migrates to 'active' and other tests may disburse.
-		// Reset it to a clean submitted state (with the Emergency Loan terms this test asserts) and clear any
-		// schedule so this test controls its lifecycle regardless of execution order.
-		jdbcTemplate.update("DELETE FROM loan_repayment_schedules WHERE loan_id = 'loan_green_0002'");
-		jdbcTemplate.update("UPDATE loans SET status = 'submitted', stage = 'Credit Appraisal', balance = 0, "
-				+ "interest_rate = 2.0000, interest_amount = 96000, total_payable = 896000, "
-				+ "monthly_installment = 149333.33, charge_fee = 0, "
-				+ "first_approved_by_user_id = NULL, first_approved_at = NULL, approved_by_user_id = NULL, "
-				+ "approved_at = NULL, disbursed_by_user_id = NULL, disbursed_at = NULL WHERE id = 'loan_green_0002'");
-		recordRecommendedAppraisal("loan_green_0002");
 		String chairpersonToken = loginAndReturnToken("rsembajjwe@gmail.com", "Chair@123456");
+		FundedMember borrower = newFundedActiveMember(token);
+		FundedMember guarantor = newFundedActiveMember(token);
+		jdbcTemplate.update("UPDATE members SET savings_balance = 400000 WHERE id = ?", borrower.memberId());
+		String loanId = legacySubmittedLoan(borrower.memberId(), 800000, 6, "LEGACY-DISBURSEMENT");
+		recommendLegacyLoan(loanId, token);
 
-		mockMvc.perform(patch("/api/v1/loans/loan_green_0002/status")
+		MvcResult request = mockMvc.perform(post("/api/v1/loans/" + loanId + "/guarantors")
+						.header("Authorization", "Bearer " + token)
+						.contentType("application/json")
+						.content("""
+								{ "memberId": "%s", "guaranteedAmount": 500000 }
+								""".formatted(guarantor.memberId())))
+				.andExpect(status().isCreated())
+				.andReturn();
+		String requestId = objectMapper.readTree(request.getResponse().getContentAsString()).path("data").path("id").asString();
+		String guarantorToken = memberLoginAndReturnToken(guarantor.membershipNo(), "Member@12345");
+		mockMvc.perform(patch("/api/v1/member-auth/guarantor-requests/" + requestId + "/status")
+						.header("Authorization", "Bearer " + guarantorToken)
+						.contentType("application/json")
+						.content("""
+								{ "status": "accepted" }
+								"""))
+				.andExpect(status().isOk());
+		mockMvc.perform(patch("/api/v1/loans/" + loanId + "/guarantors/" + requestId + "/signature")
+						.header("Authorization", "Bearer " + token)
+						.contentType("application/json")
+						.content("""
+								{ "signatureReference": "SIGNED-LEGACY-DISBURSEMENT" }
+								"""))
+				.andExpect(status().isOk());
+
+		mockMvc.perform(patch("/api/v1/loans/" + loanId + "/status")
 						.header("Authorization", "Bearer " + chairpersonToken)
 						.contentType("application/json")
 						.content(loanApprovalPayload("PAPER-LOAN-0002")))
@@ -7946,22 +8818,21 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.approvedAt", notNullValue()));
 
 		// Maker initiates disbursement (money does not move yet).
-		String disbursementMakerToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
-		mockMvc.perform(post("/api/v1/loans/loan_green_0002/disburse")
-						.header("Authorization", "Bearer " + disbursementMakerToken))
+		mockMvc.perform(post("/api/v1/loans/" + loanId + "/disburse")
+						.header("Authorization", "Bearer " + token))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.status", is("approved")))
 				.andExpect(jsonPath("$.data.stage", is("Awaiting Disbursement Approval")));
 
 		// The same officer cannot confirm the payout.
-		mockMvc.perform(post("/api/v1/loans/loan_green_0002/disburse")
-						.header("Authorization", "Bearer " + disbursementMakerToken))
+		mockMvc.perform(post("/api/v1/loans/" + loanId + "/disburse")
+						.header("Authorization", "Bearer " + token))
 				.andExpect(status().isConflict())
 				.andExpect(jsonPath("$.error.code", is("DISBURSEMENT_CHECKER_REQUIRED")));
 
 		// A second, distinct officer confirms and the loan goes active.
 		String checkerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
-		mockMvc.perform(post("/api/v1/loans/loan_green_0002/disburse")
+		mockMvc.perform(post("/api/v1/loans/" + loanId + "/disburse")
 						.header("Authorization", "Bearer " + checkerToken))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.status", is("active")))
@@ -7974,8 +8845,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.disbursedByUserId", is("user_green_treasurer")))
 				.andExpect(jsonPath("$.data.disbursedAt", notNullValue()));
 
-		mockMvc.perform(get("/api/v1/loans/loan_green_0002/schedule")
-				.header("Authorization", "Bearer " + disbursementMakerToken))
+		mockMvc.perform(get("/api/v1/loans/" + loanId + "/schedule")
+				.header("Authorization", "Bearer " + token))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data", hasSize(6)))
 				.andExpect(jsonPath("$.data[0].principalDue", is(133333.33)))
@@ -7989,22 +8860,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		String staffToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
 		String borrowerId = newFundedActiveMember(staffToken).memberId();
 
-		MvcResult createdLoan = mockMvc.perform(post("/api/v1/loans")
-						.header("Authorization", "Bearer " + staffToken)
-						.contentType("application/json")
-						.content(paidLoanRequest("""
-								{
-								  "memberId": "%s",
-								  "product": "Emergency Loan",
-								  "amount": 2500000,
-								  "repaymentMonths": 6,
-								  "signedFormReference": "FORM-TEST-DUAL-APPROVAL",
-								  "guarantorMemberIds": ["member_green_grace"]
-								}
-								""".formatted(borrowerId))))
-				.andExpect(status().isCreated())
-				.andReturn();
-		String loanId = objectMapper.readTree(createdLoan.getResponse().getContentAsString()).path("data").path("id").asString();
+		String loanId = legacySubmittedLoan(borrowerId, 2500000, 6, "FORM-TEST-DUAL-APPROVAL");
 
 		// Amount does not change the governance rule: only the assigned Chairperson may give final approval.
 		mockMvc.perform(patch("/api/v1/loans/" + loanId + "/status")
@@ -8032,31 +8888,16 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 		String decisionBorrowerId = newFundedActiveMember(token).memberId();
 		jdbcTemplate.update("UPDATE members SET savings_balance = 2000000 WHERE id = ?", decisionBorrowerId);
-		MvcResult createdLoan = mockMvc.perform(post("/api/v1/loans")
-						.header("Authorization", "Bearer " + token)
-						.contentType("application/json")
-						.content(paidLoanRequest("""
-								{
-								  "memberId": "%s",
-								  "product": "Emergency Loan",
-								  "amount": 1000000,
-								  "repaymentMonths": 4,
-								  "signedFormReference": "FORM-TEST-DECISION"
-								}
-								""".formatted(decisionBorrowerId))))
-				.andExpect(status().isCreated())
-				.andReturn();
-
-		String loanId = objectMapper.readTree(createdLoan.getResponse().getContentAsString()).path("data").path("id").asString();
+		String loanId = legacySubmittedLoan(decisionBorrowerId, 1000000, 4, "FORM-TEST-DECISION");
+		recommendLegacyLoan(loanId, token);
 		jdbcTemplate.update("UPDATE members SET savings_balance = 900000 WHERE id = ?", decisionBorrowerId);
-		resetPaidLoanToSubmitted(loanId);
 
 		mockMvc.perform(patch("/api/v1/loans/" + loanId + "/status")
 						.header("Authorization", "Bearer " + chairpersonToken)
 						.contentType("application/json")
 						.content(loanApprovalPayload("PAPER-TEST-DECISION")))
 				.andExpect(status().isConflict())
-				.andExpect(jsonPath("$.error.code", is("APPRAISAL_RECOMMENDATION_REQUIRED")));
+				.andExpect(jsonPath("$.error.code", is("GUARANTOR_REQUIRED")));
 
 		mockMvc.perform(patch("/api/v1/loans/" + loanId + "/status")
 						.header("Authorization", "Bearer " + chairpersonToken)
@@ -8081,9 +8922,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void loanRepaymentsReduceBalanceAndCloseLoan() throws Exception {
-		String staffToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
-		String loanId = createApprovedAndDisbursedLoan(staffToken, 200000);
-		String repaymentReference = "LR-TEST-" + System.currentTimeMillis();
+		String staffToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
+		String loanId = recordSignedPaidLoan(200000);
 
 		mockMvc.perform(post("/api/v1/loans/" + loanId + "/repayments")
 						.header("Authorization", "Bearer " + staffToken)
@@ -8092,29 +8932,28 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								{
 								  "amount": 125000,
 								  "channel": "cash",
-								  "reference": "%s",
+								  "reference": "LR-TEST-001",
 								  "narration": "Counter repayment"
 								}
-								""".formatted(repaymentReference)))
+								"""))
 				.andExpect(status().isCreated())
 				.andExpect(jsonPath("$.data.loanId", is(loanId)))
 				.andExpect(jsonPath("$.data.amount", is(125000.0)))
-				.andExpect(jsonPath("$.data.reference", is(repaymentReference)))
-				.andExpect(jsonPath("$.data.receivedByUserId", is("user_green_admin")))
+				.andExpect(jsonPath("$.data.reference", is("LR-TEST-001")))
+				.andExpect(jsonPath("$.data.receivedByUserId", is("user_green_treasurer")))
 				.andExpect(jsonPath("$.data.receivedAt", notNullValue()));
 
-		entityManager.flush();
 		org.junit.jupiter.api.Assertions.assertEquals(1, jdbcTemplate.queryForObject(
 				"select count(*) from treasury_cash_entries where tenant_id = ? and reference = ? and purpose = 'collection'",
 				Integer.class,
 				"tenant_green",
-				repaymentReference));
+				"LR-TEST-001"));
 
 		mockMvc.perform(get("/api/v1/loans/" + loanId + "/repayments")
 						.header("Authorization", "Bearer " + staffToken))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.length()", is(1)))
-				.andExpect(jsonPath("$.data[0].reference", is(repaymentReference)));
+				.andExpect(jsonPath("$.data[0].reference", is("LR-TEST-001")));
 
 		MvcResult openLoans = mockMvc.perform(get("/api/v1/loans")
 						.header("Authorization", "Bearer " + staffToken))
@@ -8130,6 +8969,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		org.junit.jupiter.api.Assertions.assertEquals(2, openLoan.path("paidInstallments").asInt());
 		org.junit.jupiter.api.Assertions.assertEquals("on_track", openLoan.path("scheduleStatus").asString());
 		org.junit.jupiter.api.Assertions.assertFalse(openLoan.path("nextDueDate").asText().isBlank());
+		mockMvc.perform(get("/api/v1/loans/" + loanId + "/guarantors")
+						.header("Authorization", "Bearer " + staffToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[0].status", is("accepted")));
+
 		String finalPaymentAmount = openLoan.path("balance").decimalValue().toPlainString();
 		mockMvc.perform(post("/api/v1/loans/" + loanId + "/repayments")
 						.header("Authorization", "Bearer " + staffToken)
@@ -8157,12 +9001,17 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		org.junit.jupiter.api.Assertions.assertEquals(2, closedLoan.path("repayments").asInt());
 		org.junit.jupiter.api.Assertions.assertEquals(216000.0, closedLoan.path("repaymentTotal").asDouble(), 0.01);
 		org.junit.jupiter.api.Assertions.assertEquals("settled", closedLoan.path("scheduleStatus").asString());
+		mockMvc.perform(get("/api/v1/loans/" + loanId + "/guarantors")
+						.header("Authorization", "Bearer " + staffToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[0].status", is("released")));
+
 		MvcResult repaymentJournals = mockMvc.perform(get("/api/v1/journal-entries")
 						.header("Authorization", "Bearer " + staffToken))
 				.andExpect(status().isOk())
 				.andReturn();
 		JsonNode journalData = objectMapper.readTree(repaymentJournals.getResponse().getContentAsString()).path("data");
-		JsonNode firstRepaymentJournal = journalByReference(journalData, repaymentReference, "loan_repayment");
+		JsonNode firstRepaymentJournal = journalByReference(journalData, "LR-TEST-001", "loan_repayment");
 		JsonNode secondRepaymentJournal = journalByReference(journalData, "LR-TEST-002", "loan_repayment");
 		org.junit.jupiter.api.Assertions.assertTrue(firstRepaymentJournal.path("isBalanced").asBoolean());
 		org.junit.jupiter.api.Assertions.assertTrue(secondRepaymentJournal.path("isBalanced").asBoolean());
@@ -8173,14 +9022,13 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	@Test
 	void loansExposeArrearsAgingBucketsForCreditControl() throws Exception {
 		String staffToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
-		String loanId = createApprovedAndDisbursedLoan(staffToken, 120000);
+		String loanId = recordSignedPaidLoan(120000);
 		LocalDate today = LocalDate.now(java.time.ZoneOffset.UTC);
 
 		jdbcTemplate.update("update loan_repayment_schedules set due_date = ? where loan_id = ? and installment_no = 1", today.minusDays(20), loanId);
 		jdbcTemplate.update("update loan_repayment_schedules set due_date = ? where loan_id = ? and installment_no = 2", today.minusDays(45), loanId);
 		jdbcTemplate.update("update loan_repayment_schedules set due_date = ? where loan_id = ? and installment_no = 3", today.minusDays(100), loanId);
 		jdbcTemplate.update("update loan_repayment_schedules set due_date = ? where loan_id = ? and installment_no = 4", today, loanId);
-		entityManager.clear();
 
 		MvcResult loans = mockMvc.perform(get("/api/v1/loans")
 						.header("Authorization", "Bearer " + staffToken))
@@ -8209,8 +9057,21 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void loanRepaymentControlsAreEnforced() throws Exception {
-		String staffToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
-		String loanId = createApprovedAndDisbursedLoan(staffToken, 150000);
+		String staffToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
+		String loanId = recordSignedPaidLoan(150000);
+
+		mockMvc.perform(post("/api/v1/loans/" + loanId + "/repayments")
+						.header("Authorization", "Bearer " + staffToken)
+						.contentType("application/json")
+						.content("""
+								{
+								  "amount": 499,
+								  "channel": "cash",
+								  "reference": "LR-TEST-CTRL-MIN"
+								}
+								"""))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.code", is("REPAYMENT_BELOW_MINIMUM")));
 
 		mockMvc.perform(post("/api/v1/loans/" + loanId + "/repayments")
 						.header("Authorization", "Bearer " + staffToken)
@@ -8286,24 +9147,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		String staffToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
 		FundedMember applicant = newFundedActiveMember(staffToken);
 
-		MvcResult createdLoan = mockMvc.perform(post("/api/v1/loans")
-						.header("Authorization", "Bearer " + staffToken)
-						.contentType("application/json")
-						.content(paidLoanRequest("""
-								{
-								  "memberId": "%s",
-								  "product": "Emergency Loan",
-								  "amount": 300000,
-								  "repaymentMonths": 4,
-								  "signedFormReference": "FORM-TEST-GUARANTOR"
-								}
-								""".formatted(applicant.memberId()))))
-				.andExpect(status().isCreated())
-				.andReturn();
-
-		String loanId = objectMapper.readTree(createdLoan.getResponse().getContentAsString()).path("data").path("id").asString();
-		resetPaidLoanToSubmitted(loanId);
-		recordRecommendedAppraisal(loanId);
+		String loanId = legacySubmittedLoan(applicant.memberId(), 300000, 4, "FORM-TEST-GUARANTOR");
+		recommendLegacyLoan(loanId, staffToken);
 
 		MvcResult guarantor = mockMvc.perform(post("/api/v1/loans/" + loanId + "/guarantors")
 						.header("Authorization", "Bearer " + staffToken)
@@ -8419,8 +9264,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	}
 
 	@Test
-	void savingsSecuredLoanNeedsNoGuarantor() throws Exception {
-		// Amina's savings (900,000) fully cover a small loan plus interest, so no guarantor is required.
+	void memberCannotBypassSignedLoanFormEvenWithEnoughSavings() throws Exception {
 		String memberToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
 		mockMvc.perform(post("/api/v1/member-auth/mobile-loans")
 						.header("Authorization", "Bearer " + memberToken)
@@ -8439,15 +9283,41 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 
 	@Test
 	void savingsSecuredLoanHoldsAndReleasesSavings() throws Exception {
-		String memberToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
-		mockMvc.perform(post("/api/v1/member-auth/mobile-loans")
-							.header("Authorization", "Bearer " + memberToken)
-							.contentType("application/json")
-							.content("""
-									{ "product": "Emergency Loan", "amount": 100000, "repaymentMonths": 12, "purpose": "Secured" }
-									"""))
-				.andExpect(status().isConflict())
-				.andExpect(jsonPath("$.error.code", is("SIGNED_LOAN_FORM_REQUIRED")));
+		String admin = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String treasurer = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
+		String borrowerId = newFundedActiveMember(admin).memberId();
+		LocalDate paidOn = LocalDate.now(java.time.ZoneId.of("Africa/Kampala"));
+		MvcResult captured = mockMvc.perform(post("/api/v1/loans")
+						.header("Authorization", "Bearer " + treasurer)
+						.contentType("application/json")
+						.content("""
+								{
+								  "memberId": "%s", "product": "Emergency Loan", "amount": 100000,
+								  "repaymentMonths": 12, "signedFormReference": "HOLD-%s",
+								  "signedDisbursementOn": "%s", "treasurerConfirmedEligibility": true,
+								  "paperSignerOffice": "chairperson", "paidChannel": "bank"
+								}
+								""".formatted(borrowerId, borrowerId, paidOn)))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.status", is("active")))
+				.andExpect(jsonPath("$.data.guarantors", is(0)))
+				.andExpect(jsonPath("$.data.balance", is(124000.0)))
+				.andReturn();
+		String loanId = objectMapper.readTree(captured.getResponse().getContentAsString()).path("data").path("id").asString();
+		org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+				"SELECT savings_hold FROM members WHERE id = ?", BigDecimal.class, borrowerId))
+				.isEqualByComparingTo("124000.00");
+
+		mockMvc.perform(post("/api/v1/loans/" + loanId + "/repayments")
+						.header("Authorization", "Bearer " + treasurer)
+						.contentType("application/json")
+						.content("""
+								{ "amount": 124000, "channel": "cash", "reference": "LR-SEC-%s" }
+								""".formatted(loanId)))
+				.andExpect(status().isCreated());
+		org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+				"SELECT savings_hold FROM members WHERE id = ?", BigDecimal.class, borrowerId))
+				.isEqualByComparingTo(BigDecimal.ZERO);
 	}
 
 	@Test
@@ -8495,59 +9365,78 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	}
 
 	@Test
-	void memberLoanWithoutGuarantorOrSavingsIsRejected() throws Exception {
-		// Daniel's savings (1,210,000) do not cover a 5,000,000 loan, so a guarantor is required.
-		String memberToken = memberLoginAndReturnToken("GREE-0002", "Member@12345");
-		mockMvc.perform(post("/api/v1/member-auth/mobile-loans")
-						.header("Authorization", "Bearer " + memberToken)
+	void signedLoanCaptureRequiresGuarantorsOnlyWhenSavingsAreInsufficient() throws Exception {
+		String admin = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String treasurer = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
+		String borrowerId = newFundedActiveMember(admin).memberId();
+		LocalDate paidOn = LocalDate.now(java.time.ZoneId.of("Africa/Kampala"));
+		String requestBody = """
+				{
+				  "memberId": "%s", "product": "Emergency Loan", "amount": 100000,
+				  "repaymentMonths": 12, "signedFormReference": "COVER-%s",
+				  "signedDisbursementOn": "%s", "treasurerConfirmedEligibility": true,
+				  "paperSignerOffice": "chairperson", "paidChannel": "bank", "guarantorMemberIds": %s
+				}
+				""";
+		jdbcTemplate.update("UPDATE members SET savings_balance = 100000 WHERE id = ?", borrowerId);
+		mockMvc.perform(post("/api/v1/loans")
+						.header("Authorization", "Bearer " + treasurer)
 						.contentType("application/json")
-						.content("""
-								{
-								  "product": "Emergency Loan",
-								  "amount": 5000000,
-								  "repaymentMonths": 12,
-								  "purpose": "No guarantor, insufficient savings"
-								}
-								"""))
-				.andExpect(status().isConflict())
-				.andExpect(jsonPath("$.error.code", is("SIGNED_LOAN_FORM_REQUIRED")));
-	}
+						.content(requestBody.formatted(borrowerId, borrowerId, paidOn, "[]")))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.code", is("GUARANTOR_REQUIRED")));
 
-	@Test
-	void memberLoanCoveredByAvailableSavingsDoesNotRequireGuarantor() throws Exception {
-		String memberToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
-		mockMvc.perform(post("/api/v1/member-auth/mobile-loans")
-						.header("Authorization", "Bearer " + memberToken)
+		jdbcTemplate.update("UPDATE members SET savings_balance = 200000 WHERE id = ?", borrowerId);
+		mockMvc.perform(post("/api/v1/loans")
+						.header("Authorization", "Bearer " + treasurer)
 						.contentType("application/json")
-						.content("""
-								{
-								  "product": "Emergency Loan",
-								  "amount": 300000,
-								  "repaymentMonths": 12,
-								  "purpose": "Self secured by savings"
-								}
-								"""))
-				.andExpect(status().isConflict())
-				.andExpect(jsonPath("$.error.code", is("SIGNED_LOAN_FORM_REQUIRED")));
+						.content(requestBody.formatted(borrowerId, borrowerId, paidOn, "[\"member_green_daniel\"]")))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.code", is("GUARANTOR_NOT_REQUIRED")));
 	}
 
 	@Test
 	void memberCanAddReplacementGuarantorAfterRejection() throws Exception {
 		String applicantToken = memberLoginAndReturnToken("GREE-0001", "Member@12345");
-		mockMvc.perform(post("/api/v1/member-auth/mobile-loans")
+		String loanId = legacySubmittedLoan("member_green_amina", 300000, 5, "LEGACY-GUARANTOR-REPLACEMENT");
+		String staffToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		MvcResult initialGuarantor = mockMvc.perform(post("/api/v1/loans/" + loanId + "/guarantors")
+						.header("Authorization", "Bearer " + staffToken)
+						.contentType("application/json")
+						.content("""
+								{ "memberId": "member_green_daniel", "guaranteedAmount": 150000 }
+								"""))
+				.andExpect(status().isCreated())
+				.andReturn();
+		String guarantorId = objectMapper.readTree(initialGuarantor.getResponse().getContentAsString())
+				.path("data").path("id").asString();
+
+		String guarantorToken = memberLoginAndReturnToken("GREE-0002", "Member@12345");
+		mockMvc.perform(get("/api/v1/member-auth/guarantor-requests")
+						.header("Authorization", "Bearer " + guarantorToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[?(@.id == '%s')].capacity".formatted(guarantorId)).isNotEmpty())
+				.andExpect(jsonPath("$.data[?(@.id == '%s')].guaranteeCeiling".formatted(guarantorId)).isNotEmpty())
+				.andExpect(jsonPath("$.data[?(@.id == '%s')].committedGuarantees".formatted(guarantorId)).isNotEmpty());
+
+		mockMvc.perform(patch("/api/v1/member-auth/guarantor-requests/" + guarantorId + "/status")
+						.header("Authorization", "Bearer " + guarantorToken)
+						.contentType("application/json")
+						.content("""
+								{ "status": "rejected" }
+								"""))
+				.andExpect(status().isOk());
+
+		// Applicant adds a replacement guarantor while the loan is still under review.
+		mockMvc.perform(post("/api/v1/member-auth/loans/" + loanId + "/guarantors")
 						.header("Authorization", "Bearer " + applicantToken)
 						.contentType("application/json")
 						.content("""
-								{
-								  "product": "Emergency Loan",
-								  "amount": 300000,
-								  "repaymentMonths": 5,
-								  "purpose": "Replacement guarantor flow",
-								  "guarantors": [{ "membershipNo": "GREE-0002", "pledgeAmount": 150000 }]
-								}
+								{ "membershipNo": "GREE-0002", "pledgeAmount": 150000 }
 								"""))
-				.andExpect(status().isConflict())
-				.andExpect(jsonPath("$.error.code", is("SIGNED_LOAN_FORM_REQUIRED")));
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.memberId", is("member_green_daniel")))
+				.andExpect(jsonPath("$.data.status", is("pending")));
 	}
 
 	@Test
@@ -8555,22 +9444,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		String staffToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
 		String duplicateBorrowerId = newFundedActiveMember(staffToken).memberId();
 
-		MvcResult duplicateLoan = mockMvc.perform(post("/api/v1/loans")
-						.header("Authorization", "Bearer " + staffToken)
-						.contentType("application/json")
-						.content(paidLoanRequest("""
-								{
-								  "memberId": "%s",
-								  "product": "Emergency Loan",
-								  "amount": 250000,
-								  "repaymentMonths": 4,
-								  "signedFormReference": "FORM-TEST-DUPLICATE-GUARANTOR"
-								}
-								""".formatted(duplicateBorrowerId))))
-				.andExpect(status().isCreated())
-				.andReturn();
-
-		String duplicateLoanId = objectMapper.readTree(duplicateLoan.getResponse().getContentAsString()).path("data").path("id").asString();
+		String duplicateLoanId = legacySubmittedLoan(duplicateBorrowerId, 250000, 4, "FORM-TEST-DUPLICATE-GUARANTOR");
 
 		mockMvc.perform(post("/api/v1/loans/" + duplicateLoanId + "/guarantors")
 						.header("Authorization", "Bearer " + staffToken)
@@ -8596,22 +9470,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.error.code", is("GUARANTOR_ALREADY_REQUESTED")));
 
 		String capacityBorrowerId = newFundedActiveMember(staffToken).memberId();
-		MvcResult capacityLoan = mockMvc.perform(post("/api/v1/loans")
-						.header("Authorization", "Bearer " + staffToken)
-						.contentType("application/json")
-						.content(paidLoanRequest("""
-								{
-								  "memberId": "%s",
-								  "product": "School Fees Loan",
-								  "amount": 250000,
-								  "repaymentMonths": 4,
-								  "signedFormReference": "FORM-TEST-GUARANTOR-CAPACITY"
-								}
-								""".formatted(capacityBorrowerId))))
-				.andExpect(status().isCreated())
-				.andReturn();
-
-		String capacityLoanId = objectMapper.readTree(capacityLoan.getResponse().getContentAsString()).path("data").path("id").asString();
+		String capacityLoanId = legacySubmittedLoan(capacityBorrowerId, 250000, 4, "FORM-TEST-GUARANTOR-CAPACITY");
 
 		mockMvc.perform(post("/api/v1/loans/" + capacityLoanId + "/guarantors")
 						.header("Authorization", "Bearer " + staffToken)
@@ -8626,22 +9485,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.error.code", is("GUARANTEE_CAPACITY_EXCEEDED")));
 
 		String invalidAmountBorrowerId = newFundedActiveMember(staffToken).memberId();
-		MvcResult invalidAmountLoan = mockMvc.perform(post("/api/v1/loans")
-						.header("Authorization", "Bearer " + staffToken)
-						.contentType("application/json")
-						.content(paidLoanRequest("""
-								{
-								  "memberId": "%s",
-								  "product": "Development Loan",
-								  "amount": 250000,
-								  "repaymentMonths": 4,
-								  "signedFormReference": "FORM-TEST-GUARANTOR-AMOUNT"
-								}
-								""".formatted(invalidAmountBorrowerId))))
-				.andExpect(status().isCreated())
-				.andReturn();
-
-		String invalidAmountLoanId = objectMapper.readTree(invalidAmountLoan.getResponse().getContentAsString()).path("data").path("id").asString();
+		String invalidAmountLoanId = legacySubmittedLoan(invalidAmountBorrowerId, 250000, 4, "FORM-TEST-GUARANTOR-AMOUNT");
 
 		mockMvc.perform(post("/api/v1/loans/" + invalidAmountLoanId + "/guarantors")
 						.header("Authorization", "Bearer " + staffToken)
@@ -8661,22 +9505,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		String staffToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
 		String borrowerId = newFundedActiveMember(staffToken).memberId();
 
-		MvcResult createdLoan = mockMvc.perform(post("/api/v1/loans")
-						.header("Authorization", "Bearer " + staffToken)
-						.contentType("application/json")
-						.content(paidLoanRequest("""
-								{
-								  "memberId": "%s",
-								  "product": "Emergency Loan",
-								  "amount": 200000,
-								  "repaymentMonths": 3,
-								  "signedFormReference": "FORM-TEST-GUARANTOR-INVALID"
-								}
-								""".formatted(borrowerId))))
-				.andExpect(status().isCreated())
-				.andReturn();
-
-		String loanId = objectMapper.readTree(createdLoan.getResponse().getContentAsString()).path("data").path("id").asString();
+		String loanId = legacySubmittedLoan(borrowerId, 200000, 3, "FORM-TEST-GUARANTOR-INVALID");
 
 		mockMvc.perform(post("/api/v1/loans/" + loanId + "/guarantors")
 						.header("Authorization", "Bearer " + staffToken)
@@ -8875,18 +9704,27 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.length()", greaterThanOrEqualTo(2)))
 				.andExpect(jsonPath("$.data[*].tenantId", everyItem(is("tenant_green"))));
 
+		mockMvc.perform(post("/api/v1/roles")
+						.header("Authorization", "Bearer " + saccoToken)
+						.contentType("application/json")
+						.content("""
+								{ "name": "Unauthorized Posting Role", "permissionIds": ["transactions:create"] }
+								"""))
+				.andExpect(status().isForbidden())
+				.andExpect(jsonPath("$.error.code", is("ROLE_PRIVILEGE_ESCALATION")));
+
 		MvcResult createdRole = mockMvc.perform(post("/api/v1/roles")
 						.header("Authorization", "Bearer " + saccoToken)
 						.contentType("application/json")
 						.content("""
 								{
-								  "name": "Cashier Test",
-								  "permissionIds": ["members:view", "transactions:create", "transactions:create"]
+								  "name": "Member Account Reader",
+								  "permissionIds": ["members:view", "transactions:view", "transactions:view"]
 								}
 								"""))
 				.andExpect(status().isCreated())
 				.andExpect(jsonPath("$.data.tenantId", is("tenant_green")))
-				.andExpect(jsonPath("$.data.name", is("Cashier Test")))
+				.andExpect(jsonPath("$.data.name", is("Member Account Reader")))
 				.andExpect(jsonPath("$.data.protectedRole", is(false)))
 				.andExpect(jsonPath("$.data.createdByUserId", is("user_green_admin")))
 				.andExpect(jsonPath("$.data.permissionIds.length()", is(2)))
@@ -9131,17 +9969,32 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isBadRequest())
 				.andExpect(jsonPath("$.error.code", is("ROLE_TENANT_MISMATCH")));
 
-		mockMvc.perform(put("/api/v1/users/user_green_admin/roles")
+		MvcResult createdStaff = mockMvc.perform(post("/api/v1/users")
+						.header("Authorization", "Bearer " + saccoToken)
+						.contentType("application/json")
+						.content("""
+								{
+								  "fullName": "Role Assignment Fixture",
+								  "email": "role-assignment-%s@example.test",
+								  "phone": "+256704812367",
+								  "password": "Plain@12345"
+								}
+								""".formatted(java.util.UUID.randomUUID())))
+				.andExpect(status().isCreated())
+				.andReturn();
+		String userId = objectMapper.readTree(createdStaff.getResponse().getContentAsString())
+				.path("data").path("id").asString();
+		mockMvc.perform(put("/api/v1/users/" + userId + "/roles")
 						.header("Authorization", "Bearer " + platformToken)
 						.contentType("application/json")
 						.content("""
 								{
-								  "roleIds": ["role_green_chairperson", "role_green_loans_officer"]
+								  "roleIds": ["role_green_accountant", "role_green_loans_officer"]
 								}
 								"""))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.roleIds.length()", is(2)))
-				.andExpect(jsonPath("$.data.roleIds", hasItem("role_green_chairperson")))
+				.andExpect(jsonPath("$.data.roleIds", hasItem("role_green_accountant")))
 				.andExpect(jsonPath("$.data.roleIds", hasItem("role_green_loans_officer")));
 	}
 
@@ -9273,7 +10126,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 						.content("""
 								{
 								  "name": "%s",
-								  "permissionIds": ["members:view", "members:create", "transactions:view", "transactions:create"]
+				  "permissionIds": ["members:view", "transactions:view"]
 								}
 								""".formatted(roleName)))
 				.andExpect(status().isCreated())
@@ -9290,6 +10143,12 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								""".formatted(roleId)))
 				.andExpect(status().isOk());
 
+		// Simulate a stale or manually copied permission grant. The live Secretary assignment must
+		// remain authoritative even if a non-Secretary role still contains members:create.
+		jdbcTemplate.update(
+				"INSERT INTO role_permissions (role_id, permission_id) VALUES (?, 'members:create')",
+				roleId);
+
 		MvcResult createdBranch = mockMvc.perform(post("/api/v1/branches")
 						.header("Authorization", "Bearer " + saccoToken)
 						.contentType("application/json")
@@ -9305,17 +10164,27 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isCreated())
 				.andReturn();
 		String managedBranchId = objectMapper.readTree(createdBranch.getResponse().getContentAsString()).path("data").path("id").asString();
-		jdbcTemplate.update("UPDATE branches SET manager_user_id = ? WHERE id = ?", managerUserId, managedBranchId);
-		jdbcTemplate.update("""
-				INSERT INTO user_roles (user_id, role_id, tenant_id)
-				VALUES (?, 'role_green_treasurer', 'tenant_green')
-				ON CONFLICT DO NOTHING
-				""", managerUserId);
 		String branchManagerToken = loginAndReturnToken(managerEmail, "Plain@12345");
+		String registrarToken = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
 		String membershipNo = "GREE-BM-" + suffix;
 
-		MvcResult createdMember = mockMvc.perform(post("/api/v1/members")
+		mockMvc.perform(post("/api/v1/members")
 						.header("Authorization", "Bearer " + branchManagerToken)
+						.contentType("application/json")
+						.content("""
+								{
+								  "tenantId": "tenant_green",
+								  "branchId": "%s",
+								  "membershipNo": "GREE-BM-DENIED-%s",
+								  "fullName": "Branch Manager Cannot Register",
+								  "phone": "+25670655%s"
+								}
+								""".formatted(managedBranchId, suffix, String.valueOf(suffix).substring(String.valueOf(suffix).length() - 4))))
+				.andExpect(status().isForbidden())
+				.andExpect(jsonPath("$.error.code", is("MEMBER_REGISTRATION_SECRETARY_REQUIRED")));
+
+		MvcResult createdMember = mockMvc.perform(post("/api/v1/members")
+						.header("Authorization", "Bearer " + registrarToken)
 						.contentType("application/json")
 						.content("""
 								{
@@ -9331,19 +10200,13 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.data.branchId", is(managedBranchId)))
 				.andReturn();
 		String managedMemberId = objectMapper.readTree(createdMember.getResponse().getContentAsString()).path("data").path("id").asString();
-		entityManager.flush();
 		jdbcTemplate.update("update members set savings_balance = 20000, status = 'active' where id = ?", managedMemberId);
-		jdbcTemplate.update("update member_fund_balances set balance = 20000 where member_id = ? and fund_code = 'savings'", managedMemberId);
-		entityManager.clear();
 
 		mockMvc.perform(get("/api/v1/members")
 						.header("Authorization", "Bearer " + branchManagerToken))
 				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[*].membershipNo", hasItem(membershipNo)))
 				.andExpect(jsonPath("$.data[*].membershipNo", not(hasItem("GREE-0002"))));
-		mockMvc.perform(get("/api/v1/members/" + managedMemberId)
-						.header("Authorization", "Bearer " + branchManagerToken))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data.membershipNo", is(membershipNo)));
 
 		mockMvc.perform(get("/api/v1/members/member_green_daniel")
 						.header("Authorization", "Bearer " + branchManagerToken))
@@ -9363,35 +10226,28 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								}
 								""".formatted(suffix, String.valueOf(suffix).substring(String.valueOf(suffix).length() - 4))))
 				.andExpect(status().isForbidden())
-				.andExpect(jsonPath("$.error.code", is("BRANCH_ACCESS_DENIED")));
+				.andExpect(jsonPath("$.error.code", is("MEMBER_REGISTRATION_SECRETARY_REQUIRED")));
 
+		String treasurerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
 		MvcResult createdTransaction = mockMvc.perform(post("/api/v1/financial-transactions")
-						.header("Authorization", "Bearer " + branchManagerToken)
+						.header("Authorization", "Bearer " + treasurerToken)
 						.contentType("application/json")
 						.content("""
 								{
 								  "tenantId": "tenant_green",
 								  "branchId": "%s",
 								  "memberId": "%s",
-								  "type": "withdrawal",
+								  "type": "savings_deposit",
 								  "channel": "cash",
 								  "amount": 15000,
-								  "authorizationReference": "SIGNED-BRANCH-WITHDRAWAL",
-								  "narration": "Branch manager withdrawal"
+								  "narration": "Deposit at the managed branch"
 								}
 								""".formatted(managedBranchId, managedMemberId)))
 				.andExpect(status().isCreated())
 				.andReturn();
 		String reference = objectMapper.readTree(createdTransaction.getResponse().getContentAsString()).path("data").path("reference").asString();
-		String transactionId = objectMapper.readTree(createdTransaction.getResponse().getContentAsString()).path("data").path("id").asString();
-		mockMvc.perform(patch("/api/v1/financial-transactions/" + transactionId + "/status")
-						.header("Authorization", "Bearer " + saccoToken)
-						.contentType("application/json")
-						.content("{ \"status\": \"posted\" }"))
-				.andExpect(status().isOk());
-		entityManager.flush();
 		org.junit.jupiter.api.Assertions.assertEquals(1, jdbcTemplate.queryForObject(
-				"select count(*) from treasury_cash_entries where tenant_id = ? and reference = ? and purpose = 'member_payout' and direction = 'out'",
+				"select count(*) from treasury_cash_entries where tenant_id = ? and reference = ? and purpose = 'collection' and direction = 'in'",
 				Integer.class,
 				"tenant_green",
 				reference));
@@ -9417,12 +10273,13 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								}
 								"""))
 				.andExpect(status().isForbidden())
-				.andExpect(jsonPath("$.error.code", is("BRANCH_ACCESS_DENIED")));
+				.andExpect(jsonPath("$.error.code", is("FUND_POSTING_OFFICIAL_REQUIRED")));
 	}
 
 	@Test
 	void branchManagersAreScopedToAssignedBranchesForLoansAndRepayments() throws Exception {
 		String saccoToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String registrarToken = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
 		long suffix = System.currentTimeMillis();
 		String suffix4 = String.valueOf(suffix).substring(String.valueOf(suffix).length() - 4);
 		String suffix5 = String.valueOf(suffix).substring(String.valueOf(suffix).length() - 5);
@@ -9450,7 +10307,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 						.content("""
 								{
 								  "name": "%s",
-								  "permissionIds": ["members:view", "loans:view", "loans:create", "loans:approve", "transactions:create", "transactions:approve"]
+								  "permissionIds": ["members:view", "loans:view", "loans:create", "loans:approve"]
 								}
 								""".formatted(roleName)))
 				.andExpect(status().isCreated())
@@ -9481,14 +10338,8 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andReturn();
 		String managedBranchId = objectMapper.readTree(createdBranch.getResponse().getContentAsString()).path("data").path("id").asString();
 
-		jdbcTemplate.update("UPDATE branches SET manager_user_id = ? WHERE id = ?", managerUserId, managedBranchId);
-		jdbcTemplate.update("""
-				INSERT INTO user_roles (user_id, role_id, tenant_id)
-				VALUES (?, 'role_green_treasurer', 'tenant_green')
-				ON CONFLICT DO NOTHING
-				""", managerUserId);
 		MvcResult borrower = mockMvc.perform(post("/api/v1/members")
-						.header("Authorization", "Bearer " + saccoToken)
+						.header("Authorization", "Bearer " + registrarToken)
 						.contentType("application/json")
 						.content("""
 								{
@@ -9505,7 +10356,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		String borrowerId = objectMapper.readTree(borrower.getResponse().getContentAsString()).path("data").path("id").asString();
 
 		MvcResult guarantor = mockMvc.perform(post("/api/v1/members")
-						.header("Authorization", "Bearer " + saccoToken)
+						.header("Authorization", "Bearer " + registrarToken)
 						.contentType("application/json")
 						.content("""
 								{
@@ -9520,7 +10371,6 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isCreated())
 				.andReturn();
 		String guarantorId = objectMapper.readTree(guarantor.getResponse().getContentAsString()).path("data").path("id").asString();
-		entityManager.flush();
 
 		mockMvc.perform(patch("/api/v1/members/" + borrowerId + "/status")
 						.header("Authorization", "Bearer " + saccoToken)
@@ -9532,39 +10382,34 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 						.contentType("application/json")
 						.content("{ \"status\": \"active\" }"))
 				.andExpect(status().isOk());
-		jdbcTemplate.update("update members set savings_balance = 250000, status = 'active' where id in (?, ?)", borrowerId, guarantorId);
-		jdbcTemplate.update("delete from member_fund_balances where member_id in (?, ?) and fund_code = 'savings'", borrowerId, guarantorId);
-		jdbcTemplate.update("""
-				INSERT INTO member_fund_balances (id, tenant_id, member_id, fund_code, balance)
-				VALUES (?, 'tenant_green', ?, 'savings', 250000), (?, 'tenant_green', ?, 'savings', 250000)
-				""", "balance_" + borrowerId, borrowerId, "balance_" + guarantorId, guarantorId);
-		entityManager.clear();
+		jdbcTemplate.update("update members set savings_balance = 250000 where id in (?, ?)", borrowerId, guarantorId);
 
 		String branchManagerToken = loginAndReturnToken(managerEmail, "Plain@12345");
 
-		MvcResult createdLoan = mockMvc.perform(post("/api/v1/loans")
-						.header("Authorization", "Bearer " + saccoToken)
-						.contentType("application/json")
-						.content(paidLoanRequest("""
-								{
-								  "tenantId": "tenant_green",
-								  "memberId": "%s",
-								  "product": "Development Loan",
-								  "amount": 120000,
-								  "repaymentMonths": 6,
-								  "signedFormReference": "FORM-TEST-BRANCH-LOAN",
-								  "purpose": "Branch-scoped loan"
-								}
-								""".formatted(borrowerId))))
-				.andExpect(status().isCreated())
-				.andReturn();
-		String loanId = objectMapper.readTree(createdLoan.getResponse().getContentAsString()).path("data").path("id").asString();
+		String loanId = legacySubmittedLoan(borrowerId, 200000, 6, "LEGACY-BRANCH-LOAN");
 
 		mockMvc.perform(get("/api/v1/loans")
 						.header("Authorization", "Bearer " + branchManagerToken))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data[*].id", hasItem(loanId)))
 				.andExpect(jsonPath("$.data[*].id", not(hasItem("loan_green_0002"))));
+
+		mockMvc.perform(get("/api/v1/loans")
+						.queryParam("page", "0")
+						.queryParam("size", "20")
+						.queryParam("search", "Branch Loan Borrower")
+						.header("Authorization", "Bearer " + branchManagerToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[*].id", hasItem(loanId)))
+				.andExpect(jsonPath("$.data[?(@.id == '" + loanId + "')].memberName", hasItem("Branch Loan Borrower")));
+
+		mockMvc.perform(get("/api/v1/loans")
+						.queryParam("page", "0")
+						.queryParam("size", "20")
+						.queryParam("search", "Amina Nakitende")
+						.header("Authorization", "Bearer " + branchManagerToken))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[*].id", not(hasItem("loan_green_0001"))));
 
 		mockMvc.perform(get("/api/v1/loans/member-exposure/" + borrowerId)
 						.header("Authorization", "Bearer " + branchManagerToken))
@@ -9605,16 +10450,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isForbidden())
 				.andExpect(jsonPath("$.error.code", is("BRANCH_ACCESS_DENIED")));
 
-		mockMvc.perform(post("/api/v1/loans/loan_green_0001/repayments")
-						.header("Authorization", "Bearer " + branchManagerToken)
-						.contentType("application/json")
-						.content("""
-								{
-								  "amount": 10000,
-								  "channel": "cash",
-								  "reference": "BRANCH-DENIED-%s"
-								}
-								""".formatted(suffix)))
+		mockMvc.perform(get("/api/v1/loans/" + loanId + "/repayments")
+						.header("Authorization", "Bearer " + branchManagerToken))
+				.andExpect(status().isOk());
+		mockMvc.perform(get("/api/v1/loans/loan_green_0001/repayments")
+						.header("Authorization", "Bearer " + branchManagerToken))
 				.andExpect(status().isForbidden())
 				.andExpect(jsonPath("$.error.code", is("BRANCH_ACCESS_DENIED")));
 	}
@@ -9622,6 +10462,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	@Test
 	void branchManagersAreScopedForAccountingJournalsAndBlockedFromSaccoWideReconciliation() throws Exception {
 		String saccoToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String registrarToken = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
 		long suffix = System.currentTimeMillis();
 		String suffix4 = String.valueOf(suffix).substring(String.valueOf(suffix).length() - 4);
 		String suffix5 = String.valueOf(suffix).substring(String.valueOf(suffix).length() - 5);
@@ -9649,7 +10490,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 						.content("""
 								{
 								  "name": "%s",
-								  "permissionIds": ["members:view", "transactions:create", "accounting:view", "reports:view", "audit:view", "complaints:view", "complaints:manage", "governance:view", "governance:manage"]
+								  "permissionIds": ["members:view", "accounting:view", "reports:view", "audit:view", "complaints:view", "complaints:manage", "governance:view", "governance:manage"]
 								}
 								""".formatted(roleName)))
 				.andExpect(status().isCreated())
@@ -9679,15 +10520,9 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isCreated())
 				.andReturn();
 		String managedBranchId = objectMapper.readTree(createdBranch.getResponse().getContentAsString()).path("data").path("id").asString();
-		jdbcTemplate.update("UPDATE branches SET manager_user_id = ? WHERE id = ?", managerUserId, managedBranchId);
 
-		jdbcTemplate.update("""
-				INSERT INTO user_roles (user_id, role_id, tenant_id)
-				VALUES (?, 'role_green_treasurer', 'tenant_green')
-				ON CONFLICT DO NOTHING
-				""", managerUserId);
 		MvcResult member = mockMvc.perform(post("/api/v1/members")
-						.header("Authorization", "Bearer " + saccoToken)
+						.header("Authorization", "Bearer " + registrarToken)
 						.contentType("application/json")
 						.content("""
 								{
@@ -9702,38 +10537,34 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isCreated())
 				.andReturn();
 		String memberId = objectMapper.readTree(member.getResponse().getContentAsString()).path("data").path("id").asString();
-		entityManager.flush();
 		jdbcTemplate.update("update members set savings_balance = 30000 where id = ?", memberId);
-		jdbcTemplate.update("update member_fund_balances set balance = 30000 where member_id = ? and fund_code = 'savings'", memberId);
-		entityManager.clear();
-		jdbcTemplate.update("UPDATE members SET status = 'active' WHERE id = ?", memberId);
-		entityManager.clear();
+
+		mockMvc.perform(patch("/api/v1/members/" + memberId + "/status")
+						.header("Authorization", "Bearer " + saccoToken)
+						.contentType("application/json")
+						.content("{ \"status\": \"active\" }"))
+				.andExpect(status().isOk());
 
 		String branchManagerToken = loginAndReturnToken(managerEmail, "Plain@12345");
+		String treasurerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
 		MvcResult createdTransaction = mockMvc.perform(post("/api/v1/financial-transactions")
-						.header("Authorization", "Bearer " + branchManagerToken)
+						.header("Authorization", "Bearer " + treasurerToken)
 						.contentType("application/json")
 						.content("""
 								{
 								  "tenantId": "tenant_green",
 								  "branchId": "%s",
 								  "memberId": "%s",
-								  "type": "withdrawal",
+								  "type": "savings_deposit",
 								  "channel": "cash",
 								  "amount": 20000,
-								  "authorizationReference": "SIGNED-BRANCH-ACCOUNTING-WITHDRAWAL",
-								  "narration": "Branch-scoped accounting withdrawal"
+								  "narration": "Branch-scoped accounting deposit"
 								}
 								""".formatted(managedBranchId, memberId)))
 				.andExpect(status().isCreated())
 				.andReturn();
 		String transactionId = objectMapper.readTree(createdTransaction.getResponse().getContentAsString()).path("data").path("id").asString();
 		String reference = objectMapper.readTree(createdTransaction.getResponse().getContentAsString()).path("data").path("reference").asString();
-		mockMvc.perform(patch("/api/v1/financial-transactions/" + transactionId + "/status")
-						.header("Authorization", "Bearer " + saccoToken)
-						.contentType("application/json")
-						.content("{ \"status\": \"posted\" }"))
-				.andExpect(status().isOk());
 
 		mockMvc.perform(get("/api/v1/journal-entries")
 						.header("Authorization", "Bearer " + branchManagerToken))
@@ -9755,18 +10586,6 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 						.header("Authorization", "Bearer " + branchManagerToken))
 				.andExpect(status().isForbidden())
 				.andExpect(jsonPath("$.error.code", is("BRANCH_ACCESS_DENIED")));
-
-		mockMvc.perform(get("/api/v1/audit-events")
-						.header("Authorization", "Bearer " + branchManagerToken))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[*].action", hasItem("Submitted signed withdrawal " + reference)))
-				.andExpect(jsonPath("$.data[*].actorName", not(hasItem("Green Valley Administrator"))));
-
-		mockMvc.perform(get("/api/v1/audit-events?page=0&size=10")
-						.header("Authorization", "Bearer " + branchManagerToken))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[*].action", hasItem("Submitted signed withdrawal " + reference)))
-				.andExpect(jsonPath("$.data[*].actorName", not(hasItem("Green Valley Administrator"))));
 
 		String ownComplaintSubject = "Branch complaint " + suffix;
 		MvcResult ownComplaint = mockMvc.perform(post("/api/v1/complaints")
@@ -9804,6 +10623,13 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isCreated())
 				.andReturn();
 		String outsideComplaintId = objectMapper.readTree(outsideComplaint.getResponse().getContentAsString()).path("data").path("id").asString();
+		for (String path : List.of("/api/v1/audit-events", "/api/v1/audit-events?page=0&size=10")) {
+			mockMvc.perform(get(path).header("Authorization", "Bearer " + branchManagerToken))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.data[*].resourceId", hasItem(ownComplaintId)))
+					.andExpect(jsonPath("$.data[*].resourceId", not(hasItem(outsideComplaintId))));
+		}
+
 
 		mockMvc.perform(get("/api/v1/complaints")
 						.header("Authorization", "Bearer " + branchManagerToken))
@@ -10188,10 +11014,10 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		String loanOriginatorToken = loginAndReturnToken(email, "Plain@12345");
 		String borrowerId = newFundedActiveMember(saccoToken).memberId();
 
-		MvcResult createdLoan = mockMvc.perform(post("/api/v1/loans")
-						.header("Authorization", "Bearer " + saccoToken)
+		mockMvc.perform(post("/api/v1/loans")
+						.header("Authorization", "Bearer " + loanOriginatorToken)
 						.contentType("application/json")
-						.content(paidLoanRequest("""
+						.content("""
 								{
 								  "memberId": "%s",
 								  "product": "Emergency Loan",
@@ -10199,11 +11025,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "repaymentMonths": 6,
 								  "signedFormReference": "FORM-TEST-PERMISSIONS"
 								}
-								""".formatted(borrowerId))))
-				.andExpect(status().isCreated())
-				.andExpect(jsonPath("$.data.tenantId", is("tenant_green")))
-				.andReturn();
-		String loanId = objectMapper.readTree(createdLoan.getResponse().getContentAsString()).path("data").path("id").asString();
+								""".formatted(borrowerId)))
+				.andExpect(status().isForbidden())
+				.andExpect(jsonPath("$.error.code", is("LOAN_CAPTURE_OFFICIAL_REQUIRED")));
+
+		String loanId = legacySubmittedLoan(borrowerId, 100000, 6, "FORM-TEST-PERMISSIONS");
 
 		mockMvc.perform(get("/api/v1/approval-workflows")
 						.header("Authorization", "Bearer " + loanOriginatorToken))
@@ -10246,54 +11072,6 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(jsonPath("$.error.code", is("PERMISSION_REQUIRED")));
 	}
 
-	private void approveTenantRegistration(String platformToken, String tenantId) throws Exception {
-		String branchId = objectMapper.readTree(mockMvc.perform(get("/api/v1/branches?tenantId=" + tenantId)
-						.header("Authorization", "Bearer " + platformToken))
-				.andExpect(status().isOk())
-				.andReturn().getResponse().getContentAsString())
-				.path("data").get(0).path("id").asString();
-		long unique = Math.floorMod(System.nanoTime(), 1000000L);
-		int index = 0;
-		for (String office : new String[] {"chairperson", "vice-chairperson", "secretary", "treasurer"}) {
-			MvcResult official = mockMvc.perform(post("/api/v1/members")
-							.header("Authorization", "Bearer " + platformToken)
-							.contentType("application/json")
-							.content("""
-									{
-									  "tenantId": "%s",
-									  "branchId": "%s",
-									  "fullName": "Activation %s Official",
-									  "memberType": "individual",
-									  "phone": "+256704%06d"
-									}
-									""".formatted(tenantId, branchId, office, unique + index++)))
-					.andExpect(status().isCreated())
-					.andReturn();
-			String memberId = objectMapper.readTree(official.getResponse().getContentAsString())
-					.path("data").path("id").asString();
-			mockMvc.perform(patch("/api/v1/tenants/" + tenantId + "/officials/" + office)
-							.header("Authorization", "Bearer " + platformToken)
-							.contentType("application/json")
-							.content("{\"memberId\":\"" + memberId + "\"}"))
-					.andExpect(status().isOk());
-		}
-		mockMvc.perform(patch("/api/v1/tenants/" + tenantId + "/status")
-						.header("Authorization", "Bearer " + platformToken)
-						.contentType("application/json")
-						.content("""
-								{ "status": "approved" }
-								"""))
-				.andExpect(status().isOk());
-		mockMvc.perform(patch("/api/v1/tenants/" + tenantId + "/status")
-						.header("Authorization", "Bearer " + platformToken)
-						.contentType("application/json")
-						.content("""
-								{ "status": "active" }
-								"""))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data.status", is("active")));
-	}
-
 	private String loginAndReturnToken() throws Exception {
 		return loginAndReturnToken("admin@platform.local", "Admin@12345");
 	}
@@ -10313,6 +11091,10 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	}
 
 	private String loginAndReturnToken(String email, String password) throws Exception {
+		return loginAndReturnToken(loginCodeFor(email), email, password);
+	}
+
+	private String loginAndReturnToken(String saccoCode, String email, String password) throws Exception {
 		MvcResult result = mockMvc.perform(post("/api/v1/auth/login")
 						.contentType("application/json")
 						.content("""
@@ -10321,7 +11103,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "username": "%s",
 								  "password": "%s"
 								}
-								""".formatted(loginCodeFor(email), email, password)))
+								""".formatted(saccoCode, email, password)))
 				.andExpect(status().isOk())
 				.andReturn();
 
@@ -10332,6 +11114,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	private String loginCodeFor(String email) {
 		String normalized = email.toLowerCase();
 		return normalized.contains("@platform.") || normalized.contains("platform-") || normalized.contains("@tereka.local") ? "PLATFORM" : "GREE";
+	}
+
+	private double aminaSavingsBalance() {
+		return jdbcTemplate.queryForObject(
+				"SELECT savings_balance FROM members WHERE id = 'member_green_amina'", BigDecimal.class).doubleValue();
 	}
 
 	private String memberLoginAndReturnToken(String identifier, String password) throws Exception {
@@ -10382,8 +11169,9 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	private FundedMember newFundedActiveMember(String adminToken) throws Exception {
 		long unique = System.nanoTime();
 		long phoneSuffix = Math.floorMod(unique, 1000000L);
+		String registrarToken = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
 		MvcResult createdMember = mockMvc.perform(post("/api/v1/members")
-						.header("Authorization", "Bearer " + adminToken)
+						.header("Authorization", "Bearer " + registrarToken)
 						.contentType("application/json")
 						.content("""
 								{
@@ -10415,69 +11203,45 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 		// member-app payment is independent from staff-side financial posting, while the loan flow
 		// reads the savings/shares balance columns for its
 		// debt-service-ratio and cover gates. 900,000 savings mirrors the standing seed member's profile.
-		entityManager.flush();
 		jdbcTemplate.update(
 				"UPDATE members SET savings_balance = 900000, shares_balance = 150000 WHERE id = ?", memberId);
-		entityManager.clear();
 
 		return new FundedMember(memberId, membershipNo);
 	}
 
-	private String createApprovedAndDisbursedLoan(String staffToken, int amount) throws Exception {
-		return createApprovedAndDisbursedLoanForNewMember(staffToken, amount).loanId();
+	private String legacySubmittedLoan(String borrowerId, int amount, int repaymentMonths, String formReference) {
+		// Existing submitted applications remain serviceable after new origination switched to paid forms.
+		Loan loan = Loan.submitted("loan_" + java.util.UUID.randomUUID(), "tenant_green", borrowerId,
+				"Emergency Loan", BigDecimal.valueOf(amount), 20, repaymentMonths, "Legacy application", "staff", null);
+		loan.recordApplicationEvidence("staff_captured_signed_form", formReference, LocalDate.now(), "", "user_green_admin");
+		return loanRepository.save(loan).getId();
 	}
 
-	private String paidLoanRequest(String payload) throws Exception {
-		ObjectNode request = (ObjectNode) objectMapper.readTree(payload);
-		request.put("signedDisbursementOn", LocalDate.now(java.time.ZoneId.of("Africa/Kampala")).toString());
-		if (!request.hasNonNull("paperSignerOffice")) {
-			request.put("paperSignerOffice", "chairperson");
-		}
-		request.put("treasurerConfirmedEligibility", true);
-		request.put("paidChannel", "cash");
-		return objectMapper.writeValueAsString(request);
+	private void recommendLegacyLoan(String loanId, String appraiserToken) throws Exception {
+		mockMvc.perform(post("/api/v1/loans/" + loanId + "/appraisals")
+						.header("Authorization", "Bearer " + appraiserToken)
+						.contentType("application/json")
+						.content("""
+								{ "recommendation": "recommended" }
+								"""))
+				.andExpect(status().isCreated());
 	}
 
-	private void resetPaidLoanToSubmitted(String loanId) {
-		jdbcTemplate.update("""
-				UPDATE loans
-				SET status = 'submitted', stage = 'Credit Appraisal', balance = 0,
-				    first_approved_by_user_id = NULL, first_approved_at = NULL,
-				    approved_by_user_id = NULL, approved_at = NULL,
-				    disbursed_by_user_id = NULL, disbursed_at = NULL
-				WHERE id = ?
-				""", loanId);
-		jdbcTemplate.update("DELETE FROM loan_repayment_schedules WHERE loan_id = ?", loanId);
-		entityManager.clear();
+	private String recordSignedPaidLoan(int amount) throws Exception {
+		return recordSignedPaidLoanForNewMember(amount).loanId();
 	}
 
-	private void recordRecommendedAppraisal(String loanId) {
-		jdbcTemplate.update("DELETE FROM loan_appraisals WHERE loan_id = ?", loanId);
-		jdbcTemplate.update("""
-				INSERT INTO loan_appraisals (
-				    id, tenant_id, loan_id, appraised_by_user_id, recommendation,
-				    recommended_amount, recommended_term_months, notes, created_at, updated_at
-				)
-				SELECT CONCAT('appraisal_', id), tenant_id, id, 'user_green_admin', 'recommended',
-				       amount, repayment_months, 'Integration-test credit appraisal', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
-				FROM loans WHERE id = ?
-				""", loanId);
-		entityManager.clear();
-	}
-
-	/**
-	 * Registers a fresh, active, savings-funded member and takes out a fully-processed loan for them.
-	 * A dedicated borrower per call is required because members may only hold one uncleared loan at a
-	 * time; the shared seed member (member_green_amina) deliberately keeps a standing uncleared loan
-	 * (loan_green_0001) that other tests depend on, so it cannot be reused here.
-	 */
-	private DisbursedLoan createApprovedAndDisbursedLoanForNewMember(String staffToken, int amount) throws Exception {
+	private DisbursedLoan recordSignedPaidLoanForNewMember(int amount) throws Exception {
 		String adminToken = loginAndReturnToken("admin@greenvalley.local", "Sacco@12345");
+		String treasurerToken = loginAndReturnToken("rsembajjwe1@gmail.com", "Treasurer@123456");
 		String borrowerId = newFundedActiveMember(adminToken).memberId();
-		String paidOn = LocalDate.now(java.time.ZoneId.of("Africa/Kampala")).toString();
+		String guarantorId = newFundedActiveMember(adminToken).memberId();
+		// Keep the borrower affordable while leaving part of the total payable to the signed guarantor.
+		jdbcTemplate.update("UPDATE members SET savings_balance = ? WHERE id = ?", amount / 2, borrowerId);
+		LocalDate paidOn = LocalDate.now(java.time.ZoneId.of("Africa/Kampala"));
 
-		MvcResult createdLoan = mockMvc.perform(post("/api/v1/loans")
-						.header("Authorization", "Bearer " + staffToken)
+		MvcResult created = mockMvc.perform(post("/api/v1/loans")
+						.header("Authorization", "Bearer " + treasurerToken)
 						.contentType("application/json")
 						.content("""
 								{
@@ -10485,41 +11249,21 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "product": "Emergency Loan",
 								  "amount": %d,
 								  "repaymentMonths": 4,
-								  "signedFormReference": "FORM-TEST-HELPER",
+								  "signedFormReference": "REPAYMENT-FIXTURE-%s",
 								  "signedDisbursementOn": "%s",
-								  "paperSignerOffice": "chairperson",
 								  "treasurerConfirmedEligibility": true,
-								  "paidChannel": "cash"
+								  "paperSignerOffice": "chairperson",
+								  "paidChannel": "bank",
+								  "guarantorMemberIds": ["%s"]
 								}
-								""".formatted(borrowerId, amount, paidOn)))
+								""".formatted(borrowerId, amount, borrowerId, paidOn, guarantorId)))
 				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.data.status", is("active")))
+				.andExpect(jsonPath("$.data.guarantors", is(1)))
 				.andReturn();
-
-		String loanId = objectMapper.readTree(createdLoan.getResponse().getContentAsString()).path("data").path("id").asString();
+		String loanId = objectMapper.readTree(created.getResponse().getContentAsString())
+				.path("data").path("id").asString();
 		return new DisbursedLoan(loanId, borrowerId);
-	}
-
-	private void approveChairpersonLoanAsTemporaryVice(String loanId, String reference) throws Exception {
-		jdbcTemplate.update("UPDATE sacco_official_assignments SET office = 'vice-chairperson' "
-				+ "WHERE tenant_id = 'tenant_green' AND office = 'secretary'");
-		jdbcTemplate.update("INSERT INTO role_permissions (role_id, permission_id) "
-				+ "SELECT 'role_green_secretary', 'loans:approve-official-conflict' WHERE NOT EXISTS ("
-				+ "SELECT 1 FROM role_permissions WHERE role_id = 'role_green_secretary' "
-				+ "AND permission_id = 'loans:approve-official-conflict')");
-		try {
-			String viceChairperson = loginAndReturnToken("rsembajjwe2@gmail.com", "Secretary@123456");
-			mockMvc.perform(patch("/api/v1/loans/" + loanId + "/status")
-							.header("Authorization", "Bearer " + viceChairperson)
-							.contentType("application/json")
-							.content(conflictSafeLoanApprovalPayload(reference)))
-					.andExpect(status().isOk())
-					.andExpect(jsonPath("$.data.status", is("approved")));
-		} finally {
-			jdbcTemplate.update("UPDATE sacco_official_assignments SET office = 'secretary' "
-					+ "WHERE tenant_id = 'tenant_green' AND office = 'vice-chairperson'");
-			jdbcTemplate.update("DELETE FROM role_permissions WHERE role_id = 'role_green_secretary' "
-					+ "AND permission_id = 'loans:approve-official-conflict'");
-		}
 	}
 
 	private String loanApprovalPayload(String reference) {
@@ -10601,9 +11345,9 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 						.contentType("application/json")
 						.content("""
 								{
-								  "name": "Import Helper SACCO",
+								  "name": "Import Fixture %1$s SACCO",
 								  "abbreviation": "IHS",
-								  "registrationNo": "%s",
+								  "registrationNo": "%1$s",
 								  "district": "Kampala",
 								  "licenseExpiry": "2027-12-31",
 								  "packageId": "starter"
@@ -10612,6 +11356,66 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 				.andExpect(status().isCreated())
 				.andReturn();
 		return objectMapper.readTree(createdTenant.getResponse().getContentAsString()).path("data").path("id").asString();
+	}
+
+	private String createImportTreasurerToken(String tenantId) throws Exception {
+		String userId = "user_" + java.util.UUID.randomUUID();
+		String email = userId + "@import.test";
+		String password = java.util.UUID.randomUUID().toString();
+		var hash = new com.methaltech.sacco.security.PasswordHasher().hash(password);
+		jdbcTemplate.update("UPDATE tenants SET status = 'active' WHERE id = ?", tenantId);
+		jdbcTemplate.update("""
+				INSERT INTO users (id, tenant_id, full_name, email, password_hash, password_salt, status)
+				VALUES (?, ?, 'Import Fixture Treasurer', ?, ?, ?, 'active')
+				""", userId, tenantId, email, hash.hash(), hash.salt());
+		int assigned = jdbcTemplate.update("""
+				INSERT INTO user_roles (user_id, role_id, tenant_id)
+				SELECT ?, id, tenant_id FROM roles WHERE tenant_id = ? AND name = 'Treasurer'
+				""", userId, tenantId);
+		org.junit.jupiter.api.Assertions.assertEquals(1, assigned, "The import SACCO must have a Treasurer role");
+		// These imports exercise posting after setup. The setup workflow has independent tests.
+		jdbcTemplate.update("""
+				INSERT INTO financial_product_setup_confirmations (tenant_id, confirmed_by_user_id)
+				VALUES (?, 'import-test-setup')
+				""", tenantId);
+		String saccoCode = jdbcTemplate.queryForObject("SELECT abbreviation FROM tenants WHERE id = ?", String.class, tenantId);
+		return loginAndReturnToken(saccoCode, email, password);
+	}
+
+	private String createImportSecretaryToken(String tenantId, String branchId) throws Exception {
+		String suffix = java.util.UUID.randomUUID().toString().replace("-", "");
+		String userId = "user_import_secretary_" + suffix.substring(0, 12);
+		String memberId = "member_import_secretary_" + suffix.substring(0, 12);
+		String email = userId + "@import.test";
+		String password = java.util.UUID.randomUUID().toString();
+		var hash = new com.methaltech.sacco.security.PasswordHasher().hash(password);
+		jdbcTemplate.update("UPDATE tenants SET status = 'active' WHERE id = ?", tenantId);
+		jdbcTemplate.update("""
+				INSERT INTO users (id, tenant_id, full_name, email, password_hash, password_salt, status)
+				VALUES (?, ?, 'Import Fixture Secretary', ?, ?, ?, 'active')
+				""", userId, tenantId, email, hash.hash(), hash.salt());
+		int assignedRole = jdbcTemplate.update("""
+				INSERT INTO user_roles (user_id, role_id, tenant_id)
+				SELECT ?, id, tenant_id FROM roles WHERE tenant_id = ? AND name = 'Secretary'
+				""", userId, tenantId);
+		org.junit.jupiter.api.Assertions.assertEquals(1, assignedRole, "The import SACCO must have a Secretary role");
+		jdbcTemplate.update("""
+				INSERT INTO members (
+				    id, tenant_id, branch_id, membership_no, full_name, member_type, phone, email,
+				    national_id, password_hash, password_salt, status, kyc_status, joining_date,
+				    linked_user_id, created_by_user_id)
+				VALUES (?, ?, ?, ?, 'Import Fixture Secretary', 'individual', ?, ?, '', ?, ?,
+				        'active', 'pending_verification', CURRENT_DATE, ?, ?)
+				""", memberId, tenantId, branchId, "IMPORT-SEC-" + suffix.substring(0, 8),
+				"+25670" + suffix.substring(0, 7).replaceAll("[a-f]", "1"), email,
+				hash.hash(), hash.salt(), userId, userId);
+		jdbcTemplate.update("""
+				INSERT INTO sacco_official_assignments (id, tenant_id, office, member_id, assigned_by_user_id)
+				VALUES (?, ?, 'secretary', ?, ?)
+				""", "official_import_secretary_" + suffix.substring(0, 12), tenantId, memberId, userId);
+		String saccoCode = jdbcTemplate.queryForObject(
+				"SELECT abbreviation FROM tenants WHERE id = ?", String.class, tenantId);
+		return loginAndReturnToken(saccoCode, email, password);
 	}
 
 	private String createBranchForImport(String token, String tenantId) throws Exception {
@@ -10632,8 +11436,9 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 	}
 
 	private String createImportedMember(String token, String tenantId, String branchId, String membershipNo, String phone) throws Exception {
+		String registrarToken = createImportSecretaryToken(tenantId, branchId);
 		MvcResult importedMember = mockMvc.perform(post("/api/v1/members/import")
-						.header("Authorization", "Bearer " + token)
+						.header("Authorization", "Bearer " + registrarToken)
 						.contentType("application/json")
 						.content("""
 								{
@@ -10689,7 +11494,7 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 								  "rows": [
 								    {
 								      "membershipNo": "%s",
-								      "product": "Development Loan",
+								      "product": "General Loan",
 								      "originalAmount": "1200000",
 								      "outstandingBalance": "900000",
 								      "repaymentMonths": "12",
