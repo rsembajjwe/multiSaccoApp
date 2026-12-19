@@ -14,7 +14,8 @@ assert.equal(packageJson.scripts["vite:check"], "node scripts/check-vite-readine
 
 for (const marker of [
   "defineConfig",
-  "outDir = \"dist-vite\"",
+  "SACCO_VITE_OUT_DIR",
+  "|| \"dist-vite\"",
   "classicScriptAssetBridge",
   "vite-entry.html",
   "tereka-classic-app.js",
