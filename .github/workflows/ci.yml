@@ -143,6 +143,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         app: [member_app, staff_app, proprietor_app]
 
@@ -171,7 +172,19 @@ jobs:
 
       - name: Build Android APK
         working-directory: mobile/${{ matrix.app }}
-        run: flutter build apk --debug
+        shell: bash
+        run: |
+          attempt=1
+          while ! flutter build apk --debug; do
+            if [ "$attempt" -ge 3 ]; then
+              echo "Android build failed after $attempt attempts."
+              exit 1
+            fi
+            delay=$((attempt * 30))
+            echo "::warning::Android build attempt $attempt failed; retrying in ${delay}s."
+            sleep "$delay"
+            attempt=$((attempt + 1))
+          done
 
   staff-ios-build:
     name: Staff iOS compile
