@@ -575,7 +575,7 @@
     document.body.classList.toggle("member-workspace", isMember);
     document.body.classList.toggle("staff-workspace", isStaff);
     document.body.classList.toggle("light-staff-workspace", !isMember && (isPlatform()
-      || (isStaff && ["secretary", "treasurer", "chairperson"].some(cashRole))));
+      || (isStaff && financialOfficialRole())));
     byId("loginView").hidden = true;
     byId("appView").hidden = false;
     byId("sessionActions").hidden = false;
@@ -849,8 +849,8 @@
       void renderMemberOverview(content);
       return;
     }
-    if (state.kind === "staff" && state.currentView === "overview" && cashRole("treasurer")) {
-      void renderTreasurerOverview(content);
+    if (state.kind === "staff" && state.currentView === "overview" && financialOfficialRole()) {
+      void renderOfficialOverview(content);
       return;
     }
     content.innerHTML = state.kind === "member" ? renderMemberView() : renderStaffView();
@@ -1730,7 +1730,7 @@
     const viewState = { size, sort, direction };
     const params = new URLSearchParams({ page: requestedPage, size, search, sort, direction });
     const canRegisterMembers = cashRole("secretary") && session.permissionIds?.includes("members:create");
-    const showAccountSummary = cashRole("treasurer") || cashRole("chairperson");
+    const showAccountSummary = financialOfficialRole();
     const canViewTransactions = session.permissionIds?.includes("transactions:view");
     const canViewLoans = session.permissionIds?.includes("loans:view");
     const accountSummary = (member) => {
@@ -3134,7 +3134,7 @@
       try {
         const [matches, memberNames] = await Promise.all([api(`/loans/repayment-receipts?reference=${encodeURIComponent(reference)}`), names]);
         if (!isLatest()) return;
-        const canReverse = session.permissionIds?.includes("transactions:create")
+        const canReverse = cashRole("treasurer") && session.permissionIds?.includes("transactions:create")
           && session.permissionIds?.includes("transactions:approve");
         result.innerHTML = matches.length ? matches.map((receipt, index) => {
           const received = new Date(receipt.receivedAt);
@@ -3425,6 +3425,10 @@
     });
   }
 
+  function financialOfficialRole() {
+    return ["chairperson", "secretary", "treasurer"].some(cashRole);
+  }
+
   function openLoanRepaymentReversal(repayment, memberLabel, isCurrent, onComplete) {
     const external = ["bank", "mobile_money"].includes(repayment.channel);
     showAccountDialog("Reverse loan repayment", `
@@ -3457,7 +3461,7 @@
     const splitReceiptReference = (row) => row.entryKind !== "loan_repayment" && row.channel === "cash"
       ? row.reference?.match(/^(SPL-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{10}|SPLIT-[A-F0-9]{16,32})-(?:A|S)?\d+$/)?.[1] ?? null
       : null;
-    const canReverse = (row) => !cash && session.permissionIds?.includes("transactions:create")
+    const canReverse = (row) => !cash && cashRole("treasurer") && session.permissionIds?.includes("transactions:create")
       && session.permissionIds?.includes("transactions:approve") && row.status === "posted"
       && ["cash", "bank", "mobile_money"].includes(row.channel) && !row.originalTransactionId && !row.reversalReference;
     const { filters, page } = model;
@@ -4117,7 +4121,7 @@
     const session = state.session;
     const content = byId("workspaceContent");
     const current = () => request === operationsRequest && state.currentView === "accounting" && state.session === session;
-    const canPost = session.permissionIds?.includes("accounting:post");
+    const canPost = cashRole("treasurer") && session.permissionIds?.includes("accounting:post");
     content.innerHTML = '<p class="loading">Loading accounting…</p>';
     const [expenses, reconciliation] = await Promise.all([
       optionalApi("/expenses", null), optionalApi("/reconciliation", null)
@@ -4196,7 +4200,7 @@
         ? (/\(UGX\)/i.test(key) ? money.format(value) : integer.format(value)) : value;
       const line = (cells, tag) => `<tr>${cells.map((cell, index) => `<${tag}${moneyColumns.has(index) ? ' class="finance-number"' : ""}>${escapeHtml(displayCell(cell, index))}</${tag}>`).join("")}</tr>`;
       frame.srcdoc = `<!doctype html><html lang="en"><meta charset="utf-8"><title>${escapeHtml(title)}</title>
-        <link rel="stylesheet" href="/portal/portal.css?v=20261220-chair-member-balances">
+        <link rel="stylesheet" href="/portal/portal.css?v=20261220-shared-official-dashboard">
         <body class="finance-print${options.wide ? " finance-print-wide" : ""}"><header><p>Tereka Online - Treasury</p>
           <div><h1>${escapeHtml(title)}</h1>${options.subtitle ? `<span>${escapeHtml(options.subtitle)}</span>` : ""}</div></header>
         <dl class="finance-print-summary">${summary.map(([key, value]) => `<div><dt>${escapeHtml(key)}</dt><dd>${escapeHtml(summaryValue(key, value))}</dd></div>`).join("")}</dl>
@@ -4920,7 +4924,7 @@
       try {
         const receipts = await api(`${path}/receipts?${new URLSearchParams({ memberId })}`);
         if (!form.isConnected || revision !== receiptsRevision || !isCurrent()) return;
-        const canReverse = state.session?.permissionIds?.includes("transactions:create")
+        const canReverse = cashRole("treasurer") && state.session?.permissionIds?.includes("transactions:create")
           && state.session?.permissionIds?.includes("transactions:approve");
         receiptList.innerHTML = receipts.length ? receipts.map((receipt, index) => `<article class="meeting-card">
           <p><strong>${escapeHtml(displayReference(receipt.receiptNo || `RCT-${receipt.reference}`))}</strong> · ${money.format(number(receipt.amount))}</p>
@@ -5949,11 +5953,11 @@
       </details>`).join("")}</div>`;
   }
 
-  async function renderTreasurerOverview(content) {
+  async function renderOfficialOverview(content) {
     const request = ++operationsRequest;
     const session = state.session;
     const current = () => request === operationsRequest && state.currentView === "overview"
-      && state.session === session && cashRole("treasurer");
+      && state.session === session && financialOfficialRole();
     content.innerHTML = '<p class="loading">Loading SACCO totals…</p>';
     try {
       const summary = await api("/treasurer-overview");
@@ -5965,7 +5969,7 @@
       if (number(summary.genderNotSpecified) > 0) {
         genderParts.push(`Not specified ${integer.format(number(summary.genderNotSpecified))}`);
       }
-      content.innerHTML = `<section class="metric-grid treasurer-overview-metrics" aria-label="SACCO financial overview">
+      content.innerHTML = `<section class="metric-grid official-overview-metrics" aria-label="SACCO financial overview">
         ${metric("Total savings", money.format(number(summary.totalSavings)), "All registered member savings")}
         ${metric("Total shares", money.format(number(summary.totalShares)), "All registered member shares")}
         ${metric("Total welfare", money.format(number(summary.totalWelfare)), "All registered member welfare funds")}
@@ -5979,10 +5983,10 @@
         <button class="button ghost" data-action="view-sms">Buy SMS credits</button></div></article></div>`;
     } catch (error) {
       if (!current()) return;
-      content.innerHTML = `<article class="content-card"><h2>Treasurer overview unavailable</h2>
+      content.innerHTML = `<article class="content-card"><h2>SACCO overview unavailable</h2>
         <p class="message error">${escapeHtml(error.message)}</p>
-        <button id="retryTreasurerOverview" class="button ghost" type="button">Retry</button></article>`;
-      byId("retryTreasurerOverview")?.addEventListener("click", () => void renderTreasurerOverview(content));
+        <button id="retryOfficialOverview" class="button ghost" type="button">Retry</button></article>`;
+      byId("retryOfficialOverview")?.addEventListener("click", () => void renderOfficialOverview(content));
     }
   }
 

@@ -2098,6 +2098,18 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 						.header("Authorization", "Bearer " + secretaryToken))
 				.andExpect(status().isOk());
 
+		for (String officialToken : List.of(treasurerToken, chairToken, secretaryToken)) {
+			mockMvc.perform(get("/api/v1/treasurer-overview")
+							.header("Authorization", "Bearer " + officialToken))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.data.totalSavings").isNumber())
+					.andExpect(jsonPath("$.data.totalShares").isNumber())
+					.andExpect(jsonPath("$.data.totalWelfare").isNumber())
+					.andExpect(jsonPath("$.data.totalMembers").isNumber())
+					.andExpect(jsonPath("$.data.loanBalance").isNumber())
+					.andExpect(jsonPath("$.data.platformAmountDue").isNumber());
+		}
+
 		mockMvc.perform(post("/api/v1/members")
 						.header("Authorization", "Bearer " + platformToken)
 						.contentType("application/json")

@@ -94,6 +94,13 @@ public class AuthService {
         return hasTenantRole(user, Set.of("treasurer", "sacco treasurer", "secretary", "sacco secretary"));
     }
 
+    public boolean canViewSaccoFinancialSummary(User user) {
+        return hasTenantRole(user, Set.of(
+                "chairperson", "sacco chairperson",
+                "secretary", "sacco secretary",
+                "treasurer", "sacco treasurer"));
+    }
+
     public ResponseEntity<ApiErrorResponse> fundPostingOfficialRequired() {
         return ResponseEntity.status(HttpStatus.FORBIDDEN)
                 .body(ApiErrorResponse.of(403, "FUND_POSTING_OFFICIAL_REQUIRED",

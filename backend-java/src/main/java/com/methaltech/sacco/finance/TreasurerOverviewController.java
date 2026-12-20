@@ -20,11 +20,16 @@ class TreasurerOverviewController {
             @RequestHeader(name = "Authorization", required = false) String authorization) {
         AuthService.CurrentSession session = auth.currentSession(authorization);
         if (session == null) return auth.authRequired();
-        if (!auth.isTreasurer(session.user())) return auth.treasurerRequired();
+        if (!auth.canViewSaccoFinancialSummary(session.user())) {
+            return ResponseEntity.status(403).body(ApiErrorResponse.of(
+                    403,
+                    "OFFICIAL_FINANCE_VIEW_REQUIRED",
+                    "Only the Chairperson, Secretary or Treasurer can view the SACCO financial overview."));
+        }
         String tenantId = session.user().getTenantId();
         if (tenantId == null || tenantId.isBlank()) {
             return ResponseEntity.status(403).body(ApiErrorResponse.of(
-                    403, "TENANT_ACCESS_DENIED", "A SACCO account is required to view the Treasurer overview."));
+                    403, "TENANT_ACCESS_DENIED", "A SACCO account is required to view the financial overview."));
         }
         return ResponseEntity.ok(ApiResponse.of(overview.summarize(tenantId)));
     }

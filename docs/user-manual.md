@@ -111,23 +111,23 @@ In the Staff web portal, open **Member audit**, select a member, and choose **Op
 
 Use **Members** to register and maintain member records.
 
-In the Chairperson and Treasurer workspaces, every Member register entry includes a **Summary account** showing the
+In the Chairperson, Secretary, and Treasurer workspaces, every Member register entry includes a **Summary account** showing the
 member's total Savings, Shares, Welfare, and outstanding Loan balance. When the member has accepted
 a loan guarantee, the same entry identifies the borrower and shows the guaranteed amount, the amount
 already demanded from the guarantor through posted loan recovery, and the remaining exposure. A
 closed guarantee remains visible when a posted demand exists so the recovery history is not hidden.
-The Chairperson can review these balances and permitted transaction histories but cannot collect,
-withdraw, reverse, approve, or otherwise post member funds. Those controls continue to require the
-Treasurer's posting permissions.
+The Chairperson and Secretary can review these balances and permitted transaction histories. Normal
+collection, withdrawal, reversal, and accounting-post controls remain in the Treasurer workspace. The
+Secretary's member-registration and SACCO-dues duties remain available separately.
 
-The Treasurer **Overview** begins with SACCO-wide cards for total Savings, Shares, Welfare, registered
+The Chairperson, Secretary, and Treasurer **Overview** shows the same SACCO-wide cards for total Savings, Shares, Welfare, registered
 members, outstanding Loan balance, and the current amount demanded by the platform. The Members card
 shows male and female counts. Existing or privacy-withheld records without a captured gender remain in
 the total and are identified as **Not specified**; the Secretary can update the optional gender field in
 the member record.
 These totals and guarantee details are financial information and are omitted for staff roles without
-member-finance visibility. The web portal presents this expanded summary in the Chairperson and
-Treasurer workspaces.
+member-finance visibility. The web portal presents this expanded summary in the Chairperson,
+Secretary, and Treasurer workspaces.
 Branch-scoped staff see `Restricted member` instead of a borrower identity that falls outside their
 assigned branches. Large registers stay
 server-paginated: use the total/range indicator, membership-number, name, status or joining-date

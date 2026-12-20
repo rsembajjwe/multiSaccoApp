@@ -778,7 +778,7 @@ try {
     let staffId = "fixture-staff";
     let staffLoanAccess = true;
     let staffTransactionCreateAccess = true;
-    let staffTransactionViewAccess = role !== "Secretary";
+    let staffTransactionViewAccess = true;
     let staffAccountingViewAccess = role === "Treasurer";
     let staffAccountingPostAccess = role === "Treasurer";
     const tenantStaffUsers = [
@@ -1579,8 +1579,11 @@ try {
         const sort = memberUrl.searchParams.get("sort") || "membershipNo";
         const direction = memberUrl.searchParams.get("direction") || "asc";
         memberListRequests.push({ query, pageNumber, pageSize, sort, direction });
+        const officialRegisterMembers = ["Treasurer", "Chairperson", "Secretary"].includes(staffRole)
+          ? [...financialRegisterMembers, ...registeredMembers]
+          : registeredMembers;
         let matches = query === "EX-0010" ? [followUpMember]
-          : (["Treasurer", "Chairperson"].includes(staffRole) ? financialRegisterMembers : registeredMembers)
+          : officialRegisterMembers
             .filter((entry) => `${entry.fullName} ${entry.membershipNo}`.toLowerCase().includes(query.toLowerCase()));
         matches = [...matches].sort((left, right) => String(left[sort] ?? "").localeCompare(String(right[sort] ?? "")));
         if (direction === "desc") matches.reverse();
@@ -1806,7 +1809,7 @@ try {
       await page.locator("#memberPaymentHistory").getByText(/Provider confirmed/).waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
     }
-    if (kind === "staff" && role === "Treasurer") {
+    const assertSaccoFinancialOverview = async () => {
       const overview = page.getByRole("region", { name: "SACCO financial overview" });
       await overview.getByText("Total savings", { exact: true }).waitFor();
       assert.deepEqual(await overview.locator(".metric-card > span").allTextContents(), [
@@ -1816,6 +1819,10 @@ try {
       await overview.getByText("Male 18 · Female 20 · Not specified 2", { exact: true }).waitFor();
       await overview.getByText(/750,000/).waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    };
+    if (kind === "staff") {
+      await page.getByRole("button", { name: "Overview", exact: true }).click();
+      await assertSaccoFinancialOverview();
     }
     await page.getByRole("button", { name: "Loans", exact: true }).click();
     await page.getByText(kind === "staff" ? "LN-ABCDE12345 · TEST-001 · Development Loan" : "Development Loan", { exact: true }).waitFor();
@@ -1960,6 +1967,10 @@ try {
       }
       staffRole = "Secretary";
       await page.reload();
+      await page.getByRole("button", { name: "Overview", exact: true }).click();
+      await assertSaccoFinancialOverview();
+      assert.equal(await page.locator('[data-view="collections"]').isHidden(), true);
+      assert.equal(await page.locator('[data-view="bulk-withdrawals"]').isHidden(), true);
       await page.getByRole("button", { name: "Member dues", exact: true }).click();
       await page.getByText("No member dues rates have been set.", { exact: true }).waitFor();
       const duesOverview = page.locator("#duesOverviewRows");
@@ -1970,6 +1981,22 @@ try {
       assert.equal(await duesOverview.getByText(/EX-PENDING|EX-NONE/).count(), 0);
       assert.equal(await page.getByRole("button", { name: "Set yearly rates" }).count(), 0);
       await page.getByRole("button", { name: "Members", exact: true }).click();
+      const secretaryAccount = page.getByRole("region", { name: "Sample Member account summary" });
+      await secretaryAccount.getByRole("heading", { name: "Summary account" }).waitFor();
+      for (const name of ["Savings", "Shares", "Welfare", "Loan balance"]) {
+        await secretaryAccount.getByText(name, { exact: true }).waitFor();
+        await secretaryAccount.getByRole("button", {
+          name: `View ${name} transactions for Sample Member`, exact: true,
+        }).waitFor();
+      }
+      for (const amount of ["450,000", "125,000", "35,000", "80,000"]) {
+        await secretaryAccount.getByText(new RegExp(amount)).waitFor();
+      }
+      await secretaryAccount.getByRole("button", { name: "View Savings transactions for Sample Member", exact: true }).click();
+      await page.getByRole("heading", { name: "Savings transactions", exact: true }).waitFor();
+      await page.locator("#auditEntries").getByText("DEV-AUDIT", { exact: false }).waitFor();
+      await page.getByRole("button", { name: "Back to member register", exact: true }).click();
+      await page.getByRole("heading", { name: "Member register" }).waitFor();
       await page.getByRole("button", { name: "Register member", exact: true }).click();
       await meeting.getByLabel("Full name", { exact: true }).fill("Registration Example");
       await meeting.locator('select[name="gender"]').selectOption("female");

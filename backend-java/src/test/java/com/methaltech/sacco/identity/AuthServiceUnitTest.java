@@ -148,6 +148,30 @@ class AuthServiceUnitTest {
     }
 
     @Test
+    void electedFinancialOfficialsCanViewTheSharedSaccoSummary() {
+        User chairperson = new User("user_chair", "tenant_green", "Chairperson", "chair@example.test", null, "hash", "salt", "active");
+        User secretary = new User("user_secretary", "tenant_green", "Secretary", "secretary@example.test", null, "hash", "salt", "active");
+        User treasurer = new User("user_treasurer", "tenant_green", "Treasurer", "treasurer@example.test", null, "hash", "salt", "active");
+        Role chairpersonRole = new Role("role_chair", "tenant_green", "Chairperson", true, "system");
+        Role secretaryRole = new Role("role_secretary", "tenant_green", "Secretary", true, "system");
+        Role treasurerRole = new Role("role_treasurer", "tenant_green", "Treasurer", true, "system");
+
+        when(userRoleRepository.findByIdUserIdAndTenantId(chairperson.getId(), chairperson.getTenantId()))
+                .thenReturn(List.of(new UserRole(chairperson.getId(), chairpersonRole.getId(), chairperson.getTenantId())));
+        when(userRoleRepository.findByIdUserIdAndTenantId(secretary.getId(), secretary.getTenantId()))
+                .thenReturn(List.of(new UserRole(secretary.getId(), secretaryRole.getId(), secretary.getTenantId())));
+        when(userRoleRepository.findByIdUserIdAndTenantId(treasurer.getId(), treasurer.getTenantId()))
+                .thenReturn(List.of(new UserRole(treasurer.getId(), treasurerRole.getId(), treasurer.getTenantId())));
+        when(roleRepository.findAllById(java.util.Set.of(chairpersonRole.getId()))).thenReturn(List.of(chairpersonRole));
+        when(roleRepository.findAllById(java.util.Set.of(secretaryRole.getId()))).thenReturn(List.of(secretaryRole));
+        when(roleRepository.findAllById(java.util.Set.of(treasurerRole.getId()))).thenReturn(List.of(treasurerRole));
+
+        assertTrue(service.canViewSaccoFinancialSummary(chairperson));
+        assertTrue(service.canViewSaccoFinancialSummary(secretary));
+        assertTrue(service.canViewSaccoFinancialSummary(treasurer));
+    }
+
+    @Test
     void onlyTenantSecretaryRoleCanManageSaccoSms() {
         User secretary = new User("user_secretary", "tenant_green", "Secretary", "secretary@example.test", null, "hash", "salt", "active");
         User chairperson = new User("user_chair", "tenant_green", "Chairperson", "chair@example.test", null, "hash", "salt", "active");
