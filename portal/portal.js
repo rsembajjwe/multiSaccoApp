@@ -1730,7 +1730,7 @@
     const viewState = { size, sort, direction };
     const params = new URLSearchParams({ page: requestedPage, size, search, sort, direction });
     const canRegisterMembers = cashRole("secretary") && session.permissionIds?.includes("members:create");
-    const showAccountSummary = cashRole("treasurer");
+    const showAccountSummary = cashRole("treasurer") || cashRole("chairperson");
     const canViewTransactions = session.permissionIds?.includes("transactions:view");
     const canViewLoans = session.permissionIds?.includes("loans:view");
     const accountSummary = (member) => {
@@ -4196,7 +4196,7 @@
         ? (/\(UGX\)/i.test(key) ? money.format(value) : integer.format(value)) : value;
       const line = (cells, tag) => `<tr>${cells.map((cell, index) => `<${tag}${moneyColumns.has(index) ? ' class="finance-number"' : ""}>${escapeHtml(displayCell(cell, index))}</${tag}>`).join("")}</tr>`;
       frame.srcdoc = `<!doctype html><html lang="en"><meta charset="utf-8"><title>${escapeHtml(title)}</title>
-        <link rel="stylesheet" href="/portal/portal.css?v=20261220-withdrawal-report">
+        <link rel="stylesheet" href="/portal/portal.css?v=20261220-chair-member-balances">
         <body class="finance-print${options.wide ? " finance-print-wide" : ""}"><header><p>Tereka Online - Treasury</p>
           <div><h1>${escapeHtml(title)}</h1>${options.subtitle ? `<span>${escapeHtml(options.subtitle)}</span>` : ""}</div></header>
         <dl class="finance-print-summary">${summary.map(([key, value]) => `<div><dt>${escapeHtml(key)}</dt><dd>${escapeHtml(summaryValue(key, value))}</dd></div>`).join("")}</dl>

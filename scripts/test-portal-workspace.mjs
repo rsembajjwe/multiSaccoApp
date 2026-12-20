@@ -725,7 +725,7 @@ try {
     const complaints = [];
     const staffMeetings = [];
     const registeredMembers = [];
-    const treasurerRegisterMember = { id: "m1", fullName: "Sample Member", membershipNo: "TEST-001", status: "active",
+    const financialRegisterMember = { id: "m1", fullName: "Sample Member", membershipNo: "TEST-001", status: "active",
       savingsBalance: 450000, sharesBalance: 125000, welfareBalance: 35000, loanBalance: 80000,
       guaranteeCount: 1, guaranteeExposureAmount: 7500000, guaranteeDemandedAmount: 2500000,
       guarantees: [{
@@ -734,7 +734,7 @@ try {
         demandedAmount: 2500000, remainingExposure: 7500000, loanBalance: 8000000,
         loanStatus: "active", guaranteeStatus: "accepted",
       }] };
-    const treasurerRegisterMembers = [treasurerRegisterMember, ...Array.from({ length: 44 }, (_, index) => ({
+    const financialRegisterMembers = [financialRegisterMember, ...Array.from({ length: 44 }, (_, index) => ({
       id: `member-${String(index + 2).padStart(3, "0")}`,
       fullName: `Member ${String(index + 2).padStart(3, "0")}`,
       membershipNo: `TEST-${String(index + 2).padStart(3, "0")}`,
@@ -1580,7 +1580,7 @@ try {
         const direction = memberUrl.searchParams.get("direction") || "asc";
         memberListRequests.push({ query, pageNumber, pageSize, sort, direction });
         let matches = query === "EX-0010" ? [followUpMember]
-          : (staffRole === "Treasurer" ? treasurerRegisterMembers : registeredMembers)
+          : (["Treasurer", "Chairperson"].includes(staffRole) ? financialRegisterMembers : registeredMembers)
             .filter((entry) => `${entry.fullName} ${entry.membershipNo}`.toLowerCase().includes(query.toLowerCase()));
         matches = [...matches].sort((left, right) => String(left[sort] ?? "").localeCompare(String(right[sort] ?? "")));
         if (direction === "desc") matches.reverse();
@@ -1893,7 +1893,12 @@ try {
       await page.getByRole("button", { name: "Members", exact: true }).click();
       await page.getByText("Only the currently assigned Secretary can register a new member.", { exact: true }).waitFor();
       assert.equal(await page.getByRole("button", { name: "Register member", exact: true }).count(), 0);
-      if (role === "Treasurer") {
+      if (role === "Chairperson") {
+        assert.equal(await page.getByRole("button", { name: "Record dues", exact: true }).count(), 0);
+        assert.equal(await page.locator('[data-view="collections"]').isHidden(), true);
+        assert.equal(await page.locator('[data-view="bulk-withdrawals"]').isHidden(), true);
+      }
+      if (["Treasurer", "Chairperson"].includes(role)) {
         const account = page.getByRole("region", { name: "Sample Member account summary" });
         await account.getByRole("heading", { name: "Summary account" }).waitFor();
         for (const name of ["Savings", "Shares", "Welfare", "Loan balance"]) {

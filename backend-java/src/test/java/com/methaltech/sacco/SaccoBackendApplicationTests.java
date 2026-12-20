@@ -1968,7 +1968,11 @@ class SaccoBackendApplicationTests extends PostgresIntegrationTest {
 						.header("Authorization", "Bearer " + token))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data[0].tenantId", is("tenant_green")))
-				.andExpect(jsonPath("$.data[*].membershipNo", hasItem("GREE-0001")));
+				.andExpect(jsonPath("$.data[*].membershipNo", hasItem("GREE-0001")))
+				.andExpect(jsonPath("$.data[?(@.membershipNo == 'GREE-0001')].savingsBalance").exists())
+				.andExpect(jsonPath("$.data[?(@.membershipNo == 'GREE-0001')].sharesBalance").exists())
+				.andExpect(jsonPath("$.data[?(@.membershipNo == 'GREE-0001')].welfareBalance").exists())
+				.andExpect(jsonPath("$.data[?(@.membershipNo == 'GREE-0001')].loanBalance").exists());
 
 		mockMvc.perform(patch("/api/v1/members/member_green_amina/status")
 						.header("Authorization", "Bearer " + token)
