@@ -3,6 +3,7 @@ package com.methaltech.sacco.complaint;
 import com.methaltech.sacco.api.ApiErrorResponse;
 import com.methaltech.sacco.api.ApiResponse;
 import com.methaltech.sacco.api.PageParams;
+import com.methaltech.sacco.api.PagedResponse;
 import com.methaltech.sacco.branch.Branch;
 import com.methaltech.sacco.branch.BranchRepository;
 import com.methaltech.sacco.identity.AuditService;
@@ -16,6 +17,8 @@ import jakarta.validation.constraints.NotBlank;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -60,6 +63,26 @@ class ComplaintController {
         String tenantId = tenantScope(currentSession, requestedTenantId);
         if (tenantId == null && !authService.isPlatform(currentSession.user())) return tenantAccessDenied();
 
+        if (PageParams.requested(page, size)) {
+            List<String> scopedBranches = authService.isPlatform(currentSession.user())
+                    ? List.of() : branchScope(currentSession, tenantId);
+            boolean branchScoped = !scopedBranches.isEmpty();
+            List<String> memberIds = branchScoped
+                    ? memberRepository.findIdsByTenantIdAndBranchIdIn(tenantId, scopedBranches)
+                    : List.of("__no_member_filter__");
+            Page<Complaint> result = complaintRepository.findVisiblePage(
+                    tenantId,
+                    status == null || status.isBlank() ? null : status.trim(),
+                    branchScoped,
+                    memberIds,
+                    PageParams.toPageable(page, size, Sort.unsorted()));
+            List<ComplaintResponse> responses = result.getContent().stream()
+                    .map(this::staffComplaintResponse)
+                    .toList();
+            return ResponseEntity.ok(PagedResponse.of(
+                    responses, result.getNumber(), result.getSize(), result.getTotalElements(), result.getTotalPages()));
+        }
+
         List<Complaint> complaints = authService.isPlatform(currentSession.user()) && requestedTenantId == null
                 ? complaintRepository.findAllByOrderByTenantIdAscCreatedAtDesc()
                 : complaintRepository.findByTenantIdOrderByCreatedAtDesc(tenantId);
@@ -71,9 +94,6 @@ class ComplaintController {
             complaints = complaints.stream().filter(complaint -> wanted.equals(complaint.getStatus())).toList();
         }
         List<ComplaintResponse> responses = complaints.stream().map(this::staffComplaintResponse).toList();
-        if (PageParams.requested(page, size)) {
-            return ResponseEntity.ok(PageParams.paged(responses, page, size));
-        }
         return ResponseEntity.ok(ApiResponse.of(responses));
     }
 

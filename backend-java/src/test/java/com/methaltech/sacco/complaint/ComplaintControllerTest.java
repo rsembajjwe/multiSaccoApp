@@ -2,8 +2,10 @@ package com.methaltech.sacco.complaint;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -24,6 +26,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.Pageable;
 
 class ComplaintControllerTest {
 
@@ -66,6 +70,8 @@ class ComplaintControllerTest {
         Complaint open = complaint("open", "open");
         Complaint closed = complaint("closed", "closed");
         when(repository.findByTenantIdOrderByCreatedAtDesc("tenant_one")).thenReturn(List.of(open, closed));
+        when(repository.findVisiblePage(eq("tenant_one"), isNull(), eq(false), anyList(), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(open)));
         assertEquals(HttpStatus.OK, controller.listComplaints("Bearer view", null, "open", null, null).getStatusCode());
         assertEquals(HttpStatus.OK, controller.listComplaints("Bearer view", null, null, 0, 20).getStatusCode());
     }

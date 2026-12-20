@@ -653,12 +653,23 @@ class MemberAuthController {
     ResponseEntity<?> statement(
             @RequestHeader(name = "Authorization", required = false) String authorization,
             @RequestParam(name = "page", required = false) Integer page,
-            @RequestParam(name = "size", required = false) Integer size) {
+            @RequestParam(name = "size", required = false) Integer size,
+            @RequestParam(name = "from", required = false) LocalDate fromDate,
+            @RequestParam(name = "to", required = false) LocalDate toDate) {
         MemberAuthService.CurrentMemberSession currentSession = memberAuthService.currentSession(authorization);
         if (currentSession == null) return memberAuthService.authRequired();
+        if (fromDate != null && toDate != null && fromDate.isAfter(toDate)) {
+            return ResponseEntity.badRequest().body(ApiErrorResponse.of(
+                    400, "INVALID_STATEMENT_RANGE", "Statement start date cannot be after end date."));
+        }
 
         List<MobileStatementLineResponse> lines = allStatementLines(currentSession.member());
         java.util.Collections.reverse(lines);
+        java.time.ZoneId kampala = java.time.ZoneId.of("Africa/Kampala");
+        lines = lines.stream().filter(line -> {
+            LocalDate date = line.postedAt() == null ? null : line.postedAt().atZone(kampala).toLocalDate();
+            return date != null && (fromDate == null || !date.isBefore(fromDate)) && (toDate == null || !date.isAfter(toDate));
+        }).toList();
 
         if (PageParams.requested(page, size)) {
             int resolvedPage = (page == null || page < 0) ? 0 : page;

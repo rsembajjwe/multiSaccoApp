@@ -600,6 +600,10 @@
       !isStaff || !(cashRole("chairperson") || cashRole("secretary"));
     document.querySelector('[data-view="chairperson-settings"]').hidden =
       !isStaff || !cashRole("chairperson") || (!state.setupRequired && !state.session?.permissionIds?.includes("sacco-profile:manage"));
+    document.querySelector('[data-view="branches"]').hidden =
+      !isStaff || !state.session?.permissionIds?.includes("sacco-profile:manage");
+    document.querySelector('[data-view="support-queue"]').hidden =
+      (!isStaff && !isPlatform()) || !state.session?.permissionIds?.includes("complaints:view");
     document.querySelector('[data-view="platform-relworx"]').hidden = !adminPortal || !isPlatform() || !(platformCan("tenants:view") && platformCan("tenants:manage"));
     document.querySelector('[data-view="platform-saccos"]').hidden = !isPlatform() || !platformCan("tenants:view");
     document.querySelector('[data-view="platform-security"]').hidden = !isPlatform()
@@ -695,6 +699,8 @@
       "staff-access": ["SACCO administration", "Staff access"],
       "member-dues": ["SACCO membership", "Member dues rates"],
       "chairperson-settings": ["Chairperson workspace", state.setupRequired ? "Set up your SACCO" : "SACCO settings"],
+      branches: ["SACCO administration", "Branch management"],
+      "support-queue": ["Member services", "Support queue"],
       "platform-relworx": ["Platform administration", "Relworx mobile money"],
       "platform-saccos": ["Platform administration", "SACCO directory"],
       "platform-security": ["Platform administration", "Security and audit"],
@@ -780,6 +786,14 @@
       void renderChairpersonSettings();
       return;
     }
+    if (state.currentView === "branches") {
+      void renderBranchManagement();
+      return;
+    }
+    if (state.currentView === "support-queue") {
+      void renderStaffSupportQueue();
+      return;
+    }
     if (state.currentView === "platform-relworx") {
       content.innerHTML = '<article class="content-card" data-relworx-picker></article>';
       adminWorkspace.chooser(content.querySelector("[data-relworx-picker]"), renderRelworxSettings, state.adminRelworxSacco);
@@ -855,6 +869,82 @@
     }
     content.innerHTML = state.kind === "member" ? renderMemberView() : renderStaffView();
     if (state.kind === "member" && state.currentView === "subscriptions") void loadOwnSaccoDues();
+  }
+
+  async function renderBranchManagement() {
+    const request = ++operationsRequest;
+    const content = byId("workspaceContent");
+    const isCurrent = () => request === operationsRequest && state.currentView === "branches";
+    const draw = async (message = "") => {
+      content.innerHTML = `<article class="content-card"><div class="card-heading"><div><h2>SACCO branches</h2><p class="muted">Create branches and update their contact details or operating status.</p></div></div>
+        <p class="message" role="status" ${message ? "" : "hidden"}>${escapeHtml(message)}</p>
+        <form class="form-stack" id="branchCreateForm"><h3>Add branch</h3><div class="form-grid">
+          <label><span>Branch code</span><input name="code" maxlength="30" required></label><label><span>Branch name</span><input name="name" maxlength="160" required></label>
+          <label><span>Address</span><input name="address" maxlength="240"></label><label><span>Status</span><select name="status"><option value="active">Active</option><option value="inactive">Inactive</option></select></label></div>
+          <button class="button primary" type="submit">Create branch</button><p class="message" role="status" hidden></p></form><div id="branchRows"><p class="loading">Loading branches…</p></div></article>`;
+      const form = byId("branchCreateForm");
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const button = form.querySelector("button[type=submit]");
+        button.disabled = true;
+        try {
+          await api("/branches", { method: "POST", body: Object.fromEntries(new FormData(form)) });
+          if (isCurrent()) await draw("Branch created.");
+        } catch (error) { if (isCurrent()) showMessage(form.querySelector('[role="status"]'), error.message, "error"); }
+        finally { button.disabled = false; }
+      });
+      try {
+        const branches = await api("/branches");
+        if (!isCurrent()) return;
+        const rows = byId("branchRows");
+        rows.innerHTML = branches.length ? branches.map((branch, index) => `<details class="meeting-card"><summary><strong>${escapeHtml(branch.name)}</strong> · ${escapeHtml(branch.code)} · ${escapeHtml(label(branch.status))}</summary>
+          <form class="form-stack" data-branch-index="${index}"><div class="form-grid"><label><span>Code</span><input name="code" value="${escapeHtml(branch.code)}" maxlength="30" required></label>
+          <label><span>Name</span><input name="name" value="${escapeHtml(branch.name)}" maxlength="160" required></label><label><span>Address</span><input name="address" value="${escapeHtml(branch.address || "")}" maxlength="240"></label>
+          <label><span>Status</span><select name="status"><option value="active"${branch.status === "active" ? " selected" : ""}>Active</option><option value="inactive"${branch.status === "inactive" ? " selected" : ""}>Inactive</option></select></label></div>
+          <button class="button ghost" type="submit">Save branch</button><p class="message" role="status" hidden></p></form></details>`).join("") : empty("No branches have been created yet.");
+        rows.querySelectorAll("form[data-branch-index]").forEach((edit) => edit.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const branch = branches[Number(edit.dataset.branchIndex)];
+          const button = edit.querySelector("button"); button.disabled = true;
+          try { await api(`/branches/${encodeURIComponent(branch.id)}`, { method: "PATCH", body: Object.fromEntries(new FormData(edit)) }); if (isCurrent()) await draw("Branch updated."); }
+          catch (error) { if (isCurrent()) showMessage(edit.querySelector('[role="status"]'), error.message, "error"); }
+          finally { button.disabled = false; }
+        }));
+      } catch (error) { if (isCurrent()) byId("branchRows").innerHTML = empty(error.message); }
+    };
+    await draw();
+  }
+
+  async function renderStaffSupportQueue(page = 0, status = "") {
+    const request = ++operationsRequest;
+    const content = byId("workspaceContent");
+    const isCurrent = () => request === operationsRequest && state.currentView === "support-queue";
+    content.innerHTML = `<article class="content-card"><div class="card-heading"><div><h2>Member support</h2><p class="muted">Review member requests, reply, and route cases to the right official.</p></div></div>
+      <form class="admin-search" id="supportQueueFilters"><label><span>Status</span><select name="status"><option value="">All open and closed</option>${["open", "acknowledged", "in_progress", "referred_to_treasurer", "escalated_to_chairman", "awaiting_member_response", "resolved", "closed", "reopened"].map((value) => `<option value="${value}"${value === status ? " selected" : ""}>${escapeHtml(label(value))}</option>`).join("")}</select></label><button class="button ghost" type="submit">Apply</button></form>
+      <div id="supportQueueRows" aria-live="polite"><p class="loading">Loading cases…</p></div></article>`;
+    byId("supportQueueFilters").addEventListener("submit", (event) => { event.preventDefault(); void renderStaffSupportQueue(0, new FormData(event.currentTarget).get("status")); });
+    try {
+      const result = await api(`/complaints?page=${page}&size=20${status ? `&status=${encodeURIComponent(status)}` : ""}`, { keepEnvelope: true });
+      if (!isCurrent()) return;
+      const rows = byId("supportQueueRows");
+      rows.innerHTML = result.data?.length ? `<div class="table-wrap"><table><thead><tr>${isPlatform() ? "<th>SACCO</th>" : ""}<th>Member</th><th>Case</th><th>Priority</th><th>Status</th><th>Opened</th><th></th></tr></thead><tbody>${result.data.map((item, index) => { const member = item.messages?.find((message) => message.senderType === "member")?.senderName || item.memberId || "Staff-submitted"; return `<tr>${isPlatform() ? `<td>${escapeHtml(item.tenantId)}</td>` : ""}<td>${escapeHtml(member)}</td><td>${escapeHtml(item.subject)}</td><td>${escapeHtml(label(item.priority))}</td><td>${escapeHtml(label(item.status))}</td><td>${escapeHtml(date(item.createdAt))}</td><td><button class="button ghost compact" type="button" data-case="${index}">Open</button></td></tr>`; }).join("")}</tbody></table></div><nav class="fleet-pages" aria-label="Support queue pages"><span>Page ${(result.page?.number ?? page) + 1} of ${Math.max(1, result.page?.totalPages ?? 1)} · ${result.page?.totalElements ?? result.data.length} cases</span><button class="button ghost compact" type="button" data-page="prev" ${page <= 0 ? "disabled" : ""}>Previous</button><button class="button ghost compact" type="button" data-page="next" ${page + 1 >= (result.page?.totalPages ?? 1) ? "disabled" : ""}>Next</button></nav><div id="supportCaseDetail"></div>` : empty("No cases match this status.");
+      rows.querySelector('[data-page="prev"]')?.addEventListener("click", () => void renderStaffSupportQueue(page - 1, status));
+      rows.querySelector('[data-page="next"]')?.addEventListener("click", () => void renderStaffSupportQueue(page + 1, status));
+      rows.querySelectorAll("[data-case]").forEach((button) => button.addEventListener("click", () => {
+        const item = result.data[Number(button.dataset.case)];
+        const detail = rows.querySelector("#supportCaseDetail");
+        const canManage = state.session?.permissionIds?.includes("complaints:manage");
+        const canRoute = state.session?.permissionIds?.includes("complaints:route");
+        detail.innerHTML = `<section class="content-card"><h3>${escapeHtml(item.subject)}</h3><p>${escapeHtml(item.description || "")}</p><p class="muted">${escapeHtml(item.category)} · ${escapeHtml(item.channel)} · ${escapeHtml(item.priority)}</p><div class="meeting-card">${(item.messages || []).map((message) => `<p><strong>${escapeHtml(message.senderName || message.senderRole || message.senderType)}</strong> · ${escapeHtml(message.visibility)}<br>${escapeHtml(message.message)}</p>`).join("") || "<p>No replies yet.</p>"}</div>
+          ${canManage ? `<form class="form-stack" data-case-action><label><span>Action</span><select name="action"><option value="reply_member">Reply to member</option><option value="internal_note">Add internal note</option>${canRoute ? '<option value="refer_treasurer">Refer to Treasurer</option><option value="escalate_chairman">Escalate to Chairperson</option><option value="resolve">Resolve</option><option value="close">Close</option>' : ""}</select></label><label><span>Reply or note</span><textarea name="message" maxlength="2000" rows="4"></textarea></label><button class="button primary" type="submit">Submit update</button><p class="message" role="status" hidden></p></form>` : '<p class="muted">This account can view cases but cannot post updates.</p>'}</section>`;
+        detail.querySelector("form")?.addEventListener("submit", async (event) => {
+          event.preventDefault(); const form = event.currentTarget; const submit = form.querySelector("button"); submit.disabled = true;
+          try { const body = Object.fromEntries(new FormData(form)); await api(`/complaints/${encodeURIComponent(item.id)}/workflow`, { method: "POST", body }); if (isCurrent()) await renderStaffSupportQueue(page, status); }
+          catch (error) { if (isCurrent()) showMessage(form.querySelector('[role="status"]'), error.message, "error"); }
+          finally { submit.disabled = false; }
+        });
+      }));
+    } catch (error) { if (isCurrent()) byId("supportQueueRows").innerHTML = empty(error.message); }
   }
 
   let operationsRequest = 0;
@@ -2997,14 +3087,15 @@
     }
   }
 
-  async function renderMemberStatement(page = 0, full = false) {
+  async function renderMemberStatement(page = 0, full = false, from = "", to = "") {
     const request = ++operationsRequest;
     const session = state.session;
     const content = byId("workspaceContent");
     const isCurrent = () => request === operationsRequest && state.currentView === "statement" && state.session === session;
     content.innerHTML = '<p class="loading">Loading your statement…</p>';
     try {
-      const result = await api(full ? "/member-auth/statement" : `/member-auth/statement?page=${page}&size=20`, { keepEnvelope: !full });
+      const range = `${from ? `&from=${encodeURIComponent(from)}` : ""}${to ? `&to=${encodeURIComponent(to)}` : ""}`;
+      const result = await api(full ? `/member-auth/statement?${range.slice(1)}` : `/member-auth/statement?page=${page}&size=20${range}`, { keepEnvelope: !full });
       if (!isCurrent()) return false;
       const rows = full ? result : result.data;
       const layouts = { list: "Compact list", ledger: "Ledger table", monthly: "Monthly groups" };
@@ -3015,10 +3106,15 @@
       content.innerHTML = `<article class="content-card cash-report">
         <h2>${escapeHtml(identityDetails().context)} · Member statement</h2>
         <p>${escapeHtml(session.member?.fullName)} · ${escapeHtml(session.member?.membershipNo)}</p>
-        ${!full ? `<label class="cash-date cash-controls"><span>Statement layout</span><select id="statementLayout">${Object.entries(layouts).map(([key, title]) =>
-          `<option value="${key}"${key === selected ? " selected" : ""}>${title}</option>`).join("")}</select></label>` : ""}
+        ${!full ? `<form id="statementRange" class="admin-search cash-controls"><label><span>From</span><input type="date" name="from" value="${escapeHtml(from)}"></label><label><span>To</span><input type="date" name="to" value="${escapeHtml(to)}"></label><button class="button ghost" type="submit">Apply dates</button>
+          <label><span>Statement layout</span><select id="statementLayout">${Object.entries(layouts).map(([key, title]) =>
+            `<option value="${key}"${key === selected ? " selected" : ""}>${title}</option>`).join("")}</select></label></form>` : ""}
         <div id="statementRows">${renderStatementRows(rows, full ? "ledger" : selected)}</div>
         <div class="action-row cash-controls" id="statementActions"></div></article>`;
+      byId("statementRange")?.addEventListener("submit", (event) => {
+        event.preventDefault(); const values = new FormData(event.currentTarget);
+        void renderMemberStatement(0, false, String(values.get("from") || ""), String(values.get("to") || ""));
+      });
       byId("statementLayout")?.addEventListener("change", (event) => {
         const layout = event.currentTarget.value;
         try { localStorage.setItem(preference, layout); } catch { /* layout still applies for this view */ }
@@ -3033,12 +3129,21 @@
         control.addEventListener("click", action);
         actions.append(control);
       };
-      if (!full && page > 0) button("Previous page", () => renderMemberStatement(page - 1));
-      if (!full && page + 1 < (result.page?.totalPages ?? 0)) button("Next page", () => renderMemberStatement(page + 1));
+      if (!full && page > 0) button("Previous page", () => renderMemberStatement(page - 1, false, from, to));
+      if (!full && page + 1 < (result.page?.totalPages ?? 0)) button("Next page", () => renderMemberStatement(page + 1, false, from, to));
       if (!full && rows.length) button("Print or save full statement", async () => {
-        if (await renderMemberStatement(page, true)) window.print();
+        if (await renderMemberStatement(page, true, from, to)) window.print();
       });
-      if (full) button("Back to paged statement", () => renderMemberStatement(page));
+      if (!full && rows.length) button("Download Excel", async () => {
+        try {
+          const all = await api(`/member-auth/statement?${range.slice(1)}`);
+          financeReport("xlsx", "Member statement", [["Member", session.member?.fullName || ""], ["Membership number", session.member?.membershipNo || ""], ["From", from || "All dates"], ["To", to || "All dates"]],
+            ["Date", "Description", "Reference", "Channel", "Status", "Debit (UGX)", "Credit (UGX)", "Running balance (UGX)"],
+            all.map((line) => [line.postedAt ? statementDate.format(new Date(line.postedAt)) : "", line.narration || label(line.type), line.reference || "", label(line.channel), label(line.status || "posted"), Number(line.debit || 0), Number(line.credit || 0), Number(line.runningBalance || 0)]),
+            { filename: "member-statement", sheetName: "Statement" });
+        } catch (error) { showMessage(byId("statusMessage"), error.message, "error"); }
+      });
+      if (full) button("Back to paged statement", () => renderMemberStatement(page, false, from, to));
       return true;
     } catch (error) {
       if (isCurrent()) content.textContent = error.message;

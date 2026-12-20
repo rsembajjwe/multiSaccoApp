@@ -723,6 +723,10 @@ try {
     let closing = role === "Chairperson" ? { id: "fixture-count", actual: 201000 } : null;
     const notice = { id: "notice-1", title: "SACCO meeting", body: "The meeting starts at 9 AM.", createdAt: "2026-12-05T06:00:00Z" };
     const complaints = [];
+    const supportCases = [{ id: "support-1", tenantId: "fixture", memberId: "m1", category: "service", subject: "Payment question",
+      description: "Please check my payment.", channel: "web", priority: "medium", status: "open", createdAt: "2026-12-05T06:00:00Z",
+      messages: [{ senderType: "member", senderName: "Sample Member", senderRole: "Member", visibility: "member_visible", message: "Please check my payment." }] }];
+    const branchRows = [{ id: "branch-1", code: "MAIN", name: "Main Branch", address: "Kampala", status: "active" }];
     const staffMeetings = [];
     const registeredMembers = [];
     const financialRegisterMember = { id: "m1", fullName: "Sample Member", membershipNo: "TEST-001", status: "active",
@@ -1501,7 +1505,23 @@ try {
           : { data: rows } });
       }
       if (pathname.endsWith("/members/names")) return route.fulfill({ json: { data: [{ id: "m1", name: "Sample Member" }] } });
-      if (pathname.endsWith("/branches")) return route.fulfill({ json: { data: [{ id: "branch-1", name: "Main Branch" }] } });
+      if (pathname === "/api/v1/branches" || pathname.endsWith("/branches")) {
+        if (route.request().method() === "POST") {
+          const created = { id: `branch-${branchRows.length + 1}`, ...route.request().postDataJSON() };
+          branchRows.push(created);
+          return route.fulfill({ status: 201, json: { data: created } });
+        }
+        return route.fulfill({ json: { data: branchRows } });
+      }
+      if (pathname === "/api/v1/complaints") return route.fulfill({ json: {
+        data: supportCases, page: { number: Number(new URL(route.request().url()).searchParams.get("page") || 0), size: 20, totalElements: supportCases.length, totalPages: 1 }
+      } });
+      if (pathname.startsWith("/api/v1/complaints/") && pathname.endsWith("/workflow")) {
+        const body = route.request().postDataJSON();
+        supportCases[0].status = body.action === "resolve" ? "resolved" : "in_progress";
+        supportCases[0].messages.push({ senderType: "staff", senderName: "Staff Example", senderRole: "Chairperson", visibility: body.action === "internal_note" ? "internal" : "member_visible", message: body.message });
+        return route.fulfill({ json: { data: supportCases[0] } });
+      }
       if (pathname.endsWith("/member-dues-policy")) return route.fulfill({ json: { data: duesRates } });
       if (pathname.endsWith("/member-dues-overview")) return route.fulfill({ json: { data: [
         { fullName: "Paid Example", membershipNo: "EX-PAID", status: "paid", amount: 15000 },
@@ -1670,7 +1690,7 @@ try {
       }
       const loan = { id: "member-development-loan", applicationNo: "LN-MEMBE00001", product: "Development Loan", amount: 150000, balance: 0, disbursedAt: "2026-11-17", status: "paid" };
       const payload = pathname.endsWith("/me")
-        ? { member, user: { id: staffId, fullName: "Staff Example" }, tenant: { id: "fixture", name: "Example SACCO" }, roleNames: [staffRole], permissionIds: kind === "staff" ? ["members:view", ...(staffLoanAccess ? ["loans:view"] : []), ...(staffTransactionViewAccess ? ["transactions:view"] : []), ...(staffAccountingViewAccess ? ["accounting:view"] : []), ...(staffAccountingPostAccess ? ["accounting:post"] : []), "governance:view", "governance:manage", "notifications:sms-manage", ...(staffRole === "Secretary" ? ["members:create", "members:approve"] : []), ...(staffRole === "Chairperson" ? ["sacco-profile:manage", "users:view", "users:create", "roles:view", "roles:create"] : []), ...(staffRole === "Treasurer" ? [...(staffTransactionCreateAccess ? ["transactions:create"] : []), "transactions:approve", "loans:create"] : [])] : [], balances: {} }
+        ? { member, user: { id: staffId, fullName: "Staff Example" }, tenant: { id: "fixture", name: "Example SACCO" }, roleNames: [staffRole], permissionIds: kind === "staff" ? ["members:view", ...(staffLoanAccess ? ["loans:view"] : []), ...(staffTransactionViewAccess ? ["transactions:view"] : []), ...(staffAccountingViewAccess ? ["accounting:view"] : []), ...(staffAccountingPostAccess ? ["accounting:post"] : []), "governance:view", "governance:manage", "notifications:sms-manage", ...(staffRole === "Secretary" ? ["members:create", "members:approve"] : []), ...(staffRole === "Chairperson" ? ["sacco-profile:manage", "complaints:view", "complaints:manage", "complaints:route", "users:view", "users:create", "roles:view", "roles:create"] : []), ...(staffRole === "Treasurer" ? [...(staffTransactionCreateAccess ? ["transactions:create"] : []), "transactions:approve", "loans:create"] : [])] : [], balances: {} }
         : pathname.endsWith("/mobile-dashboard") ? { loans: [{ ...loan, balance: 45000 },
           { id: "active-loan", product: "Emergency Loan", amount: 30000, balance: 12000, status: "active" }],
           balances: { savings: 1230000, shares: 130000, welfare: 40000, availableSavings: 1220000, savingsHold: 10000 } }
@@ -2605,6 +2625,27 @@ try {
       assert.equal(await page.getByRole("button", { name: "Registers", exact: true }).isVisible(), ["Treasurer", "Chairperson"].includes(role));
       assert.equal(await page.getByRole("button", { name: "Accounting", exact: true }).isVisible(), ["Treasurer", "Chairperson"].includes(role));
       if (role === "Chairperson") {
+        assert.equal(await page.getByRole("button", { name: "Branches", exact: true }).isVisible(), true);
+        await page.getByRole("button", { name: "Branches", exact: true }).click();
+        await page.getByRole("heading", { name: "SACCO branches" }).waitFor();
+        await page.locator("#branchCreateForm").getByLabel("Branch code").fill("NORTH");
+        await page.locator("#branchCreateForm").getByLabel("Branch name").fill("Northern Branch");
+        await page.locator("#branchCreateForm").getByLabel("Address").fill("Gulu");
+        await page.getByRole("button", { name: "Create branch" }).click();
+        await page.getByText("Branch created.", { exact: true }).waitFor();
+        await page.getByText("Northern Branch", { exact: true }).waitFor();
+
+        assert.equal(await page.getByRole("button", { name: "Member support", exact: true }).isVisible(), true);
+        await page.getByRole("button", { name: "Member support", exact: true }).click();
+        await page.getByRole("heading", { name: "Member support" }).waitFor();
+        await page.getByText("Sample Member", { exact: true }).waitFor();
+        await page.getByRole("button", { name: "Open", exact: true }).click();
+        await page.getByText("Please check my payment.", { exact: true }).waitFor();
+        await page.getByLabel("Action").selectOption("resolve");
+        await page.getByLabel("Reply or note").fill("Payment confirmed and case resolved.");
+        await page.getByRole("button", { name: "Submit update" }).click();
+        await page.getByRole("cell", { name: "Resolved", exact: true }).waitFor();
+
         await page.getByRole("button", { name: "Accounting", exact: true }).click();
         await page.getByRole("heading", { name: "Recent expenses" }).waitFor();
         assert.equal(await page.getByRole("button", { name: "Record expense", exact: true }).count(), 0);

@@ -113,6 +113,8 @@ public interface MemberRepository extends JpaRepository<Member, String> {
     List<MemberNameView> findNamesByTenantAndBranches(@Param("tenantId") String tenantId,
             @Param("branches") List<String> branches, @Param("activeOnly") boolean activeOnly);
     List<Member> findByTenantIdAndBranchIdInOrderByMembershipNoAsc(String tenantId, List<String> branchIds);
+    @Query("SELECT m.id FROM Member m WHERE m.tenantId = :tenantId AND m.branchId IN :branchIds")
+    List<String> findIdsByTenantIdAndBranchIdIn(@Param("tenantId") String tenantId, @Param("branchIds") List<String> branchIds);
     Page<Member> findByTenantId(String tenantId, Pageable pageable);
     Page<Member> findByTenantIdAndBranchIdIn(String tenantId, List<String> branchIds, Pageable pageable);
 
