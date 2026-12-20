@@ -135,7 +135,7 @@ try {
     if (pathname.endsWith("/auth/login")) {
       const login = route.request().postDataJSON();
       assert.equal(login.platform, "web");
-      assert.match(login.deviceLabel, /Chrome on Windows|Chrome on device/);
+      assert.match(login.deviceLabel, /^Chrome on (Windows|macOS|Linux|Android|iOS|device)$/);
       if (login.saccoCode === "TEST") {
         return route.fulfill({ json: { data: { passwordChangeRequired: true, verificationChannel: "email" } } });
       }
