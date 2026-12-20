@@ -497,6 +497,62 @@ body.member-workspace .inbox-filters button[aria-pressed="true"] { background: #
 .cash-controls { margin-top: 16px; }
 .bulk-members { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px; margin-top: 20px; }
 .bulk-members section { border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+.withdrawal-report-card { display: grid; gap: 22px; padding: clamp(16px, 2.6vw, 30px); overflow: hidden; }
+.withdrawal-report-card > * { min-width: 0; }
+.withdrawal-report-heading { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px 24px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
+.withdrawal-report-heading > div:first-child { min-width: 0; flex: 1 1 360px; }
+.withdrawal-report-heading h2 { margin: 5px 0 6px; font-size: clamp(23px, 3vw, 34px); letter-spacing: -.035em; }
+.withdrawal-report-heading p { margin: 0; }
+.withdrawal-report-actions { display: flex; flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; gap: 9px; margin: 0; }
+.withdrawal-summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.withdrawal-summary-grid article { min-width: 0; padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--canvas); }
+.withdrawal-summary-grid span, .withdrawal-summary-grid small { display: block; }
+.withdrawal-summary-grid span { color: var(--muted); font-size: .78rem; font-weight: 750; }
+.withdrawal-summary-grid strong { display: block; margin: 10px 0 5px; color: var(--text); font-size: clamp(1.1rem, 2vw, 1.55rem); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.withdrawal-summary-grid small { color: var(--muted); line-height: 1.35; }
+.withdrawal-summary-grid .withdrawal-summary-emphasis { background: var(--blue-soft); }
+.withdrawal-report-controls { display: grid; grid-template-columns: minmax(190px, 1fr) minmax(240px, 1.35fr) minmax(260px, 2fr); gap: 14px; align-items: start; margin: 0; padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--canvas); }
+.withdrawal-report-controls label { min-width: 0; }
+.withdrawal-report-controls label small { display: block; margin-top: 5px; color: var(--muted); }
+.withdrawal-report-controls select[multiple] { min-height: 90px; }
+.withdrawal-report-controls > p { margin: 25px 0 0; color: var(--muted); line-height: 1.45; }
+.withdrawal-report-meta { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 5px 20px; margin-bottom: 10px; color: var(--muted); }
+.withdrawal-report-meta p { margin: 0; color: var(--text); }
+.withdrawal-report-table-wrap { width: 100%; min-width: 0; max-width: 100%; max-height: min(68vh, 680px); overflow: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.withdrawal-report-table-wrap:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+.withdrawal-report-table { min-width: 840px; font-variant-numeric: tabular-nums; }
+.withdrawal-report-table :is(th, td) { padding: 12px 11px; }
+.withdrawal-report-table thead th { position: sticky; top: 0; z-index: 3; background: #173e34; color: white; vertical-align: bottom; white-space: normal; }
+.withdrawal-report-table :is(th, td):first-child { position: sticky; left: 0; z-index: 2; min-width: 190px; background: var(--surface); }
+.withdrawal-report-table thead th:first-child { z-index: 4; background: #173e34; }
+.withdrawal-report-table tbody tr:nth-child(even) > * { background: var(--canvas); }
+.withdrawal-report-table tbody tr:hover > * { background: var(--blue-soft); }
+.withdrawal-report-table .withdrawal-money { min-width: 132px; text-align: right; }
+.withdrawal-report-table thead .withdrawal-money { text-align: right; }
+.withdrawal-report-table .withdrawal-member strong, .withdrawal-report-table .withdrawal-member small { display: block; white-space: normal; }
+.withdrawal-report-table .withdrawal-member small { margin-top: 4px; color: var(--muted); font-weight: 600; }
+.withdrawal-report-table tfoot > tr > * { position: sticky; bottom: 0; z-index: 3; border-top: 2px solid var(--line); border-bottom: 0; background: var(--blue-soft); color: var(--text); font-weight: 800; }
+.withdrawal-report-table tfoot > tr > :first-child { z-index: 4; background: var(--blue-soft); }
+.withdrawal-report-table .pill { display: inline-block; }
+.withdrawal-submission { margin: 0; padding: 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--canvas); }
+.withdrawal-submission h3 { margin: 0 0 12px; }
+.withdrawal-submission .form-stack { max-width: 720px; }
+@media (max-width: 980px) {
+  .withdrawal-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .withdrawal-report-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .withdrawal-report-controls > p { grid-column: 1 / -1; margin-top: 0; }
+}
+@media (max-width: 620px) {
+  .withdrawal-report-card { gap: 16px; padding: 14px; }
+  .withdrawal-report-heading { gap: 12px; padding-bottom: 14px; }
+  .withdrawal-report-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  .withdrawal-report-actions .button { width: 100%; }
+  .withdrawal-report-actions .button:first-child:nth-last-child(3) { grid-column: 1 / -1; }
+  .withdrawal-summary-grid, .withdrawal-report-controls { grid-template-columns: minmax(0, 1fr); }
+  .withdrawal-report-controls > p { grid-column: auto; }
+  .withdrawal-summary-grid article { padding: 13px; }
+  .withdrawal-report-table-wrap { max-height: 62vh; }
+}
 .meeting-card { align-self: start; }
 .meeting-card summary { min-height: 44px; cursor: pointer; }
 .meeting-card summary span { display: block; margin-top: 4px; }
@@ -970,17 +1026,26 @@ body.member-workspace .purchase-dialog :is(label > span, input, select) { color:
   .annual-allocation-row button { justify-self: start; }
 }
 .member-overview-cards .metric-card strong { font-size: clamp(17px, 2.3vw, 27px); }
-.finance-print { margin: 0; min-width: 0; background: #fff; color: #142820; font: 10pt/1.4 system-ui, sans-serif; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-.finance-print header { border-bottom: 2px solid #17664f; padding-bottom: 3mm; margin-bottom: 4mm; }
-.finance-print header p { margin: 0; color: #17664f; font-weight: 700; }
-.finance-print h1 { margin: 1mm 0 0; font-size: 23pt; }
-.finance-print dl { display: grid; grid-template-columns: minmax(35mm, max-content) 1fr; gap: 1mm 4mm; padding: 3mm; background: #edf5f0; break-inside: avoid; }
-.finance-print dd { margin: 0; font-variant-numeric: tabular-nums; }
-.finance-print table { width: 100%; border-collapse: collapse; font-size: 8.5pt; }
+.finance-print { margin: 0; min-width: 0; background: #fff; color: #142820; font: 9.5pt/1.35 system-ui, sans-serif; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+.finance-print header { display: flex; align-items: flex-end; justify-content: space-between; gap: 8mm; border-bottom: 2px solid #17664f; padding-bottom: 3mm; margin-bottom: 4mm; }
+.finance-print header > p { flex: 0 0 auto; margin: 0; color: #17664f; font-weight: 800; }
+.finance-print header > div { flex: 1 1 auto; text-align: right; }
+.finance-print h1 { margin: 0; font-size: 21pt; line-height: 1.1; }
+.finance-print header span { display: block; margin-top: 1.5mm; color: #49655a; font-size: 8.5pt; }
+.finance-print-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2mm; margin: 0 0 4mm; padding: 0; break-inside: avoid; }
+.finance-print-summary > div { min-width: 0; padding: 2.4mm; border: 1px solid #d5e3db; border-radius: 2mm; background: #edf5f0; }
+.finance-print-summary dt { color: #49655a; font-size: 7.4pt; font-weight: 700; }
+.finance-print-summary dd { margin: 1mm 0 0; font-size: 9.2pt; font-weight: 750; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.finance-print table { width: 100%; border-collapse: collapse; font-size: 8.2pt; }
 .finance-print thead { display: table-header-group; }
 .finance-print :is(th, td) { padding: 1.8mm; border-bottom: 1px solid #d5e3db; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 .finance-print th { background: #164e3b; color: white; }
 .finance-print tbody tr:nth-child(even) { background: #f3f8f5; }
 .finance-print tr { break-inside: avoid; }
+.finance-print .finance-number { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.finance-print-footer { margin-top: 4mm; border-top: 1px solid #d5e3db; padding-top: 2mm; color: #60776d; font-size: 7.5pt; text-align: right; }
+.finance-print-wide table { font-size: 7.2pt; }
 @page treasury-report { size: A4 landscape; margin: 13mm; }
 .finance-print { page: treasury-report; }
+@page treasury-report-wide { size: A3 landscape; margin: 12mm; }
+.finance-print-wide { page: treasury-report-wide; }

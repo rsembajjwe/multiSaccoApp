@@ -3190,43 +3190,175 @@
       const rows = await api(`${endpoint}/preview`);
       if (!isCurrent()) return;
       const eligible = rows.filter((row) => Number(row.maximumWithdrawal) > 0);
+      const reportGeneratedAt = new Date();
+      const reportGeneratedLabel = new Intl.DateTimeFormat("en-UG", {
+        dateStyle: "medium", timeStyle: "short", timeZone: "Africa/Kampala"
+      }).format(reportGeneratedAt);
+      const reportDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Kampala" }).format(reportGeneratedAt);
+      const context = identityDetails().context;
+      const reportTitle = `${context} withdrawal balance report`;
+      const rounded = (value) => Math.round(number(value) * 100) / 100;
+      const sum = (field) => rows.reduce((total, row) => total + Math.round(number(row[field]) * 100), 0) / 100;
       const totals = ["maximumWithdrawal", "fee", "totalDebit"].map((field) =>
         eligible.reduce((sum, row) => sum + Math.round(Number(row[field]) * 100), 0) / 100);
-      content.innerHTML = `<article class="content-card cash-report">
-        <h2>${escapeHtml(identityDetails().context)} withdrawal balance report</h2>
-        ${eligible.length ? '<div class="action-row cash-controls"><button id="singleWithdrawal" class="button ghost" type="button">Single withdrawal</button></div>' : ""}
-        <label class="cash-date cash-controls"><span>Report detail</span><select id="bulkReportDetail"><option value="totals">Savings, shares and welfare totals</option><option value="products">All products</option><option value="selected">Selected products</option></select></label>
-        <label id="bulkProductField" class="cash-date cash-controls" hidden><span>Products to include</span><select id="bulkProducts" multiple></select></label>
-        <div id="bulkReport"></div>
-        <div class="action-row cash-controls"><button id="bulkPrint" class="button ghost" type="button">Print or save PDF</button></div>
-        ${eligible.length ? `<form id="bulkWithdrawalForm" class="form-stack cash-controls">
-          <p>Submission includes every eligible member in the preview. The report options only change which balances are printed.</p>
-          <label><span>Signed authorization register reference</span><input name="authorizationReference" maxlength="128" required></label>
-          <label><span>Payment channel</span><select name="channel"><option value="cash">Cash</option><option value="bank">Bank</option></select></label>
-          <button class="button primary" type="submit">Submit ${eligible.length} withdrawals</button>
-        </form>` : '<p>No members have a positive available payout.</p>'}
-        <p id="bulkResult" role="status" class="message" hidden></p></article>`;
+      const fundTotals = {
+        savings: sum("savingsBalance"), shares: sum("sharesBalance"), welfare: sum("welfareBalance")
+      };
+      fundTotals.combined = fundTotals.savings + fundTotals.shares + fundTotals.welfare;
       const products = new Map();
-      for (const row of rows) for (const product of row.products ?? []) products.set(product.code, product.name);
-      const productSelect = byId("bulkProducts");
-      for (const [code, name] of products) productSelect.add(new Option(name, code));
-      function updateReport() {
-        const mode = byId("bulkReportDetail").value;
-        byId("bulkProductField").hidden = mode !== "selected";
-        const chosen = new Set([...productSelect.selectedOptions].map((option) => option.value));
-        const cell = (name, value) => `<div class="detail-row"><dt>${escapeHtml(name)}</dt><dd>${money.format(value)}</dd></div>`;
-        byId("bulkReport").innerHTML = `<p>${rows.length} members · ${eligible.length} eligible for payout</p>
-          <dl class="detail-list loan-details">${cell("Total payout", totals[0])}${cell("Total fees", totals[1])}${cell("Total debit", totals[2])}</dl>
-          <div class="bulk-members">${rows.map((row) => `<section><h3>${escapeHtml(row.memberName)} · ${escapeHtml(row.membershipNo)}</h3>
-            <dl class="detail-list loan-details">${mode === "totals"
-              ? cell("Savings", row.savingsBalance) + cell("Shares", row.sharesBalance) + cell("Welfare", row.welfareBalance)
-              : (row.products ?? []).filter((product) => mode === "products" || chosen.has(product.code)).map((product) => cell(product.name, product.amount)).join("")}
-              ${cell("Maximum payout", row.maximumWithdrawal)}${cell("Fee", row.fee)}${cell("Total debit", row.totalDebit)}</dl></section>`).join("")}</div>`;
+      for (const row of rows) {
+        for (const product of row.products ?? []) {
+          if (!products.has(product.code)) products.set(product.code, { code: product.code, name: product.name });
+        }
       }
+      const productList = [...products.values()];
+      content.innerHTML = `<article class="content-card withdrawal-report-card cash-report">
+        <header class="withdrawal-report-heading">
+          <div><span class="eyebrow">Treasury report</span><h2>${escapeHtml(reportTitle)}</h2>
+            <p id="withdrawalReportTimestamp" class="muted">Balances as at ${escapeHtml(reportGeneratedLabel)}</p></div>
+          <div class="withdrawal-report-actions cash-controls">
+            ${eligible.length ? '<button id="singleWithdrawal" class="button ghost" type="button">Single withdrawal</button>' : ""}
+            <button id="bulkPdf" class="button ghost" type="button">Save PDF</button>
+            <button id="bulkExcel" class="button ghost" type="button">Download Excel</button>
+          </div>
+        </header>
+        <section class="withdrawal-summary-grid" aria-label="Withdrawal report summary">
+          <article><span>Members</span><strong>${integer.format(rows.length)}</strong><small>${integer.format(eligible.length)} eligible for payout</small></article>
+          <article><span>Total savings</span><strong>${escapeHtml(money.format(fundTotals.savings))}</strong><small>Before pending payouts and fees</small></article>
+          <article><span>Maximum payout</span><strong>${escapeHtml(money.format(totals[0]))}</strong><small>Across eligible members</small></article>
+          <article class="withdrawal-summary-emphasis"><span>Total debit</span><strong>${escapeHtml(money.format(totals[2]))}</strong><small>${escapeHtml(money.format(totals[1]))} in withdrawal fees</small></article>
+        </section>
+        <section class="withdrawal-report-controls cash-controls" aria-label="Withdrawal report options">
+          <label><span>Report detail</span><select id="bulkReportDetail">
+            <option value="totals">Fund totals</option><option value="products">By product</option>
+            <option value="selected">Selected products</option><option value="preview">Withdrawal preview</option>
+          </select></label>
+          <label id="bulkProductField" hidden><span>Products to include</span><select id="bulkProducts" multiple size="${Math.min(Math.max(productList.length, 2), 6)}"></select>
+            <small>Use Ctrl or Command to select more than one product.</small></label>
+          <p>Report choices change only the PDF, Excel and table detail. Bulk submission always uses every eligible member shown in the current preview.</p>
+        </section>
+        <p id="bulkExportResult" role="status" class="message" hidden></p>
+        <div id="bulkReport"></div>
+        ${eligible.length ? `<section class="withdrawal-submission cash-controls"><h3>Submit bulk withdrawals</h3>
+          <form id="bulkWithdrawalForm" class="form-stack">
+            <p>Confirm that the signed register covers every eligible member and the reviewed payout amount.</p>
+            <label><span>Signed authorization register reference</span><input name="authorizationReference" maxlength="128" required></label>
+            <label><span>Payment channel</span><select name="channel"><option value="cash">Cash</option><option value="bank">Bank</option></select></label>
+            <button class="button primary" type="submit">Submit ${eligible.length} withdrawals</button>
+          </form></section>` : '<p class="empty-state">No members have a positive available payout.</p>'}
+        <p id="bulkResult" role="status" class="message" hidden></p></article>`;
+      const productSelect = byId("bulkProducts");
+      for (const product of productList) productSelect.add(new Option(product.name, product.code));
+      const productBalances = new Map(rows.map((row) => [row.memberId,
+        new Map((row.products ?? []).map((product) => [product.code, rounded(product.amount)]))]));
+
+      function reportModel() {
+        const mode = byId("bulkReportDetail").value;
+        const chosen = new Set([...productSelect.selectedOptions].map((option) => option.value));
+        let valueColumns;
+        if (mode === "totals") {
+          valueColumns = [
+            { label: "Savings", value: (row) => rounded(row.savingsBalance) },
+            { label: "Shares", value: (row) => rounded(row.sharesBalance) },
+            { label: "Welfare", value: (row) => rounded(row.welfareBalance) },
+            { label: "Total funds", value: (row) => rounded(row.savingsBalance) + rounded(row.sharesBalance) + rounded(row.welfareBalance) },
+          ];
+        } else if (mode === "preview") {
+          valueColumns = [{ label: "Savings", value: (row) => rounded(row.savingsBalance) }];
+        } else {
+          const included = productList.filter((product) => mode === "products" || chosen.has(product.code));
+          valueColumns = included.map((product) => ({
+            label: product.name, value: (row) => productBalances.get(row.memberId)?.get(product.code) ?? 0
+          }));
+          valueColumns.push({
+            label: mode === "selected" ? "Selected product total" : "Product total",
+            value: (row) => included.reduce((total, product) => total + (productBalances.get(row.memberId)?.get(product.code) ?? 0), 0)
+          });
+        }
+        valueColumns.push(
+          { label: "Maximum payout", value: (row) => rounded(row.maximumWithdrawal) },
+          { label: "Fee", value: (row) => rounded(row.fee) },
+          { label: "Total debit", value: (row) => rounded(row.totalDebit) },
+        );
+        const reportRows = rows.map((row) => ({
+          row, values: valueColumns.map((column) => column.value(row)), eligible: rounded(row.maximumWithdrawal) > 0
+        }));
+        return {
+          mode, chosen, valueColumns, reportRows,
+          totals: valueColumns.map((_, index) => reportRows.reduce((total, row) => total + Math.round(row.values[index] * 100), 0) / 100),
+          detailLabel: { totals: "Fund totals", products: "By product", selected: "Selected products", preview: "Withdrawal preview" }[mode]
+        };
+      }
+
+      function updateReport() {
+        const model = reportModel();
+        byId("bulkProductField").hidden = model.mode !== "selected";
+        const selectedProductsMissing = model.mode === "selected" && model.chosen.size === 0;
+        byId("bulkPdf").disabled = !rows.length || selectedProductsMissing;
+        byId("bulkExcel").disabled = !rows.length || selectedProductsMissing;
+        if (selectedProductsMissing) {
+          byId("bulkReport").innerHTML = '<p class="empty-state">Select at least one product to build this report.</p>';
+          return;
+        }
+        const headings = model.valueColumns.map((column) => `<th scope="col" class="withdrawal-money">${escapeHtml(column.label)}</th>`).join("");
+        const body = model.reportRows.map(({ row, values, eligible: canWithdraw }) => `<tr>
+          <th scope="row" class="withdrawal-member"><strong>${escapeHtml(row.memberName)}</strong><small>${escapeHtml(row.membershipNo)}</small></th>
+          ${values.map((value, index) => `<td class="withdrawal-money" data-label="${escapeHtml(model.valueColumns[index].label)}">${escapeHtml(money.format(value))}</td>`).join("")}
+          <td data-label="Eligibility"><span class="pill ${canWithdraw ? "active" : ""}">${canWithdraw ? "Eligible" : "Not eligible"}</span></td></tr>`).join("");
+        const foot = `<tr><th scope="row">Report total</th>${model.totals.map((value) => `<td class="withdrawal-money">${escapeHtml(money.format(value))}</td>`).join("")}<td></td></tr>`;
+        byId("bulkReport").innerHTML = `<div class="withdrawal-report-meta">
+          <p><strong>${integer.format(rows.length)}</strong> members shown. <strong>${integer.format(eligible.length)}</strong> eligible for payout.</p>
+          <span>${escapeHtml(model.detailLabel)}. Balances as at ${escapeHtml(reportGeneratedLabel)}.</span></div>
+          <div class="table-wrap withdrawal-report-table-wrap" role="region" aria-label="${escapeHtml(model.detailLabel)} withdrawal balances" tabindex="0">
+            <table class="withdrawal-report-table" style="min-width:${Math.max(840, 330 + (model.valueColumns.length * 145))}px">
+              <thead><tr><th scope="col">Member</th>${headings}<th scope="col">Eligibility</th></tr></thead>
+              <tbody>${body}</tbody><tfoot>${foot}</tfoot></table></div>`;
+      }
+
+      function exportReport(format) {
+        const model = reportModel();
+        const result = byId("bulkExportResult");
+        if (model.mode === "selected" && model.chosen.size === 0) {
+          showMessage(result, "Select at least one product before exporting this report.", "error");
+          return;
+        }
+        const buttons = [byId("bulkPdf"), byId("bulkExcel")];
+        buttons.forEach((button) => { button.disabled = true; });
+        try {
+          const columns = ["Membership number", "Member name",
+            ...model.valueColumns.map((column) => `${column.label} (UGX)`), "Eligibility"];
+          const exportRows = model.reportRows.map(({ row, values, eligible: canWithdraw }) =>
+            [row.membershipNo, row.memberName, ...values, canWithdraw ? "Eligible" : "Not eligible"]);
+          financeReport(format, reportTitle, [
+            ["SACCO", context], ["Balances as at", reportGeneratedLabel], ["Report detail", model.detailLabel],
+            ["Members", rows.length], ["Eligible members", eligible.length],
+            ["Total savings (UGX)", fundTotals.savings], ["Total shares (UGX)", fundTotals.shares],
+            ["Total welfare (UGX)", fundTotals.welfare], ["Combined member funds (UGX)", fundTotals.combined],
+            ["Maximum payout (UGX)", totals[0]], ["Withdrawal fees (UGX)", totals[1]], ["Total debit (UGX)", totals[2]],
+          ], columns, exportRows, {
+            filename: `withdrawal-balance-report-${reportDate}`,
+            sheetName: "Withdrawal balances",
+            moneyColumns: model.valueColumns.map((_, index) => index + 2),
+            wide: columns.length > 8,
+            summaryPairsPerRow: 4,
+            subtitle: `${model.detailLabel}. ${rows.length} members, ${eligible.length} eligible.`,
+          });
+          showMessage(result, format === "pdf"
+            ? "The PDF print view is ready. Choose Save as PDF in the print dialog."
+            : "Withdrawal balance Excel download started.", "success");
+        } catch (error) {
+          showMessage(result, error.message || "The report could not be exported.", "error");
+        } finally {
+          buttons.forEach((button) => { button.disabled = false; });
+          updateReport();
+        }
+      }
+
       updateReport();
       byId("bulkReportDetail").addEventListener("change", updateReport);
       productSelect.addEventListener("change", updateReport);
-      byId("bulkPrint").addEventListener("click", () => window.print());
+      byId("bulkPdf").addEventListener("click", () => exportReport("pdf"));
+      byId("bulkExcel").addEventListener("click", () => exportReport("xlsx"));
       byId("singleWithdrawal")?.addEventListener("click", () => {
         showAccountDialog("Single withdrawal", `
           <label><span>Member and maximum payout</span><select name="memberId" required><option value="">Select a member</option>
@@ -4050,18 +4182,26 @@
     });
   }
 
-  function financeReport(format, title, summary, columns, rows) {
-    const name = title.toLowerCase().replaceAll(" ", "-");
+  function financeReport(format, title, summary, columns, rows, options = {}) {
+    const name = options.filename || title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const moneyColumns = new Set(options.moneyColumns
+      ?? columns.flatMap((column, index) => /\(UGX\)/i.test(column) ? [index] : []));
     if (format === "pdf") {
       const frame = document.createElement("iframe");
       frame.title = title;
       frame.style.cssText = "position:fixed;width:0;height:0;border:0";
-      const line = (cells, tag) => `<tr>${cells.map((cell) => `<${tag}>${escapeHtml(cell)}</${tag}>`).join("")}</tr>`;
+      const displayCell = (cell, index) => moneyColumns.has(index) && typeof cell === "number"
+        ? money.format(cell) : cell;
+      const summaryValue = (key, value) => typeof value === "number"
+        ? (/\(UGX\)/i.test(key) ? money.format(value) : integer.format(value)) : value;
+      const line = (cells, tag) => `<tr>${cells.map((cell, index) => `<${tag}${moneyColumns.has(index) ? ' class="finance-number"' : ""}>${escapeHtml(displayCell(cell, index))}</${tag}>`).join("")}</tr>`;
       frame.srcdoc = `<!doctype html><html lang="en"><meta charset="utf-8"><title>${escapeHtml(title)}</title>
-        <link rel="stylesheet" href="/portal/portal.css?v=20261207-10">
-        <body class="finance-print"><header><p>Tereka Online · Treasury</p><h1>${escapeHtml(title)}</h1></header>
-        <dl>${summary.map(([key, value]) => `<dt><strong>${escapeHtml(key)}</strong></dt><dd>${escapeHtml(value)}</dd>`).join("")}</dl>
-        <table><thead>${line(columns, "th")}</thead><tbody>${rows.map((row) => line(row, "td")).join("")}</tbody></table></body></html>`;
+        <link rel="stylesheet" href="/portal/portal.css?v=20261220-withdrawal-report">
+        <body class="finance-print${options.wide ? " finance-print-wide" : ""}"><header><p>Tereka Online - Treasury</p>
+          <div><h1>${escapeHtml(title)}</h1>${options.subtitle ? `<span>${escapeHtml(options.subtitle)}</span>` : ""}</div></header>
+        <dl class="finance-print-summary">${summary.map(([key, value]) => `<div><dt>${escapeHtml(key)}</dt><dd>${escapeHtml(summaryValue(key, value))}</dd></div>`).join("")}</dl>
+        <table><thead>${line(columns, "th")}</thead><tbody>${rows.map((row) => line(row, "td")).join("")}</tbody></table>
+        <footer class="finance-print-footer">Generated securely from the SACCO portal.</footer></body></html>`;
       frame.addEventListener("load", () => {
         frame.contentWindow.addEventListener("afterprint", () => frame.remove(), { once: true });
         frame.contentWindow.focus();
@@ -4070,47 +4210,105 @@
       document.body.append(frame);
       return;
     }
-    const workbook = financeWorkbook(title, summary, columns, rows);
+    const workbook = financeWorkbook(title, summary, columns, rows, options);
     const link = document.createElement("a");
     link.href = URL.createObjectURL(workbook);
     link.download = `${name}.xlsx`;
+    document.body.append(link);
     link.click();
+    link.remove();
     setTimeout(() => URL.revokeObjectURL(link.href), 10000);
   }
 
-  function financeWorkbook(title, summary, columns, rows) {
+  function financeWorkbook(title, summary, columns, rows, options = {}) {
     const workbookType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     const sheetNs = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     const relNs = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     const rels = (type, target) => `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${relNs}/${type}" Target="${target}"/></Relationships>`;
     const xml = (value) => escapeHtml(String(value ?? "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ""));
-    const headerRow = summary.length + 3;
-    const lastColumn = String.fromCharCode(64 + columns.length);
-    const sheetRows = [[title], ...summary, [], columns, ...rows].map((row, index) => {
-      const style = index === 0 || index === headerRow - 1 ? 1 : 0;
-      return `<row${style ? ' ht="25" customHeight="1"' : ""}>${row.map((cell) => typeof cell === "number" && Number.isFinite(cell)
-        ? `<c s="2"><v>${cell}</v></c>` : `<c s="${style}" t="inlineStr"><is><t xml:space="preserve">${xml(cell)}</t></is></c>`).join("")}</row>`;
+    const columnName = (position) => {
+      let value = position;
+      let name = "";
+      while (value > 0) {
+        value -= 1;
+        name = String.fromCharCode(65 + (value % 26)) + name;
+        value = Math.floor(value / 26);
+      }
+      return name;
+    };
+    const sheetName = String(options.sheetName || "Report").replace(/[\\/?*\[\]:]/g, " ").trim().slice(0, 31) || "Report";
+    const sheetReference = `'${sheetName.replaceAll("'", "''")}'`;
+    const pairCapacity = Math.max(1, Math.floor(Math.max(columns.length, 2) / 2));
+    const summaryPairs = Math.max(1, Math.min(Number(options.summaryPairsPerRow) || 2, pairCapacity));
+    const summaryRows = [];
+    for (let index = 0; index < summary.length; index += summaryPairs) {
+      summaryRows.push(summary.slice(index, index + summaryPairs).flatMap(([key, value]) => [key, value ?? ""]));
+    }
+    const headerRow = summaryRows.length + 3;
+    const lastRow = headerRow + rows.length;
+    const lastColumn = columnName(Math.max(columns.length, 1));
+    const sheetRows = [
+      { type: "title", cells: [title] },
+      ...summaryRows.map((cells) => ({ type: "summary", cells })),
+      { type: "blank", cells: [] },
+      { type: "header", cells: columns },
+      ...rows.map((cells, index) => ({ type: index % 2 ? "alternate" : "body", cells })),
+    ].map(({ type, cells }, rowOffset) => {
+      const rowNumber = rowOffset + 1;
+      const height = type === "title" ? 32 : type === "header" ? 28 : type === "blank" ? 8 : 20;
+      const cellXml = cells.map((cell, columnOffset) => {
+        const reference = `${columnName(columnOffset + 1)}${rowNumber}`;
+        const numeric = typeof cell === "number" && Number.isFinite(cell);
+        let style = 0;
+        if (type === "title") style = 1;
+        else if (type === "header") style = 2;
+        else if (type === "summary") style = columnOffset % 2 === 0 ? 3 : (numeric ? 5 : 4);
+        else if (type === "body") style = numeric ? 7 : 6;
+        else if (type === "alternate") style = numeric ? 9 : 8;
+        return numeric ? `<c r="${reference}" s="${style}"><v>${cell}</v></c>`
+          : `<c r="${reference}" s="${style}" t="inlineStr"><is><t xml:space="preserve">${xml(cell)}</t></is></c>`;
+      }).join("");
+      return `<row r="${rowNumber}" ht="${height}" customHeight="1">${cellXml}</row>`;
     }).join("");
+    const widths = columns.map((column, index) => {
+      const label = String(column || "");
+      const width = /description|exception/i.test(label) ? 44
+        : /member name/i.test(label) ? 30
+        : /membership|reference/i.test(label) ? 19
+        : /eligibility|status|channel|direction/i.test(label) ? 16
+        : /\(UGX\)|balance|payout|fee|debit|fund|amount/i.test(label) ? 18 : 22;
+      return `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`;
+    }).join("");
+    const autoFilter = rows.length ? `<autoFilter ref="A${headerRow}:${lastColumn}${lastRow}"/>` : "";
     const files = {
       "[Content_Types].xml": `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${workbookType}.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`,
       "_rels/.rels": rels("officeDocument", "xl/workbook.xml"),
-      "xl/workbook.xml": `<workbook xmlns="${sheetNs}" xmlns:r="${relNs}"><sheets><sheet name="Report" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlnm.Print_Titles" localSheetId="0">Report!$${headerRow}:$${headerRow}</definedName></definedNames></workbook>`,
+      "xl/workbook.xml": `<workbook xmlns="${sheetNs}" xmlns:r="${relNs}"><bookViews><workbookView activeTab="0"/></bookViews><sheets><sheet name="${xml(sheetName)}" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlnm.Print_Titles" localSheetId="0">${sheetReference}!$${headerRow}:$${headerRow}</definedName></definedNames><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`,
       "xl/_rels/workbook.xml.rels": rels("worksheet", "worksheets/sheet1.xml").replace("</Relationships>", `<Relationship Id="rId2" Type="${relNs}/styles" Target="styles.xml"/></Relationships>`),
       "xl/styles.xml": `<styleSheet xmlns="${sheetNs}">
-        <fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts>
-        <fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF164E3B"/><bgColor indexed="64"/></patternFill></fill></fills>
-        <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+        <numFmts count="1"><numFmt numFmtId="164" formatCode="_(* #,##0_);_(* (#,##0);_(* &quot;-&quot;_);_(@_)"/></numFmts>
+        <fonts count="4"><font><sz val="10"/><name val="Helvetica Neue"/></font><font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Helvetica Neue"/></font><font><b/><sz val="16"/><color rgb="FF164E3B"/><name val="Helvetica Neue"/></font><font><b/><sz val="10"/><color rgb="FF164E3B"/><name val="Helvetica Neue"/></font></fonts>
+        <fills count="5"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF164E3B"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE8F2ED"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF5F8F6"/><bgColor indexed="64"/></patternFill></fill></fills>
+        <borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top/><bottom style="thin"><color rgb="FFD5E3DB"/></bottom><diagonal/></border></borders>
         <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-        <cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
-        <xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
-        <xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>
+        <cellXfs count="10"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+        <xf numFmtId="0" fontId="2" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1"><alignment vertical="center"/></xf>
+        <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+        <xf numFmtId="0" fontId="3" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1"><alignment vertical="center"/></xf>
+        <xf numFmtId="0" fontId="0" fillId="3" borderId="0" xfId="0" applyFill="1"><alignment vertical="center" wrapText="1"/></xf>
+        <xf numFmtId="164" fontId="0" fillId="3" borderId="0" xfId="0" applyFill="1" applyNumberFormat="1"><alignment horizontal="right" vertical="center"/></xf>
+        <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"><alignment vertical="center" wrapText="1"/></xf>
+        <xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyNumberFormat="1"><alignment horizontal="right" vertical="center"/></xf>
+        <xf numFmtId="0" fontId="0" fillId="4" borderId="1" xfId="0" applyFill="1" applyBorder="1"><alignment vertical="center" wrapText="1"/></xf>
+        <xf numFmtId="164" fontId="0" fillId="4" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyNumberFormat="1"><alignment horizontal="right" vertical="center"/></xf></cellXfs>
         <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`,
       "xl/worksheets/sheet1.xml": `<worksheet xmlns="${sheetNs}"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
-        <cols>${columns.map((column, index) => `<col min="${index + 1}" max="${index + 1}" width="${/description|exception/i.test(column) ? 44 : 24}" customWidth="1"/>`).join("")}</cols>
-        <sheetData>${sheetRows}</sheetData><mergeCells count="1"><mergeCell ref="A1:${lastColumn}1"/></mergeCells>
+        <dimension ref="A1:${lastColumn}${Math.max(lastRow, headerRow)}"/><sheetViews><sheetView showGridLines="0" workbookViewId="0"><pane ySplit="${headerRow}" topLeftCell="A${headerRow + 1}" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A${headerRow + 1}" sqref="A${headerRow + 1}"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="18"/>
+        <cols>${widths}</cols><sheetData>${sheetRows}</sheetData>${autoFilter}<mergeCells count="1"><mergeCell ref="A1:${lastColumn}1"/></mergeCells>
+        <printOptions horizontalCentered="1"/>
         <pageMargins left="0.35" right="0.35" top="0.45" bottom="0.45" header="0.2" footer="0.2"/>
         <pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>
-        <headerFooter><oddFooter>&amp;RPage &amp;P of &amp;N</oddFooter></headerFooter></worksheet>`,
+        <headerFooter><oddHeader>&amp;LTereka Online&amp;C${xml(title)}</oddHeader><oddFooter>&amp;L${xml(sheetName)}&amp;RPage &amp;P of &amp;N</oddFooter></headerFooter></worksheet>`,
     };
     const encoder = new TextEncoder();
     const parts = [], directory = [];
